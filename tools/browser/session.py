@@ -169,7 +169,7 @@ async def install_ssrf_guard(context) -> None:
             await websocket.close()
         else:
             # A routed Playwright WebSocket has no upstream until explicitly connected.
-            await websocket.connect_to_server()
+            websocket.connect_to_server()
 
     await context.route("**/*", guard)
     if hasattr(context, "route_web_socket"):
@@ -193,7 +193,9 @@ async def install_redirect_guard(page):
             location = next((str(v or "") for k, v in header_items
                              if str(k).lower() == "location"), "")
             if 300 <= status < 400 and location:
-                target = urljoin((event.get("request") or {}).get("url") or "", location)
+                # Chromium treats backslashes as URL path separators (WHATWG).
+                target = urljoin((event.get("request") or {}).get("url") or "",
+                                 location.replace("\\", "/"))
                 parsed = urlparse(target)
                 blocked = False
                 if parsed.scheme in ("http", "https"):

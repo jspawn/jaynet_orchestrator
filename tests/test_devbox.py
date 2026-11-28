@@ -228,6 +228,28 @@ def test_attempt_explicit_offline_starts_offline(tmp_path, podman_calls):
     assert not any(c[0] == "network" for c in podman_calls)
 
 
+def test_attempt_failure_summary_uses_full_output_before_tail(
+        tmp_path, podman_calls, monkeypatch):
+    (tmp_path / "work").mkdir()
+
+    async def failing(*args, timeout=30):
+        if args[:2] == ("image", "inspect"):
+            return 0, "[]", ""
+        if args[0] == "inspect":
+            return 1, "", ""
+        if args[0] == "exec":
+            return 1, "E   assert root cause\n" + "noise\n" * 1000, ""
+        return 0, "", ""
+
+    monkeypatch.setattr(D, "_podman", failing)
+    result, note = asyncio.run(D.attempt(
+        {"command": "pytest"}, _ctx(tmp_path), tmp_path / "work",
+        "pytest", 10, 10, 100))
+    assert note is None and result.status == "ok"
+    assert result.result["failure_summary"] == "E   assert root cause"
+    assert "root cause" not in result.result["stdout"]
+
+
 def test_cut_network_recreates_forced_offline(tmp_path, monkeypatch):
     calls = []
     async def disconnect_fails(*args, timeout=30):

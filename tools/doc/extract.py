@@ -16,6 +16,8 @@ ToDos_for_later.md), not this tool's.
 from __future__ import annotations
 
 import re
+import zipfile
+from contextlib import suppress
 from pathlib import Path
 from xml.sax.saxutils import unescape
 
@@ -58,13 +60,33 @@ def _pdf_text(p: Path) -> tuple[str, dict]:
     return text, meta
 
 
+def _check_xlsx_archive(p: Path) -> None:
+    """Inflate each member with actual-byte caps before openpyxl parses it."""
+    with zipfile.ZipFile(p) as archive:
+        if len(archive.infolist()) > 2048:
+            raise ValueError("xlsx has too many archive members")
+        total = 0
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            member = 0
+            with archive.open(info) as stream:
+                while chunk := stream.read(1024 * 1024):
+                    member += len(chunk)
+                    total += len(chunk)
+                    if member > 64 * 1024 * 1024 or total > 128 * 1024 * 1024:
+                        raise ValueError("xlsx uncompressed content exceeds safety caps")
+
+
 def _xlsx_text(p: Path) -> tuple[str, dict]:
     try:
         from openpyxl import load_workbook
     except ImportError:
         raise ValueError("openpyxl not installed — add it with `uv pip install "
                          "--python .venv/bin/python -r requirements-tools.txt`")
+    wb = None
     try:
+        _check_xlsx_archive(p)
         wb = load_workbook(str(p), read_only=True, data_only=True)
         parts = []
         total = 0
@@ -86,14 +108,16 @@ def _xlsx_text(p: Path) -> tuple[str, dict]:
             parts.append("\n".join(rows))
             if capped:
                 break
-        wb.close()
     except Exception as e:
         raise ValueError(f"xlsx unreadable: {type(e).__name__}: {e}")
+    finally:
+        with suppress(Exception):
+            if wb is not None:
+                wb.close()
     return "\n\n".join(parts), {"sheets": len(parts), "excerpt_capped": capped}
 
 
 def _docx_text(p: Path) -> tuple[str, dict]:
-    import zipfile
     try:
         with zipfile.ZipFile(p) as z:
             with z.open("word/document.xml") as f:

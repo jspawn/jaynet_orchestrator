@@ -97,6 +97,18 @@ from .verify import VerifyMixin, _verify_sig
 
 log = logging.getLogger(__name__)
 
+
+def _empty_expansion_error(namespaces: list[str], requested: set[str],
+                           want: set[str], allowed: list[str],
+                           tool_ceiling: list[str] | None) -> str:
+    have = sorted(want & set(allowed))
+    if have:
+        return "nothing new to load — already available: " + ", ".join(have)
+    if requested and tool_ceiling is not None:
+        return "requested tools are not permitted in this run"
+    return f"unknown tool or category: {', '.join(namespaces)}"
+
+
 # Overthinking signal (arXiv 2606.00206): hesitation/branch markers in the
 # brain's own assistant turns — the model reaching an answer then talking
 # itself out of it. Counted per run, surfaced to the watchdog coroner.
@@ -1341,6 +1353,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             if disabled_tools:
                 names = [n for n in names if n not in disabled_tools]
             want = self.selector._expand(list(namespaces), names)
+            requested = set(want)
             if brain_gate:
                 # The verify gate removed the brain's coding tools on purpose
                 # — tools.load must not smuggle them back mid-run.
@@ -1348,12 +1361,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             want &= set(tool_ceiling) if tool_ceiling is not None else set(want)
             added = [n for n in names if n in want and n not in rs.allowed]
             if not added:
-                have = sorted(want & set(rs.allowed))
                 return {"status": "error",
-                        "error": ("nothing new to load — already available: "
-                                  + ", ".join(have)) if have else
-                                 (f"unknown tool or category: "
-                                  f"{', '.join(namespaces)}")}
+                        "error": _empty_expansion_error(
+                            namespaces, requested, want, rs.allowed, tool_ceiling)}
             rs.allowed.extend(added)           # in-place: ctx.spawn sees it too
             rs.tools_schema = _apply_schema(
                 self.registry.openai_schemas(rs.allowed),
@@ -1399,7 +1409,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             ask_provider=ask_provider, share_private=share_private_outer,
             auto_confirm=auto_confirm, disabled_tools=disabled_tools,
             work_root=work_root, extra_roots=extra_roots, run_tmp=_run_tmp,
-            project_id=project_id, owner=owner, is_admin=is_admin, think=think)
+            project_id=project_id, owner=owner, is_admin=is_admin, think=think,
+            parent_tool_ceiling=(tool_ceiling if tool_ceiling is not None else
+                                 (list(tools) if tools is not None and not tool_expansion
+                                  else None)))
         ctx.spawn = spawn_svc.spawn
 
         # RunState bookkeeping inits live on the dataclass defaults

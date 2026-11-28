@@ -188,7 +188,8 @@ class _Ctx:
         self.spawn_calls = []
 
     async def spawn(self, task, tools=None, model=None, name=None,
-                    budget=None, verify=None, work_root_path=None, sampling=None):
+                    budget=None, verify=None, work_root_path=None, sampling=None,
+                    **kwargs):
         self.spawn_calls.append({"tools": tools, "model": model,
                                  "sampling": sampling})
         return {"status": "ok", "answer": "done", "run_id": "child-1",

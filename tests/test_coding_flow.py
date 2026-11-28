@@ -130,7 +130,7 @@ def _mk_repo(tmp: Path) -> Path:
 def test_coding_tools_are_focused_but_expandable():
     tools = _default_tools_for("coding")
     assert {"fs.find", "tools.load", "fs.edit", "code.run"} <= set(tools)
-    assert len(tools) <= 15
+    assert len(tools) <= 16
     assert "code.patch" not in tools and "git.commit" not in tools
     assert "web.search" not in tools
 
@@ -191,6 +191,26 @@ def test_manifest_digest_summarizes_build_and_test_commands(tmp_path):
     assert "targets: test, lint" in out
     assert "PROJECT MANIFESTS" in coding_context(tmp_path, {})
     assert manifest_digest(tmp_path, 0) == ""
+
+
+def test_repo_map_broken_python_uses_regex_and_skips_private_methods(tmp_path):
+    (tmp_path / "broken.py").write_text("def broken(:\nclass Visible:\n    pass\n")
+    assert "L2 Visible" in repo_map(tmp_path)
+    (tmp_path / "private.py").write_text(
+        "class _Internal:\n    def public_but_internal(self):\n        pass\n")
+    assert "public_but_internal" not in repo_map(tmp_path)
+
+
+def test_manifest_digest_handles_bad_shapes_and_skips_symlinks(tmp_path):
+    (tmp_path / "package.json").write_text("[]")
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe")
+    (tmp_path / "Makefile").write_text("CC := gcc\ntest:\n\tpytest -q\n")
+    out = manifest_digest(tmp_path)
+    assert "targets: test" in out and "CC" not in out
+    (tmp_path / "README.md").symlink_to(tmp_path / "package.json")
+    assert root_docs(tmp_path) == ""
+    (tmp_path / "linked.py").symlink_to(tmp_path / "private.py")
+    assert "linked.py" not in repo_map(tmp_path)
 
 
 def test_project_instructions_precedence(tmp_path):
@@ -407,6 +427,10 @@ def test_delegate_default_shares_project_workspace(tmp_path):
     assert "tools.load" in ctx.kw["tools"]
     assert not {"memory.search", "kg.query", "kg.neighbors",
                 "graph.query", "graph.explain", "rag.search"} & set(ctx.kw["tools"])
+    assert {"fs.list", "fs.find"} <= set(ctx.kw["tools"])
+    assert ctx.kw["tool_expansion"] is True
+    assert "git.commit" in ctx.kw["tool_ceiling"]
+    assert "web.fetch" not in ctx.kw["tool_ceiling"]
 
 
 def test_delegate_scratch_parent_shares_effective_workspace(tmp_path):

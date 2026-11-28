@@ -113,6 +113,18 @@ def test_code_run_pruning_preserves_evidence_artifacts_and_hint():
     assert stats["estimated_saved_tokens"] == stats["saved_chars"] // 4
 
 
+def test_code_run_summary_only_result_is_not_dropped():
+    payload = {"status": "ok", "result": {
+        "stdout": "", "stderr": "", "exit_code": 1, "ok": False,
+        "failure_summary": "E   assert expected == actual",
+    }}
+    messages = [_call("c1", "code.run", {"command": "pytest -q"}),
+                _result("c1", "code.run", json.dumps(payload))]
+    compact_messages(messages, {**CFG, "keep_last": 0})
+    compacted, _ = json.JSONDecoder().raw_decode(messages[1]["content"])
+    assert compacted["result"]["failure_summary"] == "E   assert expected == actual"
+
+
 def test_generic_log_keeps_head_tail_command_and_exit_code():
     output = "START" + "x" * 4000 + "FINAL ERROR"
     payload = {"status": "ok", "result": {"stdout": output, "exit_code": 2}}

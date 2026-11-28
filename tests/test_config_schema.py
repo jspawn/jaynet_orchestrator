@@ -172,6 +172,24 @@ async def test_admin_config_save_carries_warnings(web_app, web_client):
 
 
 @pytest.mark.asyncio
+async def test_admin_config_ignores_eval_container_binding(web_app, web_client):
+    app = web_app()
+    async with web_client(app) as client:
+        response = await client.put("/api/admin/config", json={"updates": {
+            "tools.code.container": {"id": "evil"},
+            "budgets.max_iterations": 46,
+        }})
+        assert response.status_code == 200
+        assert response.json()["applied"] == 1
+        assert "container" not in app.state.runtime.config["tools"]["code"]
+        from web.auth import UserStore
+        overrides = UserStore(
+            app.state.runtime.config["web"]["users_db"]).get_config_overrides()
+        assert "tools.code.container" not in overrides
+        assert any("eval-runner-only" in w for w in response.json()["warnings"])
+
+
+@pytest.mark.asyncio
 async def test_admin_config_strengths_roundtrip(web_app, web_client):
     """The Admin → Models → Strengths card rides the generic config-override
     endpoint: a new tag (models.strengths.<tag> + agent.role_temperature.<tag>)

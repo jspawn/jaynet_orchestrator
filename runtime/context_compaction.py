@@ -127,7 +127,8 @@ def _prune_code_run(message: dict, args: dict, decoded: tuple[Any, str]) -> bool
         return False
     result = dict(payload["result"])
     if not any(isinstance(result.get(stream), str) and result[stream]
-               for stream in ("stdout", "stderr")):
+               for stream in ("stdout", "stderr")) \
+            and not result.get("failure_summary"):
         return False
     for stream in ("stdout", "stderr"):
         text = result.get(stream)

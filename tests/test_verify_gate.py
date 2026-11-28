@@ -2,7 +2,7 @@
 check passes, and the agent can't edit the tests or fake a vacuous green."""
 import asyncio
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from runtime.loop import AgentRuntime
 
@@ -117,6 +117,17 @@ def test_baseline_check_tree_does_not_copy_escaping_symlinks(tmp_path, monkeypat
     asyncio.run(drop_baseline_tree(str(tmp_path), baseline))
     assert asyncio.run(baseline_check_tree(
         str(tmp_path), "HEAD", str(work), "bash 'unterminated")) is None
+
+
+def test_legacy_protect_match_handles_zero_directory_globs():
+    from runtime.verify import _legacy_protect_match
+    assert _legacy_protect_match(PurePosixPath("test_a.py"), "**/test_*.py")
+    assert _legacy_protect_match(
+        PurePosixPath("tests/helper.py"), "**/tests/**/*.py")
+    assert _legacy_protect_match(
+        PurePosixPath("pkg/tests/helper.py"), "**/tests/**/*.py")
+    assert not _legacy_protect_match(
+        PurePosixPath("src/app.py"), "**/tests/**/*.py")
 
 
 # ---- verdicts ----

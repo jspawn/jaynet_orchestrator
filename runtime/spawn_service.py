@@ -166,6 +166,7 @@ class SpawnService:
     owner: Any
     is_admin: bool
     think: bool
+    parent_tool_ceiling: list[str] | None = None
 
     async def spawn(self, task: str, *, tools: list[str] | None = None,
                     model: str | None = None, name: str | None = None,
@@ -175,7 +176,9 @@ class SpawnService:
                     work_root_path: str | None = None,
                     base_system: str | None = None,
                     sampling: dict | None = None,
-                    vision: bool | None = None) -> dict:
+                    vision: bool | None = None,
+                    tool_expansion: bool = False,
+                    tool_ceiling: list[str] | None = None) -> dict:
         # loop.py owns _BRAIN_GATED_CODE_TOOLS (brain-gate tool narrowing) —
         # imported lazily to keep this module import-order-independent.
         from runtime.loop import _BRAIN_GATED_CODE_TOOLS
@@ -207,23 +210,37 @@ class SpawnService:
         # which could write fib.py but not run it).
         child_tools = tools
         child_ceiling = None
-        if rs.allowed is not None:
+        if tool_expansion:
+            # Specialist delegates get an explicit per-strength ceiling. A fixed
+            # parent still narrows it; automatic keyword selection is not a policy
+            # boundary and must not hide the child's advertised expansion tools.
+            child_allowed = set(tool_ceiling or [])
+            if self.parent_tool_ceiling is not None:
+                parent_allowed = set(self.parent_tool_ceiling)
+                if self.brain_gate:
+                    parent_allowed |= _BRAIN_GATED_CODE_TOOLS
+                child_allowed &= parent_allowed
+            child_ceiling = sorted(child_allowed)
+            if child_tools is None:
+                child_tools = child_ceiling
+            else:
+                child_tools = [t for t in child_tools if t in child_allowed]
+        elif rs.allowed is not None:
             child_allowed = set(rs.allowed)
-            child_ceiling = sorted(child_allowed | (_BRAIN_GATED_CODE_TOOLS
-                                                    if self.brain_gate else set()))
             if self.brain_gate:
                 child_allowed |= _BRAIN_GATED_CODE_TOOLS
             if child_tools is None:
                 child_tools = list(rs.allowed)
             else:
                 child_tools = [t for t in child_tools if t in child_allowed]
-                if tools and not child_tools:
-                    # An explicit request that intersects to NOTHING must not
-                    # silently run with a broader (or auto-selected) toolset.
-                    return {"status": "error", "answer": "",
-                            "error": f"none of the requested tools {tools} are "
-                                     f"permitted in this run — permitted: "
-                                     f"{', '.join(sorted(rs.allowed))}"}
+        if tools is not None and not child_tools:
+            # An explicit request that intersects to NOTHING must not silently
+            # run with a broader (or auto-selected) toolset.
+            permitted = child_ceiling if child_ceiling is not None else rs.allowed
+            return {"status": "error", "answer": "",
+                    "error": f"none of the requested tools {tools} are "
+                             f"permitted in this run — permitted: "
+                             f"{', '.join(sorted(permitted or []))}"}
         # Carve a sub-budget clamped to the parent's REMAINING allowance.
         pb = budget_obj
         req = budget or {}
@@ -394,7 +411,7 @@ class SpawnService:
             initial_private_taint=bool(rs.private_taint),
             # tools.load may widen the child's initial focus only up to the
             # parent's permitted ceiling; direct caller-fixed runs stay fixed.
-            tool_expansion=True, tool_ceiling=child_ceiling,
+            tool_expansion=tool_expansion, tool_ceiling=child_ceiling,
         )
         # Reconcile the child's spend into the parent so the parent's ceilings
         # account for it (enforced on the parent's next tick).

@@ -68,7 +68,7 @@ def _text_validation_error(path: Path, text: str, ctx: ToolContext) -> str | Non
         elif suffix == ".json":
             json.loads(text)
         elif suffix in (".yaml", ".yml"):
-            yaml.safe_load(text)
+            list(yaml.safe_load_all(text))
         elif suffix == ".toml":
             tomllib.loads(text)
     except SyntaxError as e:
@@ -77,6 +77,8 @@ def _text_validation_error(path: Path, text: str, ctx: ToolContext) -> str | Non
         return f"invalid JSON: {e.msg} (line {e.lineno})"
     except tomllib.TOMLDecodeError as e:
         return f"invalid TOML: {e}"
+    except (ValueError, RecursionError) as e:
+        return f"validation failed: {e}"
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""
@@ -88,13 +90,17 @@ def _text_validation_error(path: Path, text: str, ctx: ToolContext) -> str | Non
 def _edit_context(text: str, start: int, replacement_len: int, radius: int = 5) -> dict:
     """Fresh line numbers around the replacement, saving a separate fs.read turn."""
     lines = text.splitlines()
+    if not lines:
+        return {"start_line": 0, "end_line": 0, "content": ""}
     changed_start = text.count("\n", 0, start) + 1
     changed_end = text.count("\n", 0, start + replacement_len) + 1
     first = max(1, changed_start - radius)
-    last = min(len(lines), changed_end + radius)
+    wanted_last = min(len(lines), changed_end + radius)
+    last = min(wanted_last, first + 24)
     return {
         "start_line": first, "end_line": last,
-        "content": "\n".join(f"{i:>6}\t{lines[i - 1]}"
+        "truncated": wanted_last > last,
+        "content": "\n".join(f"{i:>6}\t{lines[i - 1][:300]}"
                               for i in range(first, last + 1)),
     }
 
@@ -401,7 +407,8 @@ class FsWrite(Tool):
                   "the first chunk with mode=overwrite, then add the rest with "
                   "several mode=append calls — one giant argument will be "
                   "rejected by the server. Complete Python/JSON/YAML/TOML "
-                  "overwrites are validated; append chunks may be intermediate.")
+                  "overwrites are validated; append chunks may be intermediate. "
+                  "For a chunked overwrite, set partial=true on the first chunk.")
     private = True
     requires_confirmation = True
     parameters = {
@@ -411,6 +418,9 @@ class FsWrite(Tool):
             "content": {"type": "string"},
             "mode": {"type": "string", "enum": ["overwrite", "append"],
                      "default": "overwrite"},
+            "partial": {"type": "boolean", "default": False,
+                        "description": "This overwrite is the first/intermediate chunk of a "
+                                       "larger file; defer syntax validation until a later chunk."},
         },
         "required": ["path", "content"],
     }
@@ -421,16 +431,15 @@ class FsWrite(Tool):
         except PermissionError as e:
             return ToolResult(status="error", result=None, error=str(e))
         existed = p.exists()
-        p.parent.mkdir(parents=True, exist_ok=True)
         mode = args.get("mode", "overwrite")
         content = args["content"]
-        # Append is explicitly for chunked content; intermediate chunks need not
-        # parse. Overwrites and edits always validate the complete document.
+        # Append/partial are intentionally chunked; everything else is complete.
         validation = (_text_validation_error(p, content, ctx)
-                      if mode == "overwrite" else None)
+                      if mode == "overwrite" and not args.get("partial") else None)
         if validation:
             return ToolResult(status="error", result=None,
                               error=f"write REFUSED — {validation}. Nothing was written.")
+        p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a" if mode == "append" else "w", encoding="utf-8") as f:
             f.write(content)
         action = "appended" if mode == "append" else ("overwritten" if existed else "created")

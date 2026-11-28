@@ -84,6 +84,14 @@ def test_failed_bash_summary_survives_raw_output_tail(monkeypatch, exec_ctx):
     assert "E   assert" not in result.result["stdout"]
 
 
+def test_failure_summary_is_capped_and_ignores_prose():
+    output = ("e = 2.718\nError handling: ok\n"
+              + "".join(f"NameError: missing{i}\n" for i in range(10000)))
+    summary = EX._failure_summary(output)
+    assert len(summary.splitlines()) == 15
+    assert "e = 2.718" not in summary and "Error handling" not in summary
+
+
 def test_failure_summary_extracts_common_diagnostics():
     summary = EX._failure_summary(
         "build started\nsrc/app.py:12:4: error: Name 'x' is not defined\n",
@@ -492,12 +500,15 @@ def test_container_requires_work_root(tmp_path):
 def test_container_nonzero_exit(monkeypatch, ctr_ctx):
     # Same unified contract as the host paths: a non-zero exit is status "ok"
     # with the failure in the payload — only a timeout kill is a tool error.
-    _patch_exec(monkeypatch, _Proc(out=b"p\n", err=b"boom\n", rc=2))
+    _patch_exec(monkeypatch, _Proc(
+        out=b"E   assert expected == actual\n" + b"x" * 6000,
+        err=b"boom\n", rc=2))
     r = asyncio.run(CodeRun().execute(
         {"command": "x", "language": "python"}, ctr_ctx))
     assert r.status == "ok"
     assert r.result["ok"] is False and r.result["exit_code"] == 2
     assert r.result["stderr"] == "boom\n"
+    assert r.result["failure_summary"] == "E   assert expected == actual"
     assert r.result["sandbox"] == "container"
 
 

@@ -318,7 +318,7 @@ def test_spawn_inherits_store_and_sandbox_overrides(tmp_path):
     child_overrides = captured["run_overrides"]
     assert child_overrides["tools_patch"] == overrides["tools_patch"]
     assert child_overrides["config_patch"] == overrides["config_patch"]
-    assert captured["tool_expansion"] is True
+    assert captured["tool_expansion"] is False
 
 
 # ---- spawn tool-narrowing: a child never gets tools the parent didn't have ----
@@ -2250,6 +2250,18 @@ def test_tools_load_child_expansion_stays_within_parent_ceiling():
     assert out["status"] == "ok"
     assert "fs.read" in schemas[1]
     assert "fs.write" not in schemas[1]
+
+
+def test_tools_load_ceiling_denial_is_explicit():
+    script = [_tc("tools.load", json.dumps({"namespaces": ["fs.write"]})),
+              _final("done")]
+    rt, seen, _ = _expand_runtime(script)
+    out = asyncio.run(rt.run(
+        "x", tools=["tools.load"], tool_expansion=True,
+        tool_ceiling=["tools.load", "fs.read"]))
+    assert out["status"] == "ok"
+    tool_msgs = [m for m in seen[1] if m.get("role") == "tool"]
+    assert any("not permitted" in (m.get("content") or "") for m in tool_msgs)
 
 
 def test_tools_load_noop_when_all_tools_exposed():

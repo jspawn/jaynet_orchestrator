@@ -5,6 +5,24 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.53.1 — 2026-11-28
+
+- **Runtime regressions:** fix Playwright's synchronous WebSocket connection,
+  WHATWG backslash redirects, patch hunk-body parsing, and Git ancestor discovery.
+  Restore both `fs.list` and `fs.find` for coding children.
+- **Bounded specialist expansion:** only specialist delegates opt into `tools.load`;
+  explicit per-strength ceilings replace automatic-parent keyword restrictions,
+  generic spawns cannot widen, and fixed parents still narrow their children.
+- **Feature correctness:** multi-document YAML and explicit partial writes work;
+  manifests fail soft and skip symlinks; failure summaries and edit contexts are
+  bounded; container/devbox diagnostics use full output before tail truncation.
+- **Security residuals:** reject additional Git credential/GPG command settings and
+  octal symlink modes, strip live admin container bindings, cap XLSX archive
+  inflation, and preserve summary-only compaction evidence.
+- **Models:** update the registered, unslotted DaisyRose W4A8 reference with its
+  GSM8K and 32K/120K needle-probe results.
+- **Verification:** 3,019 tests pass, plus all release gates.
+
 ## 1.53.0 — 2026-11-28
 
 - **Focused coding specialists:** the default coding child uses 15 core tools,

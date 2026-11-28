@@ -302,6 +302,26 @@ def test_write_validates_structured_files_before_writing(ctx, project):
         assert not (project / name).exists()
 
 
+def test_write_supports_multi_document_yaml_and_partial_chunks(ctx, project):
+    result = run(FsWrite().execute(
+        {"path": "multi.yaml", "content": "---\na: 1\n---\nb: 2\n"}, ctx()))
+    assert result.status == "ok"
+    result = run(FsWrite().execute(
+        {"path": "chunks/data.json", "content": '{"first":', "partial": True}, ctx()))
+    assert result.status == "ok"
+    result = run(FsWrite().execute(
+        {"path": "chunks/data.json", "content": " true}", "mode": "append"}, ctx()))
+    assert result.status == "ok"
+    assert json.loads((project / "chunks" / "data.json").read_text()) == {"first": True}
+
+
+def test_refused_write_does_not_create_parent_directories(ctx, project):
+    result = run(FsWrite().execute(
+        {"path": "missing/child/data.json", "content": "{bad"}, ctx()))
+    assert result.status == "error"
+    assert not (project / "missing").exists()
+
+
 def test_append_allows_intentional_intermediate_chunks(ctx, project):
     (project / "data.json").write_text('{"ok": true')
     result = run(FsWrite().execute(
@@ -320,6 +340,21 @@ def test_edit_returns_fresh_numbered_context(ctx):
     assert "1\tx = 3" in context["content"]
     assert "2\tz = 4" in context["content"]
     assert "3\ty = 2" in context["content"]
+
+
+def test_edit_context_is_capped_and_handles_empty_files(ctx):
+    run(FsWrite().execute({"path": "large.py", "content": "x = 1\n"}, ctx()))
+    replacement = "\n".join(f"# line {i} " + "x" * 400 for i in range(100))
+    result = run(FsEdit().execute(
+        {"path": "large.py", "old_str": "x = 1", "new_str": replacement}, ctx()))
+    context = result.result["context"]
+    assert context["end_line"] - context["start_line"] + 1 == 25
+    assert context["truncated"] is True
+    assert max(map(len, context["content"].splitlines())) <= 310
+    result = run(FsEdit().execute(
+        {"path": "large.py", "old_str": replacement + "\n", "new_str": ""}, ctx()))
+    assert result.result["context"] == {
+        "start_line": 0, "end_line": 0, "content": ""}
 
 
 def test_edit_python_compile_check_opt_out(ctx, config):

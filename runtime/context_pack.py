@@ -74,10 +74,11 @@ _IMPORT_RES = [
 
 def _iter_code_files(root: Path):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS
+                             and not (Path(dirpath) / d).is_symlink())
         for name in sorted(filenames):
             p = Path(dirpath) / name
-            if p.suffix.lower() not in _CODE_EXTS:
+            if p.suffix.lower() not in _CODE_EXTS or p.is_symlink():
                 continue
             yield p, p.relative_to(root)
 
@@ -95,7 +96,8 @@ def _python_symbols(text: str) -> list[str] | None:
             if isinstance(node, ast.ClassDef):
                 if not node.name.startswith("_"):
                     symbols.append(f"L{node.lineno} class {prefix}{node.name}")
-                visit(node.body, prefix + node.name + ".")
+                if not node.name.startswith("_"):
+                    visit(node.body, prefix + node.name + ".")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if not node.name.startswith("_"):
                     args = ast.unparse(node.args)
@@ -108,12 +110,12 @@ def _python_symbols(text: str) -> list[str] | None:
 
 def _file_line(text: str, suffix: str = "") -> str:
     """One orientation line: numbered symbol signatures + condensed imports."""
-    symbols = _python_symbols(text) if suffix == ".py" else None
-    if symbols is None:
-        symbols = []
+    parsed = _python_symbols(text) if suffix == ".py" else None
+    use_regex = suffix != ".py" or parsed is None
+    symbols = parsed or []
     imports = []
     for lineno, line in enumerate(text.splitlines()[:400], 1):
-        if suffix != ".py":
+        if use_regex:
             for rx in _DEF_RES:
                 m = rx.match(line)
                 if m:
@@ -196,7 +198,7 @@ def project_instructions(root: str | Path) -> str:
     for name in _INSTRUCTION_FILES:
         p = root / name
         try:
-            if p.is_file():
+            if p.is_file() and not p.is_symlink():
                 text = p.read_text(encoding="utf-8", errors="replace").strip()
                 if text:
                     return f"{name}:\n{text[:_INSTRUCTION_CAP]}"
@@ -216,7 +218,7 @@ def root_docs(root: str | Path, max_chars: int = _DOCS_CAP) -> str:
     try:
         docs = sorted(
             (p for p in root.iterdir()
-             if p.is_file() and _DOC_FILE_RE.match(p.name)),
+             if p.is_file() and not p.is_symlink() and _DOC_FILE_RE.match(p.name)),
             key=lambda p: (not p.name.lower().startswith("readme"), p.name))
     except OSError:
         return ""
@@ -250,9 +252,17 @@ def manifest_digest(root: str | Path, max_chars: int = 1000) -> str:
         if lines:
             parts.append(name + ":\n" + "\n".join("  " + line for line in lines))
 
+    def read(name: str) -> str:
+        p = root / name
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > _MAX_FILE_BYTES:
+            raise OSError(f"manifest unavailable: {name}")
+        return p.read_text(encoding="utf-8", errors="replace")
+
     try:
-        data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        data = tomllib.loads(read("pyproject.toml"))
         project = data.get("project") or {}
+        if not isinstance(project, dict):
+            project = {}
         lines = []
         if project.get("requires-python"):
             lines.append(f"Python: {project['requires-python']}")
@@ -267,13 +277,17 @@ def manifest_digest(root: str | Path, max_chars: int = 1000) -> str:
         pass
 
     try:
-        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        data = json.loads(read("package.json"))
+        if not isinstance(data, dict):
+            raise TypeError("package.json must contain an object")
         scripts = data.get("scripts") or {}
         lines = []
         if isinstance(scripts, dict) and scripts:
             lines.append("scripts: " + "; ".join(
                 f"{name}={scripts[name]}" for name in sorted(scripts))[:500])
         engines = data.get("engines") or {}
+        if not isinstance(engines, dict):
+            engines = {}
         if engines:
             lines.append("engines: " + ", ".join(
                 f"{k} {v}" for k, v in sorted(engines.items()))[:200])
@@ -282,8 +296,10 @@ def manifest_digest(root: str | Path, max_chars: int = 1000) -> str:
         pass
 
     try:
-        data = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        data = tomllib.loads(read("Cargo.toml"))
         package = data.get("package") or {}
+        if not isinstance(package, dict):
+            package = {}
         lines = [f"Rust: {value}" for key in ("edition", "rust-version")
                  if (value := package.get(key))]
         if data.get("dependencies"):
@@ -293,9 +309,9 @@ def manifest_digest(root: str | Path, max_chars: int = 1000) -> str:
         pass
 
     try:
-        text = (root / "Makefile").read_text(encoding="utf-8")
+        text = read("Makefile")
         targets = list(dict.fromkeys(re.findall(
-            r"(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:", text)))
+            r"(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:(?!=)", text)))
         preferred = [t for t in targets if t in {
             "test", "tests", "check", "lint", "format", "fmt", "build", "install"}]
         selected = list(dict.fromkeys(preferred + targets))[:10]

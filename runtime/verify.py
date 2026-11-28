@@ -35,6 +35,15 @@ _BASELINE_ENV_FAIL_RE = re.compile(
     r"command not found", re.I)
 
 
+def _legacy_protect_match(rel: PurePosixPath, pattern: str) -> bool:
+    """Approximate full_match on <3.13, including zero-directory ** matches."""
+    variants = [pattern]
+    if "/**/" in pattern:
+        variants.append(pattern.replace("/**/", "/"))
+    variants += [v[3:] for v in tuple(variants) if v.startswith("**/")]
+    return any(rel.match(v) for v in variants)
+
+
 def normalize_exempt_path(path, work_root=None):
     """One declared unprotect/allow_test_edits path into the SAME shape the
     tamper snapshot keys use (relative to the work root, PurePosixPath
@@ -213,6 +222,10 @@ async def baseline_check_tree(repo: str, ref: str, work_dir: str,
     reason (file-not-found) and fake discrimination. None when the worktree
     can't be built."""
     from tools.git.status import _git
+    try:
+        tokens = shlex.split(check_cmd)
+    except ValueError:
+        return None
     tmp = tempfile.mkdtemp(prefix="jaynet-baseline-")
     rc, _, _ = await _git(Path(repo), "worktree", "add", "--detach",
                           tmp, ref)
@@ -220,11 +233,6 @@ async def baseline_check_tree(repo: str, ref: str, work_dir: str,
         shutil.rmtree(tmp, ignore_errors=True)
         return None
     wd = Path(work_dir)
-    try:
-        tokens = shlex.split(check_cmd)
-    except ValueError:
-        shutil.rmtree(tmp, ignore_errors=True)
-        return None
     for tok in tokens:
         if tok.startswith("-") or tok.startswith("/"):
             continue                        # flags and absolute paths
@@ -566,9 +574,7 @@ class VerifyMixin:
                     # On older Python, also try the collapsed form so tests/helper.py
                     # remains protected by **/tests/**/*.py.
                     matched = (rel.full_match(pat) if hasattr(rel, "full_match")
-                               else rel.match(pat))
-                    if not matched and "/**/" in pat:
-                        matched = rel.match(pat.replace("/**/", "/"))
+                               else _legacy_protect_match(rel, pat))
                     if matched:
                         try:
                             digest = hashlib.sha256(p.read_bytes()).hexdigest()

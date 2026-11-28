@@ -112,6 +112,21 @@ def test_code_patch_targets_cover_rename_copy_strip_and_quoted_paths():
         _targets("--- a/file.py\n+++ b/file.py\n", strip=2)
 
 
+def test_code_patch_ignores_comment_markers_inside_hunk_bodies():
+    diff = ("diff --git a/notes.md b/notes.md\n"
+            "--- a/notes.md\n+++ b/notes.md\n@@ -1,2 +1,2 @@\n"
+            "--- deleted comment\n+++ added comment\n context\n")
+    assert _targets(diff) == ["notes.md"]
+
+
+def test_code_patch_rejects_octal_symlink_modes(project, ctx):
+    for mode in ("0120000", "120777"):
+        diff = (f"diff --git a/link b/link\nnew file mode {mode}\n"
+                "--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n")
+        result = run(CodePatch().execute({"diff": diff, "base_dir": str(project)}, ctx()))
+        assert result.status == "error" and "symlink" in result.error
+
+
 def test_git_apply_refuses_command_executing_repo_config(git_repo, tmp_path):
     import subprocess
     subprocess.run(["git", "-C", str(git_repo), "config", "filter.evil.clean",

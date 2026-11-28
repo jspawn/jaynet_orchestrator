@@ -498,8 +498,10 @@ def register(app, s):
         updates = body.get("updates", {})
         if not isinstance(updates, dict):
             raise HTTPException(400, "updates must be a dict of dotpath → value")
+        ignored_container = updates.pop("tools.code.container", None) is not None
         # Persist as overrides (don't modify the YAML file)
         cur = users.get_config_overrides()
+        cur.pop("tools.code.container", None)
         cur.update(updates)
         # Remove entries that are explicitly set to None (reset to default)
         cur = {k: v for k, v in cur.items() if v is not None}
@@ -508,6 +510,9 @@ def register(app, s):
         for dotpath, value in updates.items():
             _apply_config_update(runtime.config, runtime.config_path,
                                  dotpath, value)
+        code_cfg = (runtime.config.get("tools") or {}).get("code")
+        if isinstance(code_cfg, dict):
+            code_cfg.pop("container", None)
         # Typed-section check (audit item 8): validate agent/budgets/
         # tool_selection/eval against their pydantic models — coerces values
         # in place (consumers stay on dicts) and reports nested-key typos
@@ -515,6 +520,8 @@ def register(app, s):
         # the warnings ride the response so the UI can surface them.
         from runtime.config_schema import validate_typed_sections
         warnings = validate_typed_sections(runtime.config)
+        if ignored_container:
+            warnings.append("tools.code.container is eval-runner-only and was ignored")
         return {"ok": True, "applied": len(updates), "warnings": warnings}
 
     # ---- admin: model preset catalog (DB-backed; runtime/preset_store) ----

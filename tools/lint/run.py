@@ -88,7 +88,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]
         f"--whitelist={cwd}", f"--read-write={cwd}",
         _cpu_limit(timeout), "--rlimit-nproc=256",
     ]
-    if venv is not None and not str(venv).startswith(("/usr/", "/usr")):
+    if venv is not None and venv not in (Path("/"), Path("/usr"), Path("/usr/local")):
         sandbox.append(f"--whitelist={venv}")
     # V8 reserves far more virtual address space than its real memory use.
     if not argv or Path(argv[0]).name not in {"node", "npm", "npx", "yarn", "pnpm",

@@ -129,8 +129,8 @@ async def _generation_probe(preset: dict, served_model: str,
         await asyncio.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
 
-# Read-only retrieval shared by specialist types. The parent still narrows
-# this set to its own allowed tools; private results retain their usual taint.
+# Read-only retrieval available to specialist types directly or via tools.load;
+# private results retain their usual taint.
 _CONTEXT_TOOLS = [
     "memory.search", "kg.query", "kg.neighbors",
     "graph.query", "graph.explain", "rag.search",
@@ -140,7 +140,7 @@ _CONTEXT_TOOLS = [
 # mutations, code.patch, test.run, and knowledge retrieval stay reachable through
 # tools.load; llm.call remains for the image/vision skill's prescribed lane.
 _DEFAULT_CODING_TOOLS = [
-    "fs.read", "fs.find", "fs.grep", "fs.write", "fs.edit",
+    "fs.read", "fs.list", "fs.find", "fs.grep", "fs.write", "fs.edit",
     "code.run", "code.symbols", "lint.run",
     "git.status", "git.diff", "tools.load",
     "skill.load", "note.set", "context.pin", "llm.call",
@@ -162,7 +162,8 @@ _DEFAULT_RESEARCH_TOOLS = [
 
 # Security and multi-step work are coding-first but routinely need a lookup
 # lane (CVE/PoC references, external specs) — coding set plus web basics.
-_DEFAULT_SECURITY_TOOLS = _DEFAULT_CODING_TOOLS + [
+_DEFAULT_SECURITY_TOOLS = [
+    *_DEFAULT_CODING_TOOLS, *_CONTEXT_TOOLS, "skill.list",
     "web.search", "web.fetch", "web.request"]
 
 _STRENGTH_TOOLS = {
@@ -176,6 +177,18 @@ _STRENGTH_TOOLS = {
 def _default_tools_for(strength: str) -> list[str]:
     """The default child toolset follows the routing strength."""
     return _STRENGTH_TOOLS.get(strength, _DEFAULT_CODING_TOOLS)
+
+
+def _expandable_tools_for(strength: str) -> list[str]:
+    """Per-strength tools.load ceiling; never an all-registry escape hatch."""
+    coding = [
+        *_DEFAULT_CODING_TOOLS, "code.patch", "code.deps", "test.run",
+        "git.log", "git.show", "git.add", "git.commit", "git.branch",
+        "git.stash", "git.restore", "git.worktree", "skill.list", *_CONTEXT_TOOLS,
+    ]
+    if strength in {"security", "multi-step", "allround"}:
+        coding += ["web.search", "web.fetch", "web.request"]
+    return list(dict.fromkeys(coding))
 
 # A child without at least one of these can read and lint but never produce
 # a file — live eval evidence: the brain once passed tools=["lint.run"], the
@@ -1028,7 +1041,10 @@ class SpecialistDelegate(Tool):
                 **({"sampling": _rs} if _rs else {}),
                 **({"base_system": run.worker_base}
                    if run.worker_base else {}),
-                work_root_path=child_root)
+                work_root_path=child_root,
+                **({"tool_expansion": True,
+                    "tool_ceiling": _expandable_tools_for(run.wanted)}
+                   if "tools.load" in run.tools else {}))
         finally:
             if run.evicted and bool((run.ctx.config.get("models") or {}).get(
                     "swap_back", True)):

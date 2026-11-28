@@ -484,7 +484,7 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
     _touch(ctx, ctr["name"], str(Path(ctx.work_root).resolve()))
 
     timed_out = rc == 124
-    from tools.code.run import _tail  # same bounding as the host path
+    from tools.code.run import _attach_failure_summary, _tail
     out_t, out_trunc = _tail(out, max_lines, max_chars)
     err_t, err_trunc = _tail(err, max_lines, max_chars)
     note = None
@@ -506,7 +506,8 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
         result["path_note"] = ("host paths in the command were translated: "
                                + ", ".join(f"{h} → {_m[h]}" for h in mapped)
                                + " (the devbox mounts your workspace there)")
-    if timed_out:
-        return ToolResult(status="error", result=result,
-                          error=f"execution timeout after {timeout}s"), None
-    return ToolResult(status="ok", result=result), None
+    tool_result = (ToolResult(status="error", result=result,
+                              error=f"execution timeout after {timeout}s")
+                   if timed_out else ToolResult(status="ok", result=result))
+    _attach_failure_summary(tool_result, out, err)
+    return tool_result, None

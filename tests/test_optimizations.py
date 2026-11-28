@@ -89,7 +89,7 @@ def test_delegate_uses_configured_coder_and_tools(project):
     captured = {}
 
     async def fake_spawn(task, tools=None, model=None, name=None, budget=None, verify=None,
-                     todos_sync=False, work_root_path=None):
+                     todos_sync=False, work_root_path=None, **kwargs):
         captured.update(task=task, tools=tools, model=model, name=name)
         return {"status": "ok", "answer": "done", "run_id": "sub1", "budget": {}}
 
@@ -105,7 +105,7 @@ def test_delegate_uses_configured_coder_and_tools(project):
 
 def test_delegate_warns_without_coder(project):
     async def fake_spawn(task, tools=None, model=None, name=None, budget=None, verify=None,
-                     todos_sync=False, work_root_path=None):
+                     todos_sync=False, work_root_path=None, **kwargs):
         return {"status": "ok", "answer": "done", "run_id": "s", "budget": {}}
     ctx = ToolContext(request_id="t", config={"tools": {}}, budget=None, spawn=fake_spawn)
     r = run(SpecialistDelegate().execute({"task": "do a thing"}, ctx))

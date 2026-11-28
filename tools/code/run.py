@@ -126,23 +126,24 @@ def _tail(text: str, max_lines: int, max_chars: int) -> tuple[str, bool]:
 _FAILURE_LINE = re.compile(
     r"(?:^E\s+|^FAILED\s+|^ERROR\s+|"
     r"^\s*File\s+\"[^\"]+\",\s+line\s+\d+|"
-    r"^[\w.]*(?:Error|Exception)(?::|\b)|"
-    r"^[^\n:]+:\d+(?::\d+)?:\s*(?:error|fatal)(?::|\b)|"
-    r"\b(?:AssertionError|SyntaxError|NameError|TypeError|ReferenceError)\b)",
-    re.I)
+    r"^[\w.]*(?:Error|Exception)(?::|$)|"
+    r"^[^\n:]+:\d+(?::\d+)?:\s*(?i:error|fatal)(?::|\b)|"
+    r"\b(?:AssertionError|SyntaxError|NameError|TypeError|ReferenceError)\b)")
 
 
 def _failure_summary(*streams: str) -> str:
     """Keep root-cause diagnostics that a raw output tail would discard."""
     lines: list[str] = []
+    seen: set[str] = set()
     for stream in streams:
         for raw in (stream or "").splitlines():
-            line = raw.strip()
-            if line and _FAILURE_LINE.search(line):
-                item = line[:400]
-                if item not in lines:
-                    lines.append(item)
-    return "\n".join(lines[:15])
+            item = raw.strip()[:400]
+            if item and item not in seen and _FAILURE_LINE.search(item):
+                seen.add(item)
+                lines.append(item)
+                if len(lines) == 15:
+                    return "\n".join(lines)
+    return "\n".join(lines)
 
 
 def _attach_failure_summary(result: ToolResult, *streams: str) -> None:
@@ -567,7 +568,9 @@ class CodeRun(Tool):
                 result["path_note"] = (
                     f"host path {mapped[0]} in the command was translated to "
                     f"{ctr_workdir} (the container mounts your workspace there)")
-            return ToolResult(status="ok", result=result)
+            tool_result = ToolResult(status="ok", result=result)
+            _attach_failure_summary(tool_result, out, err)
+            return tool_result
         finally:
             script.unlink(missing_ok=True)
 
@@ -862,7 +865,7 @@ class CodeRun(Tool):
                 "--noprofile",
                 "--net=none",                       # no network
                 "--private-tmp",
-                *_private_home(workdir, venv),
+                *_private_home(workdir, venv, out_dir, exec_work, subcall_sock),
                 f"--private-cwd={workdir}",
                 "--read-only=/",
                 # Firejail whitelists hide everything outside the named paths.

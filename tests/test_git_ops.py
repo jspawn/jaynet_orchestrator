@@ -191,6 +191,14 @@ def test_commit_uses_global_identity_when_repo_has_none(tmp_path, monkeypatch, c
     assert result.status == "ok", result.error
 
 
+def test_non_git_workspace_does_not_discover_ancestor_repo(tmp_path, ctx):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    result = run(GitStatus().execute({}, ctx(config=_cfg(workspace))))
+    assert result.status == "error" and "outside your workspace" in result.error
+
+
 def test_remote_calls_keep_user_authentication(monkeypatch, git_repo):
     import tools.git.status as status
     captured = {}
@@ -225,6 +233,15 @@ def test_config_refusal_covers_includes_and_dotted_filter(git_repo, ctx, tmp_pat
     result = run(GitStatus().execute({}, ctx(config=_cfg(git_repo))))
     assert result.status == "error" and "filter.a.b.clean" in result.error
     assert not marker.exists()
+    subprocess.run(["git", "-C", str(git_repo), "config", "--unset", "filter.a.b.clean"],
+                   check=True)
+    for key in ("credential.https://example.test.helper", "gpg.ssh.program"):
+        subprocess.run(["git", "-C", str(git_repo), "config", key, "!touch marker"],
+                       check=True)
+        result = run(GitStatus().execute({}, ctx(config=_cfg(git_repo))))
+        assert result.status == "error" and key in result.error
+        subprocess.run(["git", "-C", str(git_repo), "config", "--unset", key],
+                       check=True)
 
 
 # ---- history + repo-level ops (blame/merge/tag/reset/clone) ----

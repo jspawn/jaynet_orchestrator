@@ -175,7 +175,7 @@ class _FakeWebSocket:
     async def close(self):
         self.closed = True
 
-    async def connect_to_server(self):
+    def connect_to_server(self):
         self.connected = True
 
 
@@ -311,6 +311,24 @@ def test_response_stage_redirect_guard_blocks_loopback():
 
     run(exercise())
     assert ("Fetch.failRequest", {"requestId": "r1", "errorReason": "BlockedByClient"}) in ctx.cdp.sent
+
+
+def test_response_stage_redirect_guard_rejects_backslash_host():
+    ctx = _FakePwContext()
+    page = type("Page", (), {"context": ctx})()
+
+    async def exercise():
+        import asyncio
+        await session.install_redirect_guard(page)
+        ctx.cdp.handlers["Fetch.requestPaused"]({
+            "requestId": "r-backslash", "responseStatusCode": 302,
+            "request": {"url": "https://example.com/start"},
+            "responseHeaders": [{"name": "Location", "value": r"\\127.0.0.1/"}]})
+        await asyncio.sleep(0.02)
+
+    run(exercise())
+    assert ("Fetch.failRequest", {
+        "requestId": "r-backslash", "errorReason": "BlockedByClient"}) in ctx.cdp.sent
 
 
 def test_response_stage_guard_continues_real_header_list_and_detaches():

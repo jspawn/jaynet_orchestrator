@@ -297,7 +297,7 @@ def _delegate_ctx(spawn):
 
 
 async def _ok_spawn(task, tools=None, model=None, name=None, budget=None,
-                    verify=None, todos_sync=False, work_root_path=None):
+                    verify=None, todos_sync=False, work_root_path=None, **kwargs):
     return {"status": "ok", "answer": "done", "run_id": "s", "budget": {}}
 
 
@@ -337,7 +337,7 @@ def _patch_slots(monkeypatch, by_slot):
 
 def _recording_spawn(seen):
     async def spawn(task, tools=None, model=None, name=None, budget=None,
-                    verify=None, todos_sync=False, work_root_path=None):
+                    verify=None, todos_sync=False, work_root_path=None, **kwargs):
         seen["model"] = model
         seen["name"] = name
         return {"status": "ok", "answer": "done", "run_id": "s", "budget": {}}

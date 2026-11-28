@@ -54,7 +54,29 @@ def _targets(diff: str, strip: int = 1) -> list[str]:
         if value not in seen:
             seen.append(value)
 
+    remaining: list[int] | None = None
     for line in diff.splitlines():
+        hunk = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+        if hunk:
+            remaining = [int(hunk.group(1) or 1), int(hunk.group(2) or 1)]
+            continue
+        if remaining is not None and any(remaining):
+            # A new git file header is authoritative even with a bad hunk count;
+            # otherwise ---/+++ lines are hunk content, not file headers.
+            if line.startswith("diff --git "):
+                remaining = None
+            elif line.startswith(("--- a/", "--- b/", "--- /dev/null",
+                                  "+++ a/", "+++ b/", "+++ /dev/null")):
+                remaining = None  # tolerate --recount input without hiding a target
+            else:
+                if line.startswith("-"):
+                    remaining[0] -= 1
+                elif line.startswith("+"):
+                    remaining[1] -= 1
+                elif not line.startswith("\\"):
+                    remaining[0] -= 1
+                    remaining[1] -= 1
+                continue
         if line.startswith("diff --git "):
             parts = line.split(" ")
             if len(parts) != 4 or any('"' in p for p in parts[2:]):
@@ -154,7 +176,7 @@ class CodePatch(Tool):
         if not diff.strip():
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="empty diff")
-        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 120000[ \t]*\r?$", diff):
+        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 0*12[0-7]{4}[ \t]*\r?$", diff):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="symlink modes are not allowed in patches")
         diff = _normalize_blank_context(diff)

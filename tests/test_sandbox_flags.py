@@ -47,6 +47,31 @@ def test_python_sandbox_retains_home_interpreter(tmp_path, monkeypatch):
     assert f"--rlimit-cpu={90 * (os.cpu_count() or 1)}" in argv
 
 
+def test_system_bin_linter_never_whitelists_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint.shutil, "which",
+                        lambda name: "/bin/eslint" if name == "eslint" else "/usr/bin/firejail")
+
+    async def fake_run(argv, **kwargs):
+        fake_run.argv = argv
+        return 0, b"", b""
+
+    monkeypatch.setattr(lint, "proc_run", fake_run)
+    run(lint._run(["eslint", "src"], tmp_path, 10))
+    assert "--whitelist=/" not in fake_run.argv
+
+
+def test_python_home_artifact_paths_disable_private_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    workdir = tmp_path / "work"
+    exec_work = home / "workspace"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("tools.code.run.shutil.which", lambda name: "/usr/bin/firejail")
+    argv = CodeRun()._build_python_cmd(
+        "script.py", "firejail", workdir, None, "/usr/bin/python", 1024,
+        exec_work=exec_work)
+    assert "--private" not in argv
+
+
 def test_test_sandbox_whitelists_project_and_venv(tmp_path, monkeypatch):
     home = tmp_path / "home"
     workdir = home / "runs" / "quick"

@@ -37,9 +37,13 @@ def _resolve_repo(ctx: ToolContext, repo: str | None) -> Path:
     if roots and not any(path == r or r in path.parents for r in roots):
         allowed = ", ".join(str(r) for r in roots)
         raise PermissionError(f"repo {path} is outside your workspace ({allowed})")
-    if not (path / ".git").exists():
-        # Could be a subdir of a repo or a worktree; let git decide.
-        pass
+    # Resolve a subdirectory to its containing worktree, but never discover an
+    # ancestor repository above the allowed roots.
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            if roots and not any(candidate == r or r in candidate.parents for r in roots):
+                raise PermissionError(f"repository {candidate} is outside your workspace")
+            return candidate
     return path
 
 
@@ -77,7 +81,7 @@ _DANGEROUS_CONFIG = re.compile(
     r"diff\..+\.(?:command|textconv)|merge\..+\.driver|core\.gitproxy|"
     r"include\.path|includeIf\..+\.path|core\.askPass|gpg\.program|"
     r"remote\..+\.(?:uploadpack|receivepack)|core\.sshCommand|"
-    r"credential\.helper|diff\.external)",
+    r"credential\.helper|credential\..+\.helper|gpg\..+\.program|diff\.external)",
     re.I)
 
 
@@ -89,11 +93,10 @@ def _git_env(repo: Path, *, allow_global: bool = False) -> dict[str, str]:
     })
     if not allow_global:
         env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    # A subdirectory must still discover its containing worktree. If no ancestor
-    # is a repository, keep the old local ceiling so git reports the repo error.
-    discovery_root = next((p for p in (repo, *repo.parents)
-                           if (p / ".git").exists()), repo)
-    env["GIT_CEILING_DIRECTORIES"] = str(discovery_root.parent)
+    # _resolve_repo returns the containing worktree. For a non-repo directory,
+    # stop at that directory itself rather than discovering an ancestor repo.
+    env["GIT_CEILING_DIRECTORIES"] = str(
+        repo.parent if (repo / ".git").exists() else repo)
     return env
 
 
