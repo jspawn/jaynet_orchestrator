@@ -1160,8 +1160,8 @@ tools:
     web.extract: 0
     eval.compare: 0
     eval.run: 0
-  # fs — file tools. compile_check refuses an fs.edit that would leave a .py
-  # file syntactically broken (the failure otherwise surfaces at next import).
+  # fs — file tools. compile_check validates complete Python/JSON/YAML/TOML
+  # content before fs.write overwrites and fs.edit (append chunks stay exempt).
   fs:
     compile_check: true
   web:    # Search backend priority (local first): SearxNG (if search_endpoint
@@ -1371,6 +1371,7 @@ tools:
       max_chars: 6000            # ≈1.5k tokens; truncated with an omission note
       docs_chars: 1500           # root README/spec excerpts (the documented contract
                                  # the child would otherwise never see); 0 disables
+      manifest_chars: 1000       # root build/test manifest digest; 0 disables
 
   # lint.run — fast static feedback (lint / format-check / type-check). Only the
   # tools actually installed are offered; extend or override the registry here.

@@ -206,8 +206,11 @@ class SpawnService:
         # parent's allowlist stripped code.run from the specialist child,
         # which could write fib.py but not run it).
         child_tools = tools
+        child_ceiling = None
         if rs.allowed is not None:
             child_allowed = set(rs.allowed)
+            child_ceiling = sorted(child_allowed | (_BRAIN_GATED_CODE_TOOLS
+                                                    if self.brain_gate else set()))
             if self.brain_gate:
                 child_allowed |= _BRAIN_GATED_CODE_TOOLS
             if child_tools is None:
@@ -389,6 +392,9 @@ class SpawnService:
             # target slot's caps.vision): None = inherit the brain flag.
             vision=vision,
             initial_private_taint=bool(rs.private_taint),
+            # tools.load may widen the child's initial focus only up to the
+            # parent's permitted ceiling; direct caller-fixed runs stay fixed.
+            tool_expansion=True, tool_ceiling=child_ceiling,
         )
         # Reconcile the child's spend into the parent so the parent's ceilings
         # account for it (enforced on the parent's next tick).

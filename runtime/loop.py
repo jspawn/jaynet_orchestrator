@@ -1031,6 +1031,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                   scratch_key: str | None = None,
                   vision: bool | None = None,
                   initial_private_taint: bool = False,
+                  tool_expansion: bool = False,
+                  tool_ceiling: list[str] | None = None,
                   stream: bool = False) -> dict:
         """Execute one full agent run. Returns a result dict with answer + metadata.
 
@@ -1321,9 +1323,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # schema (one prompt-cache bust), so it's capped per run.
 
         async def _expand_tools(namespaces: list[str]) -> dict:
-            if tools is not None:
-                # A caller-fixed set (CLI --tools, a sub-agent's narrowed
-                # inherit) must never widen from inside — same rule as spawn.
+            if tools is not None and not tool_expansion:
+                # Direct caller-fixed sets (CLI --tools) stay fixed. Spawned
+                # children opt into bounded expansion with a parent-owned ceiling.
                 return {"status": "error",
                         "error": "the tool set was fixed by the caller of this "
                                  "run and cannot be widened from inside"}
@@ -1343,6 +1345,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # The verify gate removed the brain's coding tools on purpose
                 # — tools.load must not smuggle them back mid-run.
                 want = {n for n in want if n not in _BRAIN_GATED_CODE_TOOLS}
+            want &= set(tool_ceiling) if tool_ceiling is not None else set(want)
             added = [n for n in names if n in want and n not in rs.allowed]
             if not added:
                 have = sorted(want & set(rs.allowed))

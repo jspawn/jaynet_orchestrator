@@ -6,8 +6,8 @@ hitting. That guess can be wrong: the request pivots, or the keywords miss.
 This tool is the bounded escape hatch — the model names the categories (or
 exact tools) it is missing, and the loop adds them from the next turn on.
 
-The heavy lifting (cap per run, caller-fixed sets, disabled tools, the schema
-rebuild that busts the prompt cache once) lives in the loop; this tool is a
+The heavy lifting (cap per run, caller-fixed sets or parent-bounded child
+expansion, disabled tools, and the one-time schema rebuild) lives in the loop; this tool is a
 thin front door, same pattern as agent.spawn → ctx.spawn. Each expansion
 re-prefills the conversation, so the description steers the model to call it
 only when a needed tool is actually missing.

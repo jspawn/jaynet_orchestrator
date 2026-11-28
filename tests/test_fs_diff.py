@@ -293,6 +293,35 @@ def test_edit_python_valid_passes_and_non_py_untouched(ctx):
     assert res.status == "ok"                       # not python → no gate
 
 
+def test_write_validates_structured_files_before_writing(ctx, project):
+    for name, content in (
+            ("bad.py", "x = (1"), ("bad.json", "{broken"),
+            ("bad.yaml", "key: [unterminated"), ("bad.toml", "key = [1")):
+        result = run(FsWrite().execute({"path": name, "content": content}, ctx()))
+        assert result.status == "error" and "write REFUSED" in result.error, name
+        assert not (project / name).exists()
+
+
+def test_append_allows_intentional_intermediate_chunks(ctx, project):
+    (project / "data.json").write_text('{"ok": true')
+    result = run(FsWrite().execute(
+        {"path": "data.json", "content": "}", "mode": "append"}, ctx()))
+    assert result.status == "ok"
+    assert (project / "data.json").read_text() == '{"ok": true}'
+
+
+def test_edit_returns_fresh_numbered_context(ctx):
+    run(FsWrite().execute({"path": "ctx.py", "content": "x = 1\ny = 2\n"}, ctx()))
+    result = run(FsEdit().execute(
+        {"path": "ctx.py", "old_str": "x = 1", "new_str": "x = 3\nz = 4"}, ctx()))
+    assert result.status == "ok"
+    context = result.result["context"]
+    assert context["start_line"] == 1 and context["end_line"] == 3
+    assert "1\tx = 3" in context["content"]
+    assert "2\tz = 4" in context["content"]
+    assert "3\ty = 2" in context["content"]
+
+
 def test_edit_python_compile_check_opt_out(ctx, config):
     cfg = {**config, "tools": {**config["tools"],
                                "fs": {**config["tools"]["fs"],

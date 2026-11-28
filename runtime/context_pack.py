@@ -6,8 +6,8 @@ commands, and a local coder model burns its first iterations re-discovering them
 with fs.list/fs.read chains. This module builds the two orientation artifacts
 the serious coding agents (Aider's repo map, CLAUDE.md/AGENTS.md) rely on:
 
-- **Repo map** — one line per source file: path, its imports, its top-level
-  symbols. Alphabetical and content-stable, so it stays prompt-cache friendly;
+- **Repo map** — one line per source file: path, imports, and line-numbered
+  symbols/signatures. Alphabetical and content-stable, so it stays prompt-cache friendly;
   cached and only rebuilt when the tree's fingerprint (count/size/mtime)
   changes. Char-budgeted; on overflow the tail is truncated with a note.
 - **Project instructions** — the first of JAYNET.md / AGENTS.md / CLAUDE.md at
@@ -22,15 +22,18 @@ the serious coding agents (Aider's repo map, CLAUDE.md/AGENTS.md) rely on:
   correct). With the excerpt in front of it, the worker-prompt honesty
   clause can fire.
 
-`coding_context()` combines both into the block prepended to coding spawn
-prompts. Regex-based extraction (no ctags dependency) — orientation, not
-precision; the child navigates with code.symbols for the real thing.
+`coding_context()` combines these into the block prepended to coding spawn
+prompts. Python uses stdlib AST; other languages use regexes (no ctags
+dependency). The child navigates with code.symbols/fs.read for exact content.
 """
 
 from __future__ import annotations
 
+import ast
+import json
 import os
 import re
+import tomllib
 from pathlib import Path
 
 _CODE_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs",
@@ -79,17 +82,46 @@ def _iter_code_files(root: Path):
             yield p, p.relative_to(root)
 
 
-def _file_line(text: str) -> str:
-    """One orientation line: top-level symbol names + condensed imports."""
-    symbols, imports = [], []
-    for line in text.splitlines()[:400]:           # headers carry the shape
-        for rx in _DEF_RES:
-            m = rx.match(line)
-            if m:
-                name = m.group(1)
-                if not name.startswith("_") and name not in symbols:
-                    symbols.append(name)
-                break
+def _python_symbols(text: str) -> list[str] | None:
+    """Line-numbered, class-aware Python outline; None asks for regex fallback."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    symbols: list[str] = []
+
+    def visit(body, prefix=""):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                if not node.name.startswith("_"):
+                    symbols.append(f"L{node.lineno} class {prefix}{node.name}")
+                visit(node.body, prefix + node.name + ".")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not node.name.startswith("_"):
+                    args = ast.unparse(node.args)
+                    signature = f"{prefix}{node.name}({args})"
+                    symbols.append(f"L{node.lineno} def {signature[:120]}")
+
+    visit(tree.body)
+    return symbols[:8]
+
+
+def _file_line(text: str, suffix: str = "") -> str:
+    """One orientation line: numbered symbol signatures + condensed imports."""
+    symbols = _python_symbols(text) if suffix == ".py" else None
+    if symbols is None:
+        symbols = []
+    imports = []
+    for lineno, line in enumerate(text.splitlines()[:400], 1):
+        if suffix != ".py":
+            for rx in _DEF_RES:
+                m = rx.match(line)
+                if m:
+                    name = m.group(1)
+                    entry = f"L{lineno} {name}"
+                    if not name.startswith("_") and entry not in symbols:
+                        symbols.append(entry)
+                    break
         for rx in _IMPORT_RES:
             m = rx.match(line)
             if m:
@@ -100,7 +132,7 @@ def _file_line(text: str) -> str:
                 break
         if len(symbols) >= 8 and len(imports) >= 4:
             break
-    out = ", ".join(symbols[:8]) or "—"
+    out = " | ".join(symbols[:8]) or "—"
     if imports:
         out += "  ⟵ " + ", ".join(imports[:4])
     return out
@@ -142,7 +174,7 @@ def repo_map(root: str | Path, max_chars: int = 6000) -> str:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        line = f"{rel}: {_file_line(text)}"
+        line = f"{rel}: {_file_line(text, p.suffix.lower())}"
         if used + len(line) + 1 > max_chars:
             omitted += 1
             continue
@@ -207,13 +239,83 @@ def root_docs(root: str | Path, max_chars: int = _DOCS_CAP) -> str:
     return "\n\n".join(parts)
 
 
+def manifest_digest(root: str | Path, max_chars: int = 1000) -> str:
+    """Small, deterministic summary of root build/test manifests."""
+    root = Path(root)
+    if not root.is_dir() or max_chars <= 0:
+        return ""
+    parts: list[str] = []
+
+    def add(name: str, lines: list[str]) -> None:
+        if lines:
+            parts.append(name + ":\n" + "\n".join("  " + line for line in lines))
+
+    try:
+        data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        project = data.get("project") or {}
+        lines = []
+        if project.get("requires-python"):
+            lines.append(f"Python: {project['requires-python']}")
+        if project.get("dependencies"):
+            lines.append(f"dependencies: {len(project['dependencies'])}")
+        if project.get("scripts"):
+            lines.append("entry points: " + ", ".join(sorted(project["scripts"]))[:200])
+        if "pytest" in (data.get("tool") or {}):
+            lines.append("pytest configured in tool.pytest")
+        add("pyproject.toml", lines)
+    except (OSError, tomllib.TOMLDecodeError, TypeError):
+        pass
+
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        scripts = data.get("scripts") or {}
+        lines = []
+        if isinstance(scripts, dict) and scripts:
+            lines.append("scripts: " + "; ".join(
+                f"{name}={scripts[name]}" for name in sorted(scripts))[:500])
+        engines = data.get("engines") or {}
+        if engines:
+            lines.append("engines: " + ", ".join(
+                f"{k} {v}" for k, v in sorted(engines.items()))[:200])
+        add("package.json", lines)
+    except (OSError, json.JSONDecodeError, TypeError):
+        pass
+
+    try:
+        data = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        package = data.get("package") or {}
+        lines = [f"Rust: {value}" for key in ("edition", "rust-version")
+                 if (value := package.get(key))]
+        if data.get("dependencies"):
+            lines.append(f"dependencies: {len(data['dependencies'])}")
+        add("Cargo.toml", lines)
+    except (OSError, tomllib.TOMLDecodeError, TypeError):
+        pass
+
+    try:
+        text = (root / "Makefile").read_text(encoding="utf-8")
+        targets = list(dict.fromkeys(re.findall(
+            r"(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:", text)))
+        preferred = [t for t in targets if t in {
+            "test", "tests", "check", "lint", "format", "fmt", "build", "install"}]
+        selected = list(dict.fromkeys(preferred + targets))[:10]
+        add("Makefile", ["targets: " + ", ".join(selected)] if selected else [])
+    except OSError:
+        pass
+
+    out = "\n".join(parts)
+    if len(out) > max_chars:
+        out = out[:max_chars].rstrip() + "\n… (truncated)"
+    return out
+
+
 def coding_context(work_root, config: dict) -> str:
     """The combined orientation block for a coding spawn prompt ('' if empty).
 
     Budget via tools.code.repomap.max_chars (default 6000 ≈ 1.5k tokens);
     enabled: false disables the repo map. Root spec-doc excerpts ride under
-    tools.code.repomap.docs_chars (default 1500; 0 disables); project
-    instructions always ride.
+    tools.code.repomap.docs_chars (default 1500; 0 disables), manifests under
+    manifest_chars (default 1000); project instructions always ride.
     """
     if not work_root:
         return ""
@@ -226,12 +328,20 @@ def coding_context(work_root, config: dict) -> str:
         docs_chars = int(cfg.get("docs_chars", _DOCS_CAP))
     except (TypeError, ValueError):
         docs_chars = _DOCS_CAP
+    try:
+        manifest_chars = int(cfg.get("manifest_chars", 1000))
+    except (TypeError, ValueError):
+        manifest_chars = 1000
     parts = []
     if cfg.get("enabled", True):
         rm = repo_map(work_root, max_chars)
         if rm:
             parts.append("REPO MAP (orientation — navigate precisely with "
                          "code.symbols/fs.read):\n" + rm)
+    if manifest_chars > 0:
+        manifests = manifest_digest(work_root, manifest_chars)
+        if manifests:
+            parts.append("PROJECT MANIFESTS (requirements and commands):\n" + manifests)
     if docs_chars > 0:
         docs = root_docs(work_root, docs_chars)
         if docs:

@@ -136,15 +136,14 @@ _CONTEXT_TOOLS = [
     "graph.query", "graph.explain", "rag.search",
 ]
 
-# Sensible default tool-set for a coding child: navigate, edit, verify, checkpoint.
+# Focused coding default: navigate, edit, verify, and keep notes. Rare Git
+# mutations, code.patch, test.run, and knowledge retrieval stay reachable through
+# tools.load; llm.call remains for the image/vision skill's prescribed lane.
 _DEFAULT_CODING_TOOLS = [
-    "fs.read", "fs.list", "fs.grep", "fs.write", "fs.edit",
-    "code.run", "code.symbols", "code.tree", "code.patch", "code.deps",
-    "lint.run", "test.run",
-    "git.status", "git.diff", "git.log", "git.show", "git.add", "git.commit",
-    "git.branch", "git.stash", "git.restore", "git.worktree",
-    "skill.load", "skill.list", "note.set", "context.pin", "llm.call",
-    *_CONTEXT_TOOLS,
+    "fs.read", "fs.find", "fs.grep", "fs.write", "fs.edit",
+    "code.run", "code.symbols", "lint.run",
+    "git.status", "git.diff", "tools.load",
+    "skill.load", "note.set", "context.pin", "llm.call",
 ]
 
 # Research children need the web lane, not the git lane. Live evidence: a

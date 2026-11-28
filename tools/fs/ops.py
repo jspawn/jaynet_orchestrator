@@ -14,9 +14,13 @@ declare requires_confirmation so the loop's confirmation gate pauses on them.
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import re
+import tomllib
 from pathlib import Path
+
+import yaml
 
 from runtime import hooks as _hooks
 from runtime.tool_base import (
@@ -50,6 +54,49 @@ def _short_diff(old: str, new: str, path: str) -> dict:
         body = body[:_DIFF_MAX_LINES] + [f"… (diff truncated, {len(lines)} lines total)"]
     return {"action": "edited", "path": path, "added": added, "removed": removed,
             "diff": "\n".join(body), "diff_truncated": truncated}
+
+
+def _text_validation_error(path: Path, text: str, ctx: ToolContext) -> str | None:
+    """Validate the complete proposed file before any write reaches disk."""
+    if not bool(((ctx.config or {}).get("tools", {}).get("fs", {}) or {})
+                .get("compile_check", True)):
+        return None
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".py":
+            compile(text, str(path), "exec")
+        elif suffix == ".json":
+            json.loads(text)
+        elif suffix in (".yaml", ".yml"):
+            yaml.safe_load(text)
+        elif suffix == ".toml":
+            tomllib.loads(text)
+    except SyntaxError as e:
+        return f"the result would not compile: {e.msg} (line {e.lineno})"
+    except json.JSONDecodeError as e:
+        return f"invalid JSON: {e.msg} (line {e.lineno})"
+    except tomllib.TOMLDecodeError as e:
+        return f"invalid TOML: {e}"
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark is not None else ""
+        problem = getattr(e, "problem", None) or str(e).splitlines()[0]
+        return f"invalid YAML: {problem}{where}"
+    return None
+
+
+def _edit_context(text: str, start: int, replacement_len: int, radius: int = 5) -> dict:
+    """Fresh line numbers around the replacement, saving a separate fs.read turn."""
+    lines = text.splitlines()
+    changed_start = text.count("\n", 0, start) + 1
+    changed_end = text.count("\n", 0, start + replacement_len) + 1
+    first = max(1, changed_start - radius)
+    last = min(len(lines), changed_end + radius)
+    return {
+        "start_line": first, "end_line": last,
+        "content": "\n".join(f"{i:>6}\t{lines[i - 1]}"
+                              for i in range(first, last + 1)),
+    }
 
 
 def _roots(ctx: ToolContext) -> list[Path]:
@@ -353,7 +400,8 @@ class FsWrite(Tool):
                   "file. Keep each call's content SMALL: for large files, write "
                   "the first chunk with mode=overwrite, then add the rest with "
                   "several mode=append calls — one giant argument will be "
-                  "rejected by the server.")
+                  "rejected by the server. Complete Python/JSON/YAML/TOML "
+                  "overwrites are validated; append chunks may be intermediate.")
     private = True
     requires_confirmation = True
     parameters = {
@@ -375,8 +423,16 @@ class FsWrite(Tool):
         existed = p.exists()
         p.parent.mkdir(parents=True, exist_ok=True)
         mode = args.get("mode", "overwrite")
+        content = args["content"]
+        # Append is explicitly for chunked content; intermediate chunks need not
+        # parse. Overwrites and edits always validate the complete document.
+        validation = (_text_validation_error(p, content, ctx)
+                      if mode == "overwrite" else None)
+        if validation:
+            return ToolResult(status="error", result=None,
+                              error=f"write REFUSED — {validation}. Nothing was written.")
         with p.open("a" if mode == "append" else "w", encoding="utf-8") as f:
-            f.write(args["content"])
+            f.write(content)
         action = "appended" if mode == "append" else ("overwritten" if existed else "created")
         _fire_project_changed(ctx, p)
         return ToolResult(status="ok", result={"path": str(p), "mode": mode,
@@ -486,7 +542,8 @@ class FsEdit(Tool):
                   "prefixes and intra-line whitespace drift are tolerated "
                   "automatically (line structure and indentation must match), "
                   "and a miss returns the closest matching region so you can "
-                  "correct and retry once. Fails if it matches multiple times.")
+                  "correct and retry once. Fails if it matches multiple times. "
+                  "Success includes a short diff and fresh numbered edit context.")
     private = True
     requires_confirmation = True
     parameters = {
@@ -554,26 +611,19 @@ class FsEdit(Tool):
                     err += f"; {snip}"
                 return ToolResult(status="error", result=None, error=err)
         new_text = text[:span[0]] + new + text[span[1]:]
-        # A .py edit that breaks the syntax must not land silently and
-        # surface only at the next import (audit 2026-10-06 #14) — refuse
-        # BEFORE the write, with the compiler's own line pointer.
-        # tools.fs.compile_check: false opts out (non-AST python like
-        # templates is then the operator's risk).
-        if p.suffix == ".py" and bool(
-                ((ctx.config or {}).get("tools", {}).get("fs", {}) or {})
-                .get("compile_check", True)):
-            try:
-                compile(new_text, str(p), "exec")
-            except SyntaxError as e:
-                return ToolResult(
-                    status="error", result=None,
-                    error=(f"edit REFUSED — the result would not compile: "
-                           f"{e.msg} (line {e.lineno}). Nothing was "
-                           "written; fix the replacement and retry."))
+        # Validate the combined result BEFORE the write; the existing
+        # tools.fs.compile_check switch also covers JSON/YAML/TOML.
+        validation = _text_validation_error(p, new_text, ctx)
+        if validation:
+            return ToolResult(
+                status="error", result=None,
+                error=(f"edit REFUSED — {validation}. Nothing was written; "
+                       "fix the replacement and retry."))
         p.write_text(new_text, encoding="utf-8")
         _fire_project_changed(ctx, p)
         info = _short_diff(text, new_text, str(p))
         info["replaced"] = 1
+        info["context"] = _edit_context(new_text, span[0], len(new))
         if note:
             info["note"] = note
         return ToolResult(status="ok", result=info)

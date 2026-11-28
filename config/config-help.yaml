@@ -89,7 +89,7 @@ exact:
   eval.adaptive_max_turns: "Max driver follow-ups per adaptive scenario."
   eval.judge_temperature: "Judge sampling temperature — 0 keeps benchmark trends stable."
   eval.invalid_on_fallback: "A case whose turns hit a LiteLLM fallback is recorded as invalid and excluded from the tally (the wrong model produced it)."
-  tools.fs.compile_check: "Refuse an fs.edit that would leave a .py file syntactically broken."
+  tools.fs.compile_check: "Validate Python/JSON/YAML/TOML before fs.write overwrites and fs.edit; append chunks stay exempt."
   eval.judge_timeout_s: "Per-call timeout for judge/driver model calls (default 600). A reasoning judge with a 12k verdict budget on a long transcript outlives 180s routinely — a timeout falls back to the local judge once before the case is declared unmeasured."
   eval.turn_wall_clock_s: "Wall-clock cap per case turn (0 = unlimited) — the ceiling that stops a stuck case on $0.00 local brains."
   eval.wall_clock_grace_s: "Liveness ping: an expiring wall clock extends by this while the run is still cycling."
@@ -285,6 +285,7 @@ exact:
   tools.code.repomap.enabled: "Prepend a char-budgeted repo map to coding sub-agent prompts."
   tools.code.repomap.max_chars: "Char budget of the repo map (6000 ≈ 1.5k tokens)."
   tools.code.repomap.docs_chars: "Char budget for root README/spec excerpts in the orientation pack (0 disables)."
+  tools.code.repomap.manifest_chars: "Char budget for root build/test manifest summaries (0 disables)."
   tools.lint.timeout_s: "Wall-clock cap per lint.run call (s)."
   tools.mcp.timeout_s: "Per-call timeout for MCP server calls (s)."
 

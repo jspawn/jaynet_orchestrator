@@ -99,7 +99,8 @@ def test_delegate_uses_configured_coder_and_tools(project):
     assert r.status == "ok"
     assert captured["model"] == "qwen_coder"
     assert captured["name"] == "qwen_coder [manual]"
-    assert "code.run" in captured["tools"] and "git.commit" in captured["tools"]
+    assert "code.run" in captured["tools"] and "tools.load" in captured["tools"]
+    assert "git.commit" not in captured["tools"]
 
 
 def test_delegate_warns_without_coder(project):

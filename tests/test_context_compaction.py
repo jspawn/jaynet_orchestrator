@@ -89,6 +89,7 @@ def test_code_run_pruning_preserves_evidence_artifacts_and_hint():
     payload = {"status": "ok", "result": {
         "stdout": stdout, "stderr": "final stderr", "exit_code": 1,
         "ok": False, "written_files": ["report.txt"],
+        "failure_summary": "E   assert expected == actual",
     }}
     messages = [_call("c1", "code.run", {"command": "pytest -q"}),
                 _result("c1", "code.run", json.dumps(payload) + "\nCHANGE STRATEGY")]
@@ -101,6 +102,7 @@ def test_code_run_pruning_preserves_evidence_artifacts_and_hint():
     assert result["command"] == "pytest -q"
     assert result["exit_code"] == 1
     assert result["written_files"] == ["report.txt"]
+    assert result["failure_summary"] == "E   assert expected == actual"
     assert result["stdout"].startswith("BEGIN")
     assert result["stdout"].endswith("Traceback: final failure\n")
     assert result["stdout_compacted"] is True

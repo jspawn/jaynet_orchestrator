@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.53.0 — 2026-11-28
+
+- **Focused coding specialists:** the default coding child uses 15 core tools,
+  including `fs.find` and the vision-capable `llm.call` lane. Rare Git, patch,
+  test, and knowledge tools remain available through `tools.load`.
+- **Bounded child expansion:** spawned children can expand their initial toolset
+  only up to the parent's permitted ceiling; direct caller-fixed sets stay fixed.
+- **Better failure signal:** failed `code.run` results carry a bounded diagnostic
+  summary extracted before output trimming and preserved through compaction.
+- **Safer, faster editing:** complete Python/JSON/YAML/TOML overwrites and edits
+  validate before writing; append chunks remain supported. Successful edits return
+  a short diff plus fresh numbered context.
+- **Improved orientation:** repo maps provide line-numbered Python AST signatures,
+  class methods, non-Python symbol lines, and deterministic build/test manifest
+  summaries without task-dependent cache churn.
+- **Verification:** 3,002 tests pass, plus all release gates.
+
 ## 1.52.7 — 2026-11-28
 
 - **Audit regression fixes:** repair Chromium response-stage redirects, allowed

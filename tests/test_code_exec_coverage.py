@@ -73,6 +73,27 @@ def _patch_exec(monkeypatch, proc):
     return calls
 
 
+def test_failed_bash_summary_survives_raw_output_tail(monkeypatch, exec_ctx):
+    monkeypatch.setattr(EX.shutil, "which", lambda name: None)
+    output = b"E   assert expected == actual\n" + b"cascading noise\n" * 30
+    _patch_exec(monkeypatch, _Proc(out=output, rc=1))
+    result = asyncio.run(CodeRun().execute(
+        {"command": "pytest -q", "max_output_lines": 10}, exec_ctx))
+    assert result.result["exit_code"] == 1
+    assert result.result["failure_summary"] == "E   assert expected == actual"
+    assert "E   assert" not in result.result["stdout"]
+
+
+def test_failure_summary_extracts_common_diagnostics():
+    summary = EX._failure_summary(
+        "build started\nsrc/app.py:12:4: error: Name 'x' is not defined\n",
+        "Traceback\n  File \"/workspace/app.py\", line 12, in main\nNameError: x\n")
+    assert "src/app.py:12:4: error" in summary
+    assert 'File "/workspace/app.py", line 12' in summary
+    assert "NameError: x" in summary
+    assert "build started" not in summary
+
+
 def test_firejail_command_construction(monkeypatch, exec_ctx, tmp_path):
     monkeypatch.setattr(EX.shutil, "which", lambda name: "/usr/bin/firejail")
     calls = _patch_exec(monkeypatch, _Proc(out=b"hi\n"))

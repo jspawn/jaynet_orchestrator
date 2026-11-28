@@ -3,12 +3,14 @@ verify baseline pre-run ("not worse" acceptance), specialist.delegate's isolated
 worktree mode, the architect's per-unit mechanical verify, and the spawn
 work_root confinement guard."""
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 
 from runtime.context_pack import (
     _MAX_FILES,
     coding_context,
+    manifest_digest,
     project_instructions,
     repo_map,
     root_docs,
@@ -18,7 +20,12 @@ from runtime.selector import ToolSelector
 from runtime.tool_base import ToolContext, ToolResult
 from runtime.verify import VerifyMixin, _verify_sig
 from tools.agent.architect import Architect
-from tools.specialist.delegate import SpecialistDelegate, _make_worktree, _worktree_report
+from tools.specialist.delegate import (
+    SpecialistDelegate,
+    _default_tools_for,
+    _make_worktree,
+    _worktree_report,
+)
 
 # Loop-driving scaffolding copied from test_loop_regressions (convention:
 # helpers are copied, not shared across test files).
@@ -120,10 +127,18 @@ def _mk_repo(tmp: Path) -> Path:
     return tmp
 
 
+def test_coding_tools_are_focused_but_expandable():
+    tools = _default_tools_for("coding")
+    assert {"fs.find", "tools.load", "fs.edit", "code.run"} <= set(tools)
+    assert len(tools) <= 15
+    assert "code.patch" not in tools and "git.commit" not in tools
+    assert "web.search" not in tools
+
+
 def test_repo_map_lines_symbols_and_skip_dirs(tmp_path):
     out = repo_map(_mk_repo(tmp_path))
-    assert "app.py: App, main" in out and "⟵ os, Path" in out
-    assert "util.py: util_fn" in out
+    assert "app.py: L4 class App | L7 def main()" in out and "⟵ os, Path" in out
+    assert "util.py: L1 def util_fn()" in out
     assert "skip.py" not in out and "notes.txt" not in out
 
 
@@ -149,6 +164,33 @@ def test_repo_map_file_cap_counts_remainder(tmp_path):
     entries = [l for l in out.splitlines() if not l.startswith("…")]
     assert len(entries) == _MAX_FILES
     assert "… (15 more files omitted" in out
+
+
+def test_repo_map_python_ast_includes_class_method_signatures(tmp_path):
+    (tmp_path / "pricing.py").write_text(
+        "class PriceCalc:\n"
+        "    def calc(self, items, tax=0.1):\n        return items\n\n"
+        "def apply_discount(total, code):\n    return total\n")
+    out = repo_map(tmp_path)
+    assert "L1 class PriceCalc" in out
+    assert "L2 def PriceCalc.calc(self, items, tax=0.1)" in out
+    assert "L5 def apply_discount(total, code)" in out
+
+
+def test_manifest_digest_summarizes_build_and_test_commands(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nrequires-python = ">=3.11"\ndependencies = ["httpx"]\n'
+        '[project.scripts]\njaynet = "web.server:main"\n[tool.pytest]\n')
+    (tmp_path / "package.json").write_text(json.dumps({
+        "scripts": {"test": "pytest -q", "lint": "ruff check ."},
+        "engines": {"node": ">=22"}}))
+    (tmp_path / "Makefile").write_text("test:\n\tpytest -q\nlint:\n\truff check .\n")
+    out = manifest_digest(tmp_path)
+    assert "Python: >=3.11" in out and "entry points: jaynet" in out
+    assert "test=pytest -q" in out and "node >=22" in out
+    assert "targets: test, lint" in out
+    assert "PROJECT MANIFESTS" in coding_context(tmp_path, {})
+    assert manifest_digest(tmp_path, 0) == ""
 
 
 def test_project_instructions_precedence(tmp_path):
@@ -362,8 +404,9 @@ def test_delegate_default_shares_project_workspace(tmp_path):
     ctx = _SpawnCapture(str(repo))
     asyncio.run(SpecialistDelegate().execute({"task": "change x"}, ctx))
     assert ctx.kw["work_root_path"] == str(repo)
-    assert {"memory.search", "kg.query", "kg.neighbors",
-            "graph.query", "graph.explain", "rag.search"} <= set(ctx.kw["tools"])
+    assert "tools.load" in ctx.kw["tools"]
+    assert not {"memory.search", "kg.query", "kg.neighbors",
+                "graph.query", "graph.explain", "rag.search"} & set(ctx.kw["tools"])
 
 
 def test_delegate_scratch_parent_shares_effective_workspace(tmp_path):
@@ -486,7 +529,8 @@ def test_delegate_toolset_follows_strength(tmp_path):
     ctx2 = _SpawnCapture(str(repo))
     asyncio.run(SpecialistDelegate().execute({"task": "change x"}, ctx2))
     tools2 = set(ctx2.kw["tools"])
-    assert {"git.commit", "code.patch", "lint.run"} <= tools2
+    assert {"lint.run", "tools.load", "fs.find"} <= tools2
+    assert "git.commit" not in tools2 and "code.patch" not in tools2
     assert "web.search" not in tools2
 
     ctx3 = _SpawnCapture(str(repo))

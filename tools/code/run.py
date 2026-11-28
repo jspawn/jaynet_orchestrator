@@ -123,6 +123,43 @@ def _tail(text: str, max_lines: int, max_chars: int) -> tuple[str, bool]:
     return out, truncated
 
 
+_FAILURE_LINE = re.compile(
+    r"(?:^E\s+|^FAILED\s+|^ERROR\s+|"
+    r"^\s*File\s+\"[^\"]+\",\s+line\s+\d+|"
+    r"^[\w.]*(?:Error|Exception)(?::|\b)|"
+    r"^[^\n:]+:\d+(?::\d+)?:\s*(?:error|fatal)(?::|\b)|"
+    r"\b(?:AssertionError|SyntaxError|NameError|TypeError|ReferenceError)\b)",
+    re.I)
+
+
+def _failure_summary(*streams: str) -> str:
+    """Keep root-cause diagnostics that a raw output tail would discard."""
+    lines: list[str] = []
+    for stream in streams:
+        for raw in (stream or "").splitlines():
+            line = raw.strip()
+            if line and _FAILURE_LINE.search(line):
+                item = line[:400]
+                if item not in lines:
+                    lines.append(item)
+    return "\n".join(lines[:15])
+
+
+def _attach_failure_summary(result: ToolResult, *streams: str) -> None:
+    if not isinstance(result.result, dict):
+        return
+    payload = result.result
+    rc = payload.get("exit_code")
+    if payload.get("ok") is not False and not isinstance(rc, int):
+        return
+    if payload.get("ok") is not False and rc == 0:
+        return
+    summary = _failure_summary(*(streams or (
+        str(payload.get("stdout") or ""), str(payload.get("stderr") or ""))))
+    if summary and "failure_summary" not in payload:
+        payload["failure_summary"] = summary
+
+
 # Home paths that hold credentials/secrets. Neither default sandbox prefix
 # ever hid $HOME (readiness audit AI-2): --whitelist={cwd} tmpfs-mounts only
 # the cwd's TOP directory, so a steered snippet could read
@@ -359,6 +396,7 @@ class CodeRun(Tool):
                 extra_env={k: str(v)
                            for k, v in (args.get("env") or {}).items()})
             result.tool_name = self.name
+            _attach_failure_summary(result)
             return result
 
         cfg = _cfg(ctx)
@@ -395,6 +433,7 @@ class CodeRun(Tool):
                     args, ctx, cwd, command, timeout, max_lines, max_chars)
             if result is not None:
                 result.tool_name = self.name
+                _attach_failure_summary(result)
                 return result
             sandbox_note = note
 
@@ -402,10 +441,12 @@ class CodeRun(Tool):
             result = await self._python_host(command, args, ctx, timeout,
                                              sandbox_note)
             result.tool_name = self.name
+            _attach_failure_summary(result)
             return result
         result = await self._bash_host(command, args, ctx, cwd, cfg, timeout,
                                        max_lines, max_chars, sandbox_note)
         result.tool_name = self.name
+        _attach_failure_summary(result)
         return result
 
     # ---- backend: eval case container (both languages) ----------------------
@@ -636,8 +677,10 @@ class CodeRun(Tool):
             except (TimeoutError, Exception):
                 out_b, err_b = b"", b""
 
-        stdout, t1 = _tail(out_b.decode("utf-8", "replace"), max_lines, max_chars)
-        stderr, t2 = _tail(err_b.decode("utf-8", "replace"), max_lines, max_chars)
+        full_stdout = out_b.decode("utf-8", "replace")
+        full_stderr = err_b.decode("utf-8", "replace")
+        stdout, t1 = _tail(full_stdout, max_lines, max_chars)
+        stderr, t2 = _tail(full_stderr, max_lines, max_chars)
         rc = proc.returncode
 
         result = {
@@ -659,7 +702,9 @@ class CodeRun(Tool):
 
         # A non-zero exit is a normal, useful signal to the agent (a failing test),
         # NOT a tool error — return it as ok so the model reads stdout/stderr.
-        return ToolResult(status="ok", result=result, tool_name=self.name)
+        tool_result = ToolResult(status="ok", result=result, tool_name=self.name)
+        _attach_failure_summary(tool_result, full_stdout, full_stderr)
+        return tool_result
 
     # ---- backend: host firejail, python --------------------------------------
 
@@ -788,7 +833,9 @@ class CodeRun(Tool):
                 result["note"] = f"killed after {timeout}s"
             if sandbox_note:
                 result["sandbox_warning"] = sandbox_note
-            return ToolResult(status="ok", result=result)
+            tool_result = ToolResult(status="ok", result=result)
+            _attach_failure_summary(tool_result, out, err)
+            return tool_result
         finally:
             if subcall:
                 try:
