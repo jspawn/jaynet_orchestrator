@@ -409,11 +409,11 @@ cleanup() {
     if [[ -n "$LLAMA_PID" ]]; then
         # Grace first: SIGTERM lets llama.cpp release VRAM cleanly; SIGKILL only
         # via a 5s background watchdog, cancelled if the server exits in time.
-        kill -TERM "$LLAMA_PID" 2>/dev/null
+        kill -TERM "$LLAMA_PID" 2>/dev/null || true
         ( sleep 5; kill -KILL "$LLAMA_PID" 2>/dev/null ) &
         local _wd=$!
-        wait "$LLAMA_PID" 2>/dev/null
-        kill "$_wd" 2>/dev/null; wait "$_wd" 2>/dev/null
+        wait "$LLAMA_PID" 2>/dev/null || true
+        kill "$_wd" 2>/dev/null || true; wait "$_wd" 2>/dev/null || true
     fi
     echo "[*] Stopped."
     exit 0

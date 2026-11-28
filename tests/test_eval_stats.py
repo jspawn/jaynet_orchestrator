@@ -560,7 +560,9 @@ def test_invalid_on_fallback_marks_and_excludes(tmp_path, monkeypatch):
     row2 = run(eval_runner.run_case(rt2, _case(), store))
     assert row2["status"] == "ok" and row2["passed"] == 1
     assert row2["judge_notes"].startswith("[fallback:")
-    assert store.kpis()["runs"] == 1
+    # Tag-only mode records the suite verdict, but fallback-contaminated rows
+    # still stay out of model-quality aggregates.
+    assert store.kpis()["runs"] == 0
     store.close()
 
 

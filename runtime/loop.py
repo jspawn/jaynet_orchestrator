@@ -303,11 +303,18 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
                          "name": name or "sub-agent"}
             ok = (confirm_provider is not None and
                   await confirm_provider.confirm(run_id, "agent.spawn",
-                                                 gate_args, _emit))
+                                                 gate_args, _nested_emit))
             if not ok:
                 return {"status": "error", "answer": "",
                         "error": f"declined: spawning a sub-agent on cloud model "
                                  f"'{model}' was not approved"}
+        from runtime.preset_store import alias_allowed
+        if model and not alias_allowed(runtime.config, model):
+            return {"status": "error", "answer": "",
+                    "error": f"model alias '{model}' is not allowed for this run"}
+        sampling = dict(sampling or {})
+        router_controls = {k: sampling.pop(k) for k in
+                           ("fallbacks", "disable_fallbacks") if k in sampling}
         child = await runtime.run(
             task,
             share_private=bool(share_private),
@@ -327,8 +334,10 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
             stream=True,
             verify=verify,
             base_system=base_system,
-            run_overrides=({"sampling": sampling, "sampling_force": True}
-                           if sampling else None),
+            run_overrides=({"sampling": sampling, "sampling_force": True,
+                            **({"router_controls": router_controls}
+                               if router_controls else {})}
+                           if sampling or router_controls else None),
         )
         await _emit("subagent_finish", {"name": name or "sub-agent", "depth": 1,
                                         "status": child.get("status"),
@@ -1011,6 +1020,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                   guards_off: list[str] | None = None,
                   scratch_key: str | None = None,
                   vision: bool | None = None,
+                  initial_private_taint: bool = False,
                   stream: bool = False) -> dict:
         """Execute one full agent run. Returns a result dict with answer + metadata.
 
@@ -1080,6 +1090,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         stall_after = st.stall_after
         ctx_tokens = st.context_tokens
         rs = RunState(budget=st.budget)
+        rs.private_taint.update((0,) if initial_private_taint else ())
         # Per-run vision: None = the brain flag (depth-0 default); a child
         # run on a text-only specialist passes vision=False so image blocks
         # never reach a server that would hard-error on them.
@@ -1265,6 +1276,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         )
         # Tool-facing event emitter (e.g. deliver.files surfacing a download).
         # Reuses the loop's emit so events get trace + seq + the live sink.
+        ctx.private_taint = initial_private_taint
         async def tool_emit(etype: str, data: dict) -> None:
             await emit(etype, rs.budget.iterations, data)
         ctx.emit = tool_emit

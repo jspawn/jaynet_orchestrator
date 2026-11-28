@@ -47,11 +47,11 @@ def build_archive(data_dir: Path, work_dir: Path, stamp: str | None = None) -> P
     for d in BACKUP_DIRS:
         src = data_dir / d
         if src.is_dir():
-            shutil.copytree(src, stage / d, ignore=BACKUP_IGNORE)
+            shutil.copytree(src, stage / d, ignore=BACKUP_IGNORE, symlinks=True)
     for f in BACKUP_FILES:
         src = data_dir / f
-        if src.is_file():
-            shutil.copy2(src, stage / f)
+        if src.is_file() and not src.is_symlink():
+            shutil.copy2(src, stage / f, follow_symlinks=False)
     out = work_dir / f"jaynet-backup-{stamp}.tar.gz"
     with tarfile.open(out, "w:gz") as tar:
         for item in sorted(stage.iterdir()):
@@ -70,6 +70,7 @@ def main(argv: list[str]) -> int:
     try:
         out = build_archive(paths.DATA, tmp)
         final = out_dir / out.name
+        out.chmod(0o600)
         shutil.move(str(out), final)
         final.chmod(0o600)
         print(f"[backup] wrote {final} ({final.stat().st_size / 1e6:.1f} MB)")

@@ -68,6 +68,8 @@ class NoteSet(Tool):
         if work_root:
             try:
                 p = Path(work_root) / NOTES_FILENAME
+                if p.is_symlink() or p.resolve().parent != Path(work_root).resolve():
+                    raise PermissionError("refusing to write notes through a symlink")
                 p.write_text(text + "\n", encoding="utf-8")
                 persisted = str(p)
             except Exception:

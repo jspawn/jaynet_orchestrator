@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +37,17 @@ def _load_importer():
 importer = _load_importer()
 
 _GIT_TIMEOUT_S = 600
+_TASK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _task_dir(root: Path, name: str) -> Path:
+    if not _TASK_NAME.fullmatch(name):
+        raise importer.SkipTask(f"unsafe task directory name: {name!r}")
+    root = root.resolve()
+    task = (root / name).resolve()
+    if task.parent != root:
+        raise importer.SkipTask(f"task escapes the catalog: {name!r}")
+    return task
 
 
 def _tb_cache() -> Path:
@@ -116,6 +128,8 @@ class BenchSources(Tool):
 
 class BenchFetch(Tool):
     name = "bench.fetch"
+    admin_only = True
+    requires_confirmation = True
     description = (
         "Download the Terminal-Bench task catalog: a shallow git clone of "
         "laude-institute/terminal-bench (~170 MB) into the benchlab cache "
@@ -186,6 +200,8 @@ class BenchFetch(Tool):
 
 class BenchImport(Tool):
     name = "bench.import"
+    admin_only = True
+    requires_confirmation = True
     description = (
         "Convert benchmark tasks into eval cases written to the custom evals "
         "dir — they appear in Eval (run them there or via the "
@@ -283,7 +299,7 @@ class BenchImport(Tool):
         for n in names:
             try:
                 cases.append(importer.tb_task_to_case(
-                    root / n, seed_extra=importer.TB_SEED_EXTRA.get(n, ())))
+                    _task_dir(root, n), seed_extra=importer.TB_SEED_EXTRA.get(n, ())))
             except importer.SkipTask as e:
                 skipped.append({"task": n, "reason": str(e)})
         result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
@@ -317,8 +333,8 @@ class BenchImport(Tool):
         cases, skipped = [], []
         images = {"built": 0, "cached": 0}
         for n in names:
-            task_dir = root / n
             try:
+                task_dir = _task_dir(root, n)
                 base = importer.tb_image_tag(task_dir)
                 images[importer.build_tb_image(task_dir, base)] += 1
                 staged = importer.stage_tb_tests(task_dir, stage_root)

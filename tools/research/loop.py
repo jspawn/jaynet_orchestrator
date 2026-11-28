@@ -66,7 +66,7 @@ def _db(ctx: ToolContext) -> sqlite3.Connection:
     conn.executescript("""
       CREATE TABLE IF NOT EXISTS research_run(
         run_id TEXT PRIMARY KEY, topic TEXT, status TEXT, created REAL,
-        collection TEXT, max_depth INTEGER, max_searches INTEGER, max_subagents INTEGER,
+        owner TEXT, collection TEXT, max_depth INTEGER, max_searches INTEGER, max_subagents INTEGER,
         searches_used INTEGER DEFAULT 0, consec_dups INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS research_q(
         id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, question TEXT,
@@ -83,12 +83,17 @@ def _db(ctx: ToolContext) -> sqlite3.Connection:
       CREATE INDEX IF NOT EXISTS idx_claim_run ON research_claim(run_id);
       CREATE INDEX IF NOT EXISTS idx_emb_run ON research_emb(run_id);
     """)
+    if "owner" not in {r[1] for r in conn.execute("PRAGMA table_info(research_run)")}:
+        conn.execute("ALTER TABLE research_run ADD COLUMN owner TEXT")
     conn.commit()
     return conn
 
 
-def _run(conn, run_id):
-    return conn.execute("SELECT * FROM research_run WHERE run_id=?", (run_id,)).fetchone()
+def _run(conn, run_id, owner=None):
+    if owner is None:                       # CLI / global admin bearer
+        return conn.execute("SELECT * FROM research_run WHERE run_id=?", (run_id,)).fetchone()
+    return conn.execute("SELECT * FROM research_run WHERE run_id=? AND owner=?",
+                        (run_id, owner)).fetchone()
 
 
 # Heuristic source-quality score in [0,1]. Config can extend each tier; the host
@@ -166,9 +171,9 @@ class ResearchStart(Tool):
         conn = _db(ctx)
         try:
             conn.execute(
-                "INSERT INTO research_run(run_id, topic, status, created, collection, "
-                "max_depth, max_searches, max_subagents) VALUES (?,?,?,?,?,?,?,?)",
-                (rid, topic, "active", time.time(), coll,
+                "INSERT INTO research_run(run_id, topic, status, created, owner, collection, "
+                "max_depth, max_searches, max_subagents) VALUES (?,?,?,?,?,?,?,?,?)",
+                (rid, topic, "active", time.time(), ctx.owner, coll,
                  int(args.get("max_depth", 2)), int(args.get("max_searches", 24)),
                  int(args.get("max_subagents", 4))))
             for i, q in enumerate(qs):
@@ -209,7 +214,7 @@ class ResearchNext(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         conn = _db(ctx)
         try:
-            run = _run(conn, args["run_id"])
+            run = _run(conn, args["run_id"], ctx.owner)
             if not run:
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unknown run_id")
@@ -274,7 +279,7 @@ class ResearchSeen(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         conn = _db(ctx)
         try:
-            run = _run(conn, args["run_id"])
+            run = _run(conn, args["run_id"], ctx.owner)
             if not run:
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unknown run_id")
@@ -378,7 +383,7 @@ class ResearchAdd(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         conn = _db(ctx)
         try:
-            run = _run(conn, args["run_id"])
+            run = _run(conn, args["run_id"], ctx.owner)
             if not run:
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unknown run_id")
@@ -432,7 +437,7 @@ class ResearchNote(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         conn = _db(ctx)
         try:
-            if not _run(conn, args["run_id"]):
+            if not _run(conn, args["run_id"], ctx.owner):
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unknown run_id")
             score = _source_score(args["source"], _cfg(ctx))
@@ -480,7 +485,7 @@ class ResearchReport(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         conn = _db(ctx)
         try:
-            run = _run(conn, args["run_id"])
+            run = _run(conn, args["run_id"], ctx.owner)
             if not run:
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unknown run_id")

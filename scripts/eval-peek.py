@@ -73,8 +73,10 @@ def _latest_per_case(res: sqlite3.Connection, brain: str) -> dict[str, int]:
     label (the unit a paired comparison is meaningful on)."""
     return {tid: p for tid, p in res.execute(
         "SELECT test_id, passed FROM results r WHERE brain=? AND benchmark=0"
+        " AND COALESCE(status,'') != 'invalid' AND COALESCE(fallback,'') = ''"
         " AND ts=(SELECT MAX(ts) FROM results WHERE test_id=r.test_id"
-        "        AND brain=? AND benchmark=0)", (brain, brain)).fetchall()}
+        "        AND brain=? AND benchmark=0"
+        "        AND COALESCE(status,'') != 'invalid' AND COALESCE(fallback,'') = '')", (brain, brain)).fetchall()}
 
 
 def compare(a: str, b: str) -> None:
@@ -171,9 +173,10 @@ def main() -> None:
                     continue
                 fires[name] = n
                 s = guard_stats.setdefault(name, [0, 0, 0])
-                s[0] += n            # a guard can fire several times per case
-                s[1] += 1            # cases it touched (fire rate's denominator)
-                s[2] += bool(passed)
+                if not invalid:
+                    s[0] += n            # a guard can fire several times per case
+                    s[1] += 1            # cases it touched (fire rate's denominator)
+                    s[2] += bool(passed)
         specialist = bool(tools & {"specialist.delegate", "code.delegate"})
         fanout = bool(tools & {"agent.spawn", "agent.fanout"})
         subcall = "llm.call" in tools
@@ -204,11 +207,11 @@ def main() -> None:
               "(pass-after-fire ~0 = the rail only sees doomed runs):")
         for name, (nfires, cases, ok) in sorted(guard_stats.items(),
                                                 key=lambda kv: (-kv[1][1], kv[0])):
-            quiet = len(rows) - cases
+            quiet = counted - cases
             fired_pct = f"{ok * 100 // cases}%" if cases else "—"
-            quiet_pct = f"{(npass - ok) * 100 // quiet}%" if quiet else "—"
-            print(f"  {name:<28} {nfires:>3} fires  {cases:>3}/{len(rows)} cases "
-                  f"({cases * 100 // len(rows):>2}%)"
+            quiet_pct = f"{(npass - ok) * 100 // quiet}%" if quiet > 0 else "—"
+            print(f"  {name:<28} {nfires:>3} fires  {cases:>3}/{counted} cases "
+                  f"({cases * 100 // max(counted, 1):>2}%)"
                   f"  fired-pass {fired_pct:>4}  quiet-pass {quiet_pct:>4}")
     elif ev is None:
         print("\nguards: no trace data")

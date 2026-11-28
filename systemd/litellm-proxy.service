@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment=JAYNET_HOME=/srv/orchestrator
 EnvironmentFile=%h/.config/jaynet.env
 # Cheap hardening (audit D15): the proxy needs no privileges, no shared /tmp
 # and no write access to system dirs (its config is rendered into JAYNET_DATA).
@@ -14,7 +15,6 @@ ProtectSystem=full
 # Path-agnostic (readiness audit OPS-6): /usr/bin/env is the literal exec
 # token so ${JAYNET_HOME} expands in the ARGUMENTS — set it to your install
 # root (same note in jaynet-web.service).
-Environment=JAYNET_HOME=/srv/orchestrator
 WorkingDirectory=/
 # The proxy config is GENERATED from the preset DB (Admin → Models → Presets →
 # Cloud models / preset catalog) into ${JAYNET_DATA}/litellm.yaml — outside the repo,

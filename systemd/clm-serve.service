@@ -8,13 +8,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment=JAYNET_HOME=/srv/orchestrator
 EnvironmentFile=%h/.config/jaynet.env
 # Cheap hardening (same pattern as litellm-proxy.service): the sidecar needs
 # no privileges and no shared /tmp. The heads checkpoint lands in ~/.cache/clm.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-Environment=JAYNET_HOME=/srv/orchestrator
 WorkingDirectory=/
 # clm-serve: API on :8700, encoder at :8094 (the embed-qwen3-8b-clm preset),
 # no playground UI. First run downloads the 75 MB reference head.

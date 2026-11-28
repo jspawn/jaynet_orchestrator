@@ -166,6 +166,8 @@ def _fetch_range(url: str, start: int, end: int, part: Path,
     req = _request(url)
     req.add_header("Range", f"bytes={start}-{end}")
     with urllib.request.urlopen(req, timeout=60) as r:
+        if getattr(r, "status", None) != 206:
+            raise HfError(f"range request returned HTTP {getattr(r, 'status', '?')}, expected 206")
         fd = os.open(part, os.O_WRONLY)
         try:
             pos = start
@@ -175,9 +177,16 @@ def _fetch_range(url: str, start: int, end: int, part: Path,
                 chunk = r.read(_CHUNK)
                 if not chunk:
                     break
-                os.pwrite(fd, chunk, pos)
-                pos += len(chunk)
+                view = memoryview(chunk)
+                while view:
+                    written = os.pwrite(fd, view, pos)
+                    if written <= 0:
+                        raise HfError("short pwrite during range download")
+                    pos += written
+                    view = view[written:]
                 progressed(len(chunk))
+            if pos != end + 1:
+                raise HfError(f"range ended at {pos - 1}, expected {end}")
         finally:
             os.close(fd)
 
@@ -207,10 +216,16 @@ def _parallel_download(url: str, total: int, part: Path,
         # One retry per stream: with N parallel connections a transient
         # DNS/socket hiccup on ONE stream must not kill the whole download.
         for attempt in (1, 2):
+            attempt_bytes = 0
+            def on_progress(nbytes: int) -> None:
+                nonlocal attempt_bytes
+                attempt_bytes += nbytes
+                progressed(nbytes)
             try:
-                _fetch_range(url, start, end, part, progressed, should_stop)
+                _fetch_range(url, start, end, part, on_progress, should_stop)
                 return
             except Exception as e:
+                progressed(-attempt_bytes)       # a retry must not double-count
                 if should_stop() or attempt == 2:
                     with lock:
                         errors.append(e)

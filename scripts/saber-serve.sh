@@ -48,11 +48,19 @@ if [[ "$RUNTIME" != container && -x "$NATIVE_LAUNCHER" ]]; then
     NATIVE_PID=""
     cleanup_native() {
         trap - EXIT TERM INT
-        if [[ -n "$NATIVE_PID" ]] && kill -0 "$NATIVE_PID" >/dev/null 2>&1; then
+        if [[ -n "$NATIVE_PID" ]]; then
             # JayNet stops with SIGTERM; Saber's graceful shutdown is SIGINT.
             kill -INT -- "-$NATIVE_PID" >/dev/null 2>&1 || true
+            # Stay below ProcessManager's 5s grace; never leave TP ranks behind.
+            for _ in {1..35}; do
+                kill -0 "$NATIVE_PID" >/dev/null 2>&1 || break
+                sleep 0.1
+            done
+            if kill -0 "$NATIVE_PID" >/dev/null 2>&1; then
+                kill -KILL -- "-$NATIVE_PID" >/dev/null 2>&1 || true
+            fi
+            wait "$NATIVE_PID" >/dev/null 2>&1 || true
         fi
-        [[ -z "$NATIVE_PID" ]] || wait "$NATIVE_PID" >/dev/null 2>&1 || true
     }
     trap cleanup_native EXIT
     trap 'exit 143' TERM

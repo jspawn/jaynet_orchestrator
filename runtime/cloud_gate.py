@@ -35,8 +35,17 @@ def local_aliases(config: dict) -> frozenset:
 
 
 def is_local_alias(alias: str | None, config: dict) -> bool:
-    """True if calls to this alias stay on-box."""
-    return bool(alias) and (alias.startswith("local-") or alias in local_aliases(config))
+    """True if calls to this alias stay on-box. Explicit cloud catalog rows
+    win over the local-* naming convention."""
+    if not alias:
+        return False
+    cloud = ((config.get("models") or {}).get("cloud") or [])
+    cloud_aliases = ({str(k) for k in cloud} if isinstance(cloud, dict) else {
+        str(r.get("litellm_alias") or r.get("name") or "")
+        for r in cloud if isinstance(r, dict)})
+    if alias in cloud_aliases:
+        return False
+    return alias.startswith("local-") or alias in local_aliases(config)
 
 
 def cloud_targets(aliases, config: dict) -> list[str]:

@@ -39,7 +39,8 @@ tr:nth-child(even) td { background: #fafbfc; }
 
 
 def _esc(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&#39;"))
 
 
 _SELF_CONTAINED_SCHEMES = ("data:", "about:", "blob:")
@@ -200,7 +201,8 @@ class PdfCreate(Tool):
         try:
             async with session.LOCK:
                 browser = await session.get_browser(bcfg)
-                context = await browser.new_context()
+                context = await browser.new_context(java_script_enabled=False,
+                                                    offline=True)
                 try:
                     await context.route("**/*", _block_network)
                     page = await context.new_page()

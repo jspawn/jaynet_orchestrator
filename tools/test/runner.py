@@ -81,8 +81,9 @@ def _default_sandbox_prefix(workdir: Path) -> list[str]:
     sandbox (private /tmp, workdir whitelisted, /etc read-only, secret-bearing
     $HOME dirs blacklisted) minus --net=none: tests may need network."""
     from tools.code.run import _home_blacklist
-    return (["firejail", "--quiet", "--private-tmp",
-             f"--whitelist={workdir}", "--read-only=/etc"]
+    return (["firejail", "--quiet", "--noprofile", "--private-tmp", "--private",
+             f"--whitelist={workdir}", "--read-only=/etc",
+             "--rlimit-nproc=256", "--rlimit-cpu=120"]
             + _home_blacklist())
 
 

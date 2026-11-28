@@ -177,6 +177,9 @@ def _collect_fixtures(task_dir: Path, dockerfile: str) -> dict[str, bytes]:
             dest_rel = dest                     # WORKDIR is /app in TB images
         else:
             continue                            # /protected etc. — not mirrored
+        dest_path = PurePosixPath(dest_rel)
+        if dest_path.is_absolute() or ".." in dest_path.parts:
+            continue
         dest_rel = dest_rel.rstrip("/")
         dest_is_dir = dest.endswith("/") or dest_rel in ("", ".")
         for src in srcs:
@@ -184,6 +187,10 @@ def _collect_fixtures(task_dir: Path, dockerfile: str) -> dict[str, bytes]:
             hits = sorted(task_dir.glob(src)) if any(c in src for c in "*?[") \
                 else [task_dir / src]
             for p in hits:
+                try:
+                    p.resolve().relative_to(task_dir.resolve())
+                except ValueError:
+                    continue                 # COPY source escapes the task
                 if p.is_dir():
                     base = dest_rel if dest_is_dir else str(
                         PurePosixPath(dest_rel) / p.name)
@@ -968,6 +975,10 @@ def gaia_row_to_case(row: dict, attachment: bytes | None = None,
     turn = question
     project: dict = {}
     if attachment_name:
+        attachment_name = PurePosixPath(
+            attachment_name.replace("\\", "/")).name
+        if attachment_name in ("", ".", ".."):
+            raise SkipTask("unsafe attachment filename")
         if attachment is None:
             raise SkipTask(f"attachment '{attachment_name}' not downloaded")
         if len(attachment) > _GAIA_MAX_ATTACHMENT:

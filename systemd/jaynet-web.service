@@ -11,23 +11,20 @@ Type=simple
 # password hashes, TOTP secrets, and full conversation/tool content, so they
 # must not be readable by other local users.
 UMask=0077
-# Cheap hardening (audit D15): no privilege escalation, private /tmp, system
-# dirs read-only. The data/models dirs live outside those, so writes (and the
-# managed llama-server children in this cgroup) are unaffected.
-NoNewPrivileges=true
+# Private /tmp and read-only system dirs are cheap hardening. Do NOT set
+# NoNewPrivileges here: setuid Firejail and rootless Podman's newuidmap/newgidmap
+# helpers require privilege transitions for the configured sandboxes to work.
 PrivateTmp=true
 ProtectSystem=full
+# Default install root; the env file below overrides it for other locations.
+Environment=JAYNET_HOME=/srv/orchestrator
 # Path + secrets live in the env file (JAYNET_CONFIG, PYTHONPATH, PATH, tokens).
 # It is the single source of truth for the install path — edit it, not this unit.
 # Required (no leading '-'): the service will not start until it exists at
 #   ~/.config/jaynet.env   (see example_configs/jaynet.env.example).
 EnvironmentFile=%h/.config/jaynet.env
-# Path-agnostic (readiness audit OPS-6): the literal /srv/orchestrator paths
-# used to break any install elsewhere when the documented `cp` step was
-# followed. systemd can't env-substitute the EXECUTABLE token, so /usr/bin/env
-# (literal) takes the real binary as an ARGUMENT, where ${JAYNET_HOME}
-# expansion is allowed. Installed somewhere else? Set JAYNET_HOME below.
-Environment=JAYNET_HOME=/srv/orchestrator
+# Path-agnostic (readiness audit OPS-6): /usr/bin/env is the literal executable
+# token and ${JAYNET_HOME} expands in its argument.
 # Reachable from the LAN (reverse proxy lives on another host). Because it is no
 # longer localhost-only, set a token below and/or firewall the port to the proxy.
 # --forwarded-allow-ips comes from the env file (JAYNET_FORWARDED_ALLOW_IPS):

@@ -749,13 +749,11 @@ class UserStore:
 
     def _consume_backup(self, username: str, code: str) -> bool:
         norm = _norm_backup(code)
-        if not norm:
+        if len(norm) != 10:
             return False
-        # Hold the SQLite write lock across read/hash/consume. Otherwise two
-        # concurrent requests can both validate the same single-use code before
-        # either writes the shortened list. Callers run this via asyncio.to_thread.
+        # Hash outside the SQLite write transaction. Only the short conditional
+        # consume holds a write lock; concurrent users cannot replay a code.
         with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT backup_codes FROM users WHERE username=?",
                                (username,)).fetchone()
             if not row:
@@ -769,9 +767,11 @@ class UserStore:
                 if hmac.compare_digest(
                         _hash_pw(norm, bytes.fromhex(salt_hex), iterations), digest):
                     entries.pop(i)
-                    conn.execute("UPDATE users SET backup_codes=? WHERE username=?",
-                                 (json.dumps(entries), username))
-                    return True
+                    with self._conn() as conn:
+                        cur = conn.execute(
+                            "UPDATE users SET backup_codes=? WHERE username=? AND backup_codes=?",
+                            (json.dumps(entries), username, row["backup_codes"]))
+                    return cur.rowcount > 0
             return False
 
     def backup_codes_remaining(self, username: str) -> int:

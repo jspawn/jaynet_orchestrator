@@ -29,14 +29,17 @@ class _Ctxm:
     async def route(self, pattern, handler): self.routes.append((pattern, handler))
     async def close(self): pass
 class _Browser:
-    def __init__(self, page): self._p = page; self.last_ctx = None
-    async def new_context(self):
+    def __init__(self, page): self._p = page; self.last_ctx = None; self.last_kwargs = None
+    async def new_context(self, **kw):
+        self.last_kwargs = kw
         self.last_ctx = _Ctxm(self._p)
         return self.last_ctx
 
 
 def _wire(monkeypatch, page):
-    async def fake_get_browser(cfg): return _Browser(page)
+    browser = _Browser(page)
+    page.browser = browser
+    async def fake_get_browser(cfg): return browser
     monkeypatch.setattr(M.session, "get_browser", fake_get_browser)
     monkeypatch.setattr(M.session, "LOCK", asyncio.Lock())
 
@@ -53,6 +56,7 @@ def test_creates_pdf_in_workspace(tmp_path, monkeypatch):
     pdf = tmp_path / "FMO_Course.pdf"
     assert pdf.is_file() and pdf.read_bytes().startswith(b"%PDF")
     assert "<table>" in page.html                    # tables reached Chrome's renderer
+    assert page.browser.last_kwargs == {"java_script_enabled": False, "offline": True}
 
 
 def test_custom_output_and_title(tmp_path, monkeypatch):

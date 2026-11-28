@@ -18,7 +18,6 @@ fs.write / fs.edit.
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import tarfile
 import zipfile
@@ -50,6 +49,19 @@ def _within(dest: Path, name: str) -> Path:
     if target != dest and dest not in target.parents:
         raise PermissionError(f"unsafe archive member escapes destination: {name!r}")
     return target
+
+
+def _copy_bounded(fsrc, out, *, remaining: int, max_file: int, name: str) -> int:
+    """Copy with actual decompressed-byte accounting, not trusted headers."""
+    total = 0
+    while chunk := fsrc.read(1024 * 1024):
+        total += len(chunk)
+        if total > max_file:
+            raise ValueError(f"member too large: {name!r} ({total} > {max_file})")
+        if total > remaining:
+            raise ValueError("uncompressed size exceeds cap")
+        out.write(chunk)
+    return total
 
 
 class ArchivesExtract(Tool):
@@ -100,7 +112,8 @@ class ArchivesExtract(Tool):
             else:
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error="unsupported or corrupt archive (need .zip or a .tar* variant)")
-        except (PermissionError, ValueError) as e:
+        except (PermissionError, ValueError, OSError,
+                tarfile.TarError, zipfile.BadZipFile) as e:
             return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
 
         total = sum(w[1] for w in written)
@@ -132,6 +145,7 @@ class ArchivesExtract(Tool):
                         raise ValueError(f"uncompressed size exceeds cap ({max_total})")
             dest.mkdir(parents=True, exist_ok=True)
             written = []
+            actual_total = 0
             for m in members:
                 target = _within(dest, m.name)
                 if m.isdir():
@@ -142,8 +156,11 @@ class ArchivesExtract(Tool):
                 if fsrc is None:
                     continue
                 with open(target, "wb") as out:
-                    shutil.copyfileobj(fsrc, out, length=1024 * 1024)
-                written.append((str(target.relative_to(dest)), m.size))
+                    size = _copy_bounded(fsrc, out,
+                                         remaining=max_total - actual_total,
+                                         max_file=max_file, name=m.name)
+                actual_total += size
+                written.append((str(target.relative_to(dest)), size))
             return written
 
     def _extract_zip(self, src, dest, max_files, max_total, max_file):
@@ -166,6 +183,7 @@ class ArchivesExtract(Tool):
                         raise ValueError(f"uncompressed size exceeds cap ({max_total})")
             dest.mkdir(parents=True, exist_ok=True)
             written = []
+            actual_total = 0
             for zi in infos:
                 target = _within(dest, zi.filename)
                 if zi.is_dir():
@@ -173,8 +191,11 @@ class ArchivesExtract(Tool):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(zi) as fsrc, open(target, "wb") as out:
-                    shutil.copyfileobj(fsrc, out, length=1024 * 1024)
-                written.append((str(target.relative_to(dest)), zi.file_size))
+                    size = _copy_bounded(fsrc, out,
+                                         remaining=max_total - actual_total,
+                                         max_file=max_file, name=zi.filename)
+                actual_total += size
+                written.append((str(target.relative_to(dest)), size))
             return written
 
 

@@ -30,6 +30,19 @@ from web.models import (
 _STATIC = Path(__file__).parent / "static"
 
 
+async def _verify_current_password(users, throttle, username: str,
+                                   password: str, ip: str | None) -> None:
+    key = f"pw:{username}@{ip}" if ip else f"pw:{username}"
+    ra = throttle.retry_after(key)
+    if ra:
+        raise HTTPException(status_code=429, detail="too many attempts; try again later",
+                            headers={"Retry-After": str(ra)})
+    if not await asyncio.to_thread(users.verify, username, password):
+        throttle.record_failure(key)
+        raise HTTPException(status_code=403, detail="current password is incorrect")
+    throttle.record_success(key)
+
+
 def register(app, s):
     runtime = s.runtime
     users = s.users
@@ -343,9 +356,8 @@ def register(app, s):
         u = _user(request)
         if u["username"] == "_token":
             raise HTTPException(status_code=403, detail="token session cannot change password")
-        if not await asyncio.to_thread(users.verify,
-                                       u["username"], req.current_password):
-            raise HTTPException(status_code=403, detail="current password is incorrect")
+        await _verify_current_password(users, throttle, u["username"],
+                                       req.current_password, _client_ip(request))
         if len(req.new_password) < MIN_PASSWORD_LEN:
             raise HTTPException(status_code=400, detail="new password must be at least 8 characters")
         await asyncio.to_thread(users.set_password,

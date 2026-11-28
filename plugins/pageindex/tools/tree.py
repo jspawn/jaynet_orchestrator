@@ -98,6 +98,7 @@ async def _resolve_doc_id(client, args: dict) -> tuple[str | None, str | None]:
 
 class DocIndex(Tool):
     name = "doc.index"
+    private = True
     read_only = False
     description = (
         "Build a persistent TREE INDEX of a long PDF (or list/delete indexes) "

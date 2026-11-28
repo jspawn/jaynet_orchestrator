@@ -122,7 +122,13 @@ class ProcedureSave(Tool):
         description = (args.get("description") or "").strip()
         try:
             base.mkdir(parents=True, exist_ok=True)
-            _script_path(base, name, language).write_text(code, encoding="utf-8")
+            if base.resolve().parent != Path(ctx.work_root).resolve():
+                raise PermissionError("procedures directory escapes the workspace")
+            script = _script_path(base, name, language)
+            sidecar = _sidecar_path(base, name)
+            if script.is_symlink() or sidecar.is_symlink():
+                raise PermissionError("refusing to overwrite a symlinked procedure")
+            script.write_text(code, encoding="utf-8")
             old = _read_meta(base, name) or {}
             meta = {"name": name, "description": description,
                     "language": language,
@@ -197,7 +203,11 @@ class ProcedureRun(Tool):
 
     def needs_confirmation(self, args: dict, ctx: ToolContext) -> bool:
         # Same engine, same policy as code.check.
-        return CodeCheck().needs_confirmation({"command": "x"}, ctx)
+        base = _dir(ctx)
+        name = str(args.get("name") or "").strip().lower()
+        meta = _read_meta(base, name) if base is not None and _NAME_RE.match(name) else {}
+        return CodeCheck().needs_confirmation(
+            {"command": "x", "language": (meta or {}).get("language", "bash")}, ctx)
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         base = _dir(ctx)

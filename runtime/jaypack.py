@@ -203,6 +203,53 @@ def build_pack(kind: str, name: str, roots: Roots | None = None, *,
     return buf.getvalue()
 
 
+def _read_limited(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise JaypackError(f"{name} expands past its {limit}-byte cap")
+    return data
+
+
+def _check_expanded(z: zipfile.ZipFile, members: list[str]) -> None:
+    total = 0
+    try:
+        for m in members:
+            with z.open(m) as f:
+                while chunk := f.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > _MAX_UNCOMPRESSED:
+                        raise JaypackError(
+                            f"pack payload expands past {_MAX_UNCOMPRESSED} bytes uncompressed")
+    except (OSError, zipfile.BadZipFile) as e:
+        raise JaypackError(f"could not decompress pack payload: {e}") from e
+
+
+def _primary_ok(kind: str, name: str, rels: set[str]) -> bool:
+    if kind == "skill":
+        return f"{name}/SKILL.md" in rels
+    if kind == "plugin":
+        return f"{name}/plugin.yaml" in rels
+    if kind == "connector":
+        return f"{name}.yaml" in rels or f"{name}/connector.yaml" in rels
+    if kind in ("chain", "eval", "preset"):
+        return f"{name}.yaml" in rels
+    return len(rels) == 1 and all(r.endswith(".py") for r in rels)
+
+
+def _check_scope(kind: str, name: str, rels: set[str]) -> None:
+    if kind in ("skill", "plugin"):
+        scoped = all(r.startswith(f"{name}/") for r in rels)
+    elif kind == "connector":
+        scoped = rels == {f"{name}.yaml"} or all(r.startswith(f"{name}/") for r in rels)
+    elif kind == "tool":
+        scoped = len(rels) == 1 and all(Path(r).name == f"{name}.py" for r in rels)
+    else:
+        scoped = rels == {f"{name}.yaml"}
+    if not scoped:
+        raise JaypackError(f"pack contains payload outside {kind} {name!r}")
+
+
 def _load(data: bytes) -> tuple[zipfile.ZipFile, dict]:
     """Open a pack and apply every guard that doesn't touch the filesystem."""
     if len(data) > _MAX_BYTES:
@@ -215,7 +262,7 @@ def _load(data: bytes) -> tuple[zipfile.ZipFile, dict]:
     if _MANIFEST not in names:
         raise JaypackError(f"pack has no {_MANIFEST}")
     try:
-        manifest = yaml.safe_load(z.read(_MANIFEST).decode("utf-8"))
+        manifest = yaml.safe_load(_read_limited(z, _MANIFEST, 1024 * 1024).decode("utf-8"))
     except yaml.YAMLError as e:
         raise JaypackError(f"bad {_MANIFEST}: {e}") from e
     if not isinstance(manifest, dict):
@@ -228,6 +275,9 @@ def _load(data: bytes) -> tuple[zipfile.ZipFile, dict]:
     if sum(z.getinfo(m).file_size for m in members) > _MAX_UNCOMPRESSED:
         raise JaypackError(f"pack payload expands past {_MAX_UNCOMPRESSED} "
                            f"bytes uncompressed")
+    # Headers are attacker-controlled. Actually decompress every member with a
+    # running byte counter before any filesystem write or full z.read().
+    _check_expanded(z, members)
     if any(n != _MANIFEST and not n.startswith(_PAYLOAD) for n in names):
         raise JaypackError("pack contains files outside payload/")
     for m in members:
@@ -236,19 +286,11 @@ def _load(data: bytes) -> tuple[zipfile.ZipFile, dict]:
         if p.is_absolute() or ".." in p.parts:
             raise JaypackError(f"unsafe path in pack: {m}")
     kind, name = manifest["kind"], manifest["name"]
-    if kind == "skill":
-        ok = f"{name}/SKILL.md" in {m[len(_PAYLOAD):] for m in members}
-    elif kind == "plugin":
-        ok = f"{name}/plugin.yaml" in {m[len(_PAYLOAD):] for m in members}
-    elif kind == "connector":
-        rels = {m[len(_PAYLOAD):] for m in members}
-        ok = f"{name}.yaml" in rels or f"{name}/connector.yaml" in rels
-    elif kind in ("chain", "eval", "preset"):
-        ok = f"{name}.yaml" in {m[len(_PAYLOAD):] for m in members}
-    else:  # tool: exactly one .py under payload/
-        ok = sum(1 for m in members if m.endswith(".py")) == 1
+    rels = {m[len(_PAYLOAD):] for m in members}
+    ok = _primary_ok(kind, name, rels)
     if not members or not ok:
         raise JaypackError(f"pack payload is missing the expected {kind} file")
+    _check_scope(kind, name, rels)
     if kind == "plugin":
         # A malformed inner plugin.yaml would install fine and only surface
         # as "unavailable" after a restart — catch it at install time. Boot
@@ -335,6 +377,7 @@ def install_pack(data: bytes, overwrite: bool = False,
         rec.pop("name", None)
         try:
             store.upsert(name, rec, conf=conf, create=not exists)
+            store.get(name)                  # refresh the materialized .conf
         except ValueError as e:
             raise JaypackError(f"invalid preset record: {e}") from e
         return {"installed": name, "path": store.db_path}

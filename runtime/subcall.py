@@ -232,6 +232,9 @@ class SubcallServer:
         if requested is not None and not isinstance(requested, str):
             return None, _err("'model' must be a string")
         model = requested or self.default_model
+        from runtime.preset_store import alias_allowed
+        if not alias_allowed(self.config, model):
+            return None, _err(f"model '{model}' is excluded by this run's allowed_presets")
         if model != self.default_model and not is_local_alias(model, self.config):
             return None, _err(
                 f"model '{model}' is not allowed from llm_query — subcalls use "
@@ -247,7 +250,8 @@ class SubcallServer:
     async def _serve(self, req: dict) -> dict:
         if not isinstance(req, dict):
             return _err("subcall request must be a JSON object")
-        grant = self._grants.get(str(req.get("token") or ""))
+        grant_token = str(req.get("token") or "")
+        grant = self._grants.get(grant_token)
         if grant is None:
             return _err("unknown or expired subcall token")
         if grant["used"] >= grant["max_calls"]:
@@ -292,6 +296,14 @@ class SubcallServer:
         started = time.monotonic()
         try:
             async with self._sem:
+                # Waiting requests must revalidate revocation and the budget
+                # after the semaphore, not all pass a stale pre-queue check.
+                if self._grants.get(grant_token) is not grant:
+                    return _err("unknown or expired subcall token")
+                try:
+                    self.budget.check()
+                except BudgetExceeded as e:
+                    return _err(f"run budget exhausted ({e.reason}) — no further subcalls")
                 turn = await asyncio.wait_for(
                     self.runtime._model_turn(
                         messages, [], model=model, think=False,

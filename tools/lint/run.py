@@ -15,11 +15,12 @@ project path and the changes are reviewable with git.diff.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
 from runtime.proc import run as proc_run
-from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, work_roots
+from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, scrub_env, work_roots
 
 # name -> {check: [...argv], fix: [...argv] or None}. {path} is substituted.
 # Only entries whose first binary exists are offered.
@@ -70,8 +71,20 @@ def _resolve(ctx: ToolContext, path: str | None) -> Path:
 
 
 async def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
+    if not shutil.which("firejail"):
+        return 125, "", "firejail is required for unconfirmed lint.run execution"
+    # Workspace configs can import executable mypy/eslint plugins. Never run
+    # those on the bare host: confine writes to the workspace, hide $HOME and
+    # cut network, and do not inherit orchestrator secrets.
+    sandbox = [
+        "firejail", "--quiet", "--noprofile", "--net=none", "--private-tmp",
+        "--private", f"--private-cwd={cwd}", "--read-only=/",
+        f"--whitelist={cwd}", f"--read-write={cwd}",
+        "--rlimit-as=2147483648", "--rlimit-cpu=120", "--rlimit-nproc=256",
+    ]
     try:
-        rc, out, err = await proc_run(argv, cwd=str(cwd), timeout=timeout)
+        rc, out, err = await proc_run(sandbox + argv, cwd=str(cwd),
+                                      env=scrub_env(dict(os.environ)), timeout=timeout)
     except TimeoutError:
         return 124, "", f"timed out after {timeout}s"
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -94,7 +107,7 @@ class LintRun(Tool):
         "place (review with git.diff)."
     )
     private = True
-    read_only = True
+    read_only = False
     parameters = {
         "type": "object",
         "properties": {

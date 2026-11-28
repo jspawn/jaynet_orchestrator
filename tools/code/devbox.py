@@ -391,6 +391,27 @@ def map_cwd(ctr: dict, cwd: Path, ctx: ToolContext) -> str:
     raise PermissionError(f"cwd {cwd} is outside the devbox container's mounts")
 
 
+async def _cut_network(ctx: ToolContext, ctr: dict) -> dict | None:
+    """Cut a live container's network, recreating it when rootless Podman
+    cannot disconnect its runtime network. None means isolation failed."""
+    rc, _, _ = await _podman("network", "disconnect", "podman", ctr["name"])
+    if rc == 0:
+        ctr["network"] = False
+        _touch(ctx, ctr["name"], str(Path(ctx.work_root).resolve()), network=False)
+        return ctr
+    log.warning("devbox: network disconnect failed for %s; recreating offline",
+                ctr["name"])
+    await _podman("rm", "-f", ctr["name"])
+    try:
+        (_state_dir(ctx) / f"{ctr['name']}.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    fresh = await ensure(ctx)
+    if fresh is None or fresh.get("network"):
+        return None
+    return fresh
+
+
 async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
                   timeout: int, max_lines: int, max_chars: int,
                   ) -> tuple[ToolResult | None, str | None]:
@@ -402,17 +423,16 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
         return None, ("devbox unavailable (podman/image/container start — see "
                       "logs); ran with the classic sandbox instead")
     # Taint can arrive AFTER the container started (run compiles first, reads
-    # a private file later): a running container keeps its start-time
-    # network. Cut it live — the taint rule is per-call, not per-start.
-    if ctr["network"] and getattr(ctx, "private_taint", False):
-        rc, _, _ = await _podman("network", "disconnect", "podman",
-                                 ctr["name"])
-        ctr["network"] = False
-        if rc != 0:
-            log.warning("devbox: network disconnect failed for %s — treating "
-                        "as cut anyway (may already be down)", ctr["name"])
-        _touch(ctx, ctr["name"], str(Path(ctx.work_root).resolve()),
-               network=False)
+    # a private file later). Explicit network=false has the same requirement.
+    # Rootless Podman often cannot disconnect a running container: recreate it
+    # offline instead of executing while internet is still available.
+    if ctr["network"] and (getattr(ctx, "private_taint", False)
+                           or args.get("network") is False):
+        ctr = await _cut_network(ctx, ctr)
+        if ctr is None:
+            return ToolResult(status="error", result=None, tool_name="code.run",
+                              error="devbox could not isolate container networking"), (
+                                  "devbox network isolation failed; command not executed")
     try:
         ctr_cwd = map_cwd(ctr, cwd, ctx)
     except PermissionError as e:
@@ -451,9 +471,13 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
         if ctr is None:
             return None, ("devbox container vanished mid-run and recreation "
                           "failed; ran with the classic sandbox instead")
-        if ctr["network"] and getattr(ctx, "private_taint", False):
-            await _podman("network", "disconnect", "podman", ctr["name"])
-            ctr["network"] = False
+        if ctr["network"] and (getattr(ctx, "private_taint", False)
+                               or args.get("network") is False):
+            ctr = await _cut_network(ctx, ctr)
+            if ctr is None:
+                return ToolResult(status="error", result=None, tool_name="code.run",
+                                  error="devbox could not isolate container networking"), (
+                                      "devbox network isolation failed; command not executed")
         ctr_cwd = map_cwd(ctr, cwd, ctx)
         cmd = ["exec", "--workdir", ctr_cwd]
         for k, v in env_args.items():

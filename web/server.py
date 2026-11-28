@@ -29,9 +29,10 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from runtime import eval_runner
@@ -41,7 +42,7 @@ from runtime.env import env
 from runtime.events import EventBus
 from runtime.jaypack import _MAX_BYTES as _PACK_MAX_BYTES
 from runtime.loop import AgentRuntime
-from runtime.outputs import is_safe_run_id, mark_saved, sweep, sweep_scratch
+from runtime.outputs import is_safe_run_id, mark_saved, read_manifest, sweep, sweep_scratch
 from tools.model.catalog import ModelList, ModelUse  # noqa: F401  — see NOTE below
 from web import projects as PJ
 from web import (
@@ -322,6 +323,28 @@ def _copy_output_entry(item: Path, dest: Path) -> bool:
     return True
 
 
+def _enforce_auth_policy(path: str, request: Request, auth_via: str) -> None:
+    if auth_via == "cookie" and request.method not in ("GET", "HEAD", "OPTIONS"):
+        site = request.headers.get("sec-fetch-site", "").lower()
+        origin = request.headers.get("origin")
+        bad_origin = bool(origin) and (
+            origin == "null" or urlparse(origin).netloc != request.headers.get("host"))
+        if site in ("cross-site", "same-site") or bad_origin:
+            raise HTTPException(status_code=403, detail="cross-origin mutation refused")
+    cookie_only = (path.startswith("/api/2fa/")
+                   or path.startswith("/api/account/tokens")
+                   or path in ("/api/account/password", "/api/account/logout-all"))
+    if cookie_only and auth_via != "cookie":
+        raise HTTPException(status_code=403, detail="cookie session required")
+
+
+def _owned_output_dir(outputs_dir: Path, run_id: str, owner: str | None) -> Path | None:
+    manifest = read_manifest(outputs_dir, run_id)
+    if not manifest or (owner is not None and manifest.get("owner") != owner):
+        return None
+    return outputs_dir / run_id / "files"
+
+
 def create_app(config_path: str | None = None) -> FastAPI:
     from runtime.paths import CHATS_DB, CONFIG
     _warn_if_fallback_data_dir()
@@ -505,9 +528,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
 
     app.state._user = _user
 
-    def _owner(request: Request) -> str | None:
-        u = _user(request)
-        return None if u["username"] == "_token" else u["username"]
+    def _owner(request: Request) -> str:
+        return _user(request)["username"]
 
     def _owner_dir(request: Request) -> Path:
         return uploads_dir / (_owner(request) or "_token")
@@ -640,8 +662,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
         for rid in run_ids:
             if not is_safe_run_id(rid):   # skip forged/legacy traversal ids
                 continue
-            src = outputs_dir / rid / "files"
-            if not src.is_dir():
+            src = _owned_output_dir(outputs_dir, rid, owner)
+            if src is None or not src.is_dir():
                 continue
             for item in sorted(src.iterdir()):
                 dest = root / item.name
@@ -703,13 +725,16 @@ def create_app(config_path: str | None = None) -> FastAPI:
             return await call_next(request)
         sess = read_session(request.cookies.get(_COOKIE), secret)
         user = None
+        auth_via = ""
         if sess:
             username, epoch = sess
             u = users.get(username)
             # Reject cookies issued before a "log out everywhere" / password change.
             if u and u["session_epoch"] == epoch:
                 user = u
+                auth_via = "cookie"
         if user is None and request.headers.get("authorization", "").startswith("Bearer "):
+            auth_via = "bearer"
             bearer = request.headers["authorization"][7:].strip()
             if token and hmac.compare_digest(bearer.encode(), token.encode()):
                 user = {"username": "_token", "is_admin": True}   # global admin token
@@ -728,6 +753,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "forbidden"}, status_code=403)
             return RedirectResponse("/", status_code=302)
+        _enforce_auth_policy(path, request, auth_via)
+        request.state.auth_via = auth_via
         request.state.user = user
         return await call_next(request)
 

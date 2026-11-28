@@ -114,25 +114,54 @@ def _delegating_runs(run_ids: list[str]) -> set[str]:
     if not run_ids:
         return set()
     from runtime import paths
+    con = None
     try:
         con = sqlite3.connect(f"file:{paths.TRACE_DB}?mode=ro", uri=True)
-        marks = ",".join("?" for _ in run_ids)
         ph = ",".join("?" for _ in _DELEGATION_TOOLS)
-        rows = con.execute(
-            "SELECT DISTINCT run_id FROM events WHERE run_id IN (" + marks + ")"
-            " AND kind='tool_result' AND json_extract(payload_json,'$.tool')"
-            " IN (" + ph + ")",
-            [*run_ids, *_DELEGATION_TOOLS]).fetchall()
-        con.close()
-        return {r[0] for r in rows}
+        found: set[str] = set()
+        for offset in range(0, len(run_ids), 500):
+            chunk = run_ids[offset:offset + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = con.execute(
+                "SELECT DISTINCT run_id FROM events WHERE run_id IN (" + marks + ")"
+                " AND kind='tool_result' AND json_extract(payload_json,'$.tool')"
+                " IN (" + ph + ")", [*chunk, *_DELEGATION_TOOLS]).fetchall()
+            found.update(r[0] for r in rows)
+        return found
     except Exception:
         return set()
+    finally:
+        if con is not None:
+            con.close()
+
+_VALID_RESULT = "COALESCE(status,'') != 'invalid' AND COALESCE(fallback,'') = ''"
 
 _PRAGMAS = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=10000;
 """
+
+
+def _transcript_blob(transcript: list[dict]) -> str:
+    """Serialize within the storage cap without ever slicing JSON mid-token."""
+    def clip(value, chars: int):
+        if isinstance(value, str):
+            return value[:chars] + ("…" if len(value) > chars else "")
+        if isinstance(value, list):
+            return [clip(v, chars) for v in value[:100]]
+        if isinstance(value, dict):
+            return {str(k): clip(v, chars) for k, v in value.items()}
+        return value
+
+    for chars in (2000, 500, 100):
+        rows = [clip(t, chars) for t in transcript]
+        while rows:
+            blob = json.dumps(rows, ensure_ascii=False)
+            if len(blob) <= _TRANSCRIPT_CAP:
+                return blob
+            rows.pop()
+    return json.dumps([{"status": "truncated", "note": "transcript exceeded storage cap"}])
 
 
 class EvalStore:
@@ -219,7 +248,7 @@ class EvalStore:
                       overlay_version: int | None = None,
                       overlay_hash: str | None = None) -> dict:
         import runtime
-        blob = json.dumps(transcript)[:_TRANSCRIPT_CAP]
+        blob = _transcript_blob(transcript)
         if isinstance(model_files, (list, tuple)):
             model_files = json.dumps(list(model_files))
         with self._lock, self._conn:
@@ -301,7 +330,7 @@ class EvalStore:
         live view: benchmark-variant rows are excluded so rep spam cannot
         move the trend/flakiness numbers. A brain label selects exactly that
         variant's rows (incl. its benchmark rows)."""
-        parts, args = [], []
+        parts, args = [_VALID_RESULT], []
         if since_ts is not None:
             parts.append("ts>=?")
             args.append(since_ts)
@@ -351,7 +380,8 @@ class EvalStore:
         stability is per-brain: a brain swap invalidates it instead of
         inheriting another model's streaks. Rows with no label (legacy or
         manual records) count toward any brain."""
-        sql = "SELECT test_id, passed FROM results WHERE benchmark=0"
+        sql = ("SELECT test_id, passed FROM results WHERE benchmark=0 AND "
+               + _VALID_RESULT)
         args: tuple = ()
         if brain is not None:
             sql += " AND (brain=? OR brain IS NULL OR brain='')"
@@ -428,7 +458,8 @@ class EvalStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT test_id, ts, passed, score FROM results"
-                " WHERE (ts>=? AND ts<=?) OR (ts>=? AND ts<=?)"
+                " WHERE ((ts>=? AND ts<=?) OR (ts>=? AND ts<=?)) AND "
+                + _VALID_RESULT +
                 " ORDER BY test_id, ts",
                 (a_from, a_to, b_from, b_to)).fetchall()
         windows: dict[str, dict[str, list]] = {}
@@ -475,7 +506,7 @@ class EvalStore:
             return []
         marks = ",".join("?" for _ in brains)
         tail, tail_args = self._since(since_ts)
-        where = " WHERE brain IN (" + marks + ")" + (
+        where = " WHERE brain IN (" + marks + ") AND " + _VALID_RESULT + (
             " AND ts>=?" if tail else "")
         args = [*brains, *tail_args]
         with self._lock:
@@ -532,7 +563,7 @@ class EvalStore:
             _map = {c.id: _cs(c.tags, registry) for c in load_cases()}
             resolver = lambda tid: _map.get(tid, set())
         tail, tail_args = self._since(since_ts)
-        where = " WHERE brain IS NOT NULL AND brain != ''" + (
+        where = " WHERE brain IS NOT NULL AND brain != '' AND " + _VALID_RESULT + (
             " AND ts>=?" if tail else "")
         with self._lock:
             rows = self._conn.execute(

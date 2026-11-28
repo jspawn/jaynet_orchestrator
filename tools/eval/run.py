@@ -31,6 +31,7 @@ def _no_runtime() -> ToolResult:
 
 class EvalRun(Tool):
     name = "eval.run"
+    admin_only = True
     description = (
         "Run behavioural eval test cases through the real agent loop and grade "
         "them with a judge model. Pass a case 'id' for one test or a 'tag' to "
@@ -86,6 +87,7 @@ class EvalRun(Tool):
 
 class EvalList(Tool):
     name = "eval.list"
+    admin_only = True
     description = (
         "List the eval test cases (id, name, tags, driver, origin) with their "
         "latest recorded result, if any."
@@ -114,6 +116,7 @@ class EvalList(Tool):
 
 class EvalReport(Tool):
     name = "eval.report"
+    admin_only = True
     description = (
         "Show recorded eval results: pass-rate per case, recent runs, judge "
         "notes. Pass 'id' for one case's trend, omit for an overall summary."

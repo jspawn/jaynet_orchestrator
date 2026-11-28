@@ -1089,6 +1089,12 @@ class ModelUse(Tool):
         mid = await S.query_model_id(base)                 # None if nothing live there
         evicted: list[dict] = []
         port_conflict = False
+
+        async def _abort_after_eviction(result: dict) -> ToolResult:
+            if evicted:
+                notes = await restore_evicted(ctx, evicted)
+                result["restore"] = "; ".join(notes)
+            return ToolResult(status="ok", tool_name=self.name, result=result)
         if mid is not None:
             if _served_matches(mid, p):
                 return ToolResult(status="ok", tool_name=self.name, result={
@@ -1125,7 +1131,7 @@ class ModelUse(Tool):
                     "occupants": occupants, "hint": hint})
             evicted, failures = await evict_records(ctx, plan)
             if failures:
-                return ToolResult(status="ok", tool_name=self.name, result={
+                return await _abort_after_eviction({
                     "alias": alias, "status": "could not free the hardware",
                     "evicted": [r.get("slot") or r.get("name") for r in evicted],
                     "hint": "; ".join(failures) +
@@ -1137,7 +1143,7 @@ class ModelUse(Tool):
                 mid = await S.query_model_id(base)
                 port_conflict = mid is not None and not _served_matches(mid, p)
         if port_conflict:
-            return ToolResult(status="ok", tool_name=self.name, result={
+            return await _abort_after_eviction({
                 "alias": alias, "status": "slot busy — different model", "port": port,
                 "serving": mid,
                 "hint": f"port {port} is serving '{mid}', not '{name}', and that "
@@ -1161,7 +1167,7 @@ class ModelUse(Tool):
         known = {g: f for g, f in free_map.items() if f is not None}
         if need and known and len(known) == len(cards) \
                 and sum(known.values()) < need + floor:
-            return ToolResult(status="ok", tool_name=self.name, result={
+            return await _abort_after_eviction({
                 "alias": alias, "status": "not enough VRAM", "gpu": gpu,
                 "free_gib": known,
                 "hint": f"GPUs {gpu} have ~{sum(known.values()):g} GiB free combined "

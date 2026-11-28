@@ -81,7 +81,11 @@ def _docx_text(p: Path) -> tuple[str, dict]:
     import zipfile
     try:
         with zipfile.ZipFile(p) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
+            with z.open("word/document.xml") as f:
+                raw = f.read(16 * 1024 * 1024 + 1)
+            if len(raw) > 16 * 1024 * 1024:
+                raise ValueError("document.xml exceeds the 16 MiB extraction cap")
+            xml = raw.decode("utf-8", "replace")
     except Exception as e:
         raise ValueError(f"docx unreadable: {type(e).__name__}: {e}")
     # Paragraph and break tags become newlines, everything else drops.

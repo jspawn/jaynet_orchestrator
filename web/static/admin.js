@@ -620,7 +620,7 @@ function renderBinRows(){
 }
 $("#binAdd").onclick=()=>{ (_presets.binaries=_presets.binaries||[]).push({name:"",path:"",device_env:"",type:"llama"}); renderBinRows(); };
 $("#binSave").onclick=async()=>{
-  const rows=[...$("#binRows").querySelectorAll(".brow")].map(r=>{
+  const rows=[...$("#binRows").querySelectorAll(".brow:not(.muted)")].map(r=>{
     const f=n=>r.querySelector(`[data-bf="${n}"]`).value.trim();
     return {name:f("name"),path:f("path"),device_env:f("env"),type:f("type")};
   });
@@ -3552,7 +3552,7 @@ async function loadBrainOverlayHistory(){
   $("#evOverlayRows").querySelectorAll("[data-evo-rollback]").forEach(b=>b.onclick=async()=>{
     if(!confirm("Append a new active version restoring "+_evOverlayPreset+"@v"+b.dataset.evoRollback+"?")) return;
     const r=await api("/api/admin/brain-overlays/"+encodeURIComponent(_evOverlayPreset)+"/rollback",
-      {method:"POST",json:{version:Number(b.dataset.evoRollback)}});
+      {method:"POST",body:JSON.stringify({version:Number(b.dataset.evoRollback)})});
     const j=await r.json().catch(()=>({}));
     if(!r.ok){ note($("#evOverlayNote"),studioDetail(j),false); return; }
     note($("#evOverlayNote"),"restored as "+j.path,true);

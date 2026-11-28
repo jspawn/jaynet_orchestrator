@@ -619,9 +619,6 @@ class SpecialistDelegate(Tool):
             wanted=str(args.get("strength") or cfg.get("strength") or "coding"),
             model=args.get("model") or cfg.get("model"),  # explicit wins
         )
-        route_error = await self._route_model(run)
-        if route_error is not None:
-            return route_error
         err = self._resolve_tools_budget_verify(run)
         if err is not None:
             return err
@@ -629,10 +626,20 @@ class SpecialistDelegate(Tool):
         err = await self._maybe_make_worktree(run)
         if err is not None:
             return err
-        self._attach_auto_verify(run)
-        self._apply_allow_test_edits(run)
-        await self._prepare_authored_check(run)
-        self._resolve_worker_base(run)
+        route_error = await self._route_model(run)
+        if route_error is not None:
+            return route_error
+        try:
+            self._attach_auto_verify(run)
+            self._apply_allow_test_edits(run)
+            await self._prepare_authored_check(run)
+            self._resolve_worker_base(run)
+        except BaseException:
+            if run.evicted:
+                from tools.model.catalog import restore_evicted
+                await restore_evicted(run.ctx, run.evicted)
+                run.evicted = []
+            raise
         await self._spawn_child(run)
         from runtime.tool_base import cutoff_child_answer
         run.answer, run.cutoff_hint = cutoff_child_answer(run.child)
@@ -719,6 +726,11 @@ class SpecialistDelegate(Tool):
                     # candidate. Turn its stale live plan into a real load attempt.
                     plan = {**plan, "mode": "swap",
                             "alias": preset_cfg.get("alias") or plan["alias"]}
+                if (getattr(run.ctx, "owner", None) is not None
+                        and not getattr(run.ctx, "is_admin", False)):
+                    failures.append(f"preset '{plan['preset']}' needs a GPU swap "
+                                    "(admin-only for shared-host safety)")
+                    continue
                 await _progress(run.ctx, f"route: {run.wanted} → swapping in "
                                          f"'{plan['preset']}' (loading takes a "
                                          "moment)…")

@@ -35,11 +35,13 @@ run podman container prune -f
 # 3. unused images, keeping the base images we need to rebuild/run
 if [ "$APPLY" = 1 ]; then
   podman images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | while read -r ref id; do
-    case "$ref" in
-      *jaynet-devbox*|*llama*) : ;;                        # keep (*llama* covers vllm+ollama too)
-      "<none>"|"<none>:<none>") podman rmi "$id" 2>/dev/null || true ;;
-      *) podman rmi "$ref" 2>/dev/null || true ;;            # in-use -> refused
-    esac
+    if [[ "$ref" =~ $KEEP_IMAGES ]]; then
+      :
+    elif [[ "$ref" == "<none>" || "$ref" == "<none>:<none>" ]]; then
+      podman rmi "$id" 2>/dev/null || true
+    else
+      podman rmi "$ref" 2>/dev/null || true                  # in-use -> refused
+    fi
   done
 else
   echo "[dry] would remove all images except those matching: $KEEP_IMAGES"

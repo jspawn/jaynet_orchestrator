@@ -114,8 +114,8 @@ class ChatStore:
             c = conn.execute("SELECT * FROM chat WHERE id=?", (chat_id,)).fetchone()
             if not c:
                 return None
-            if owner is not None and c["owner"] is not None and c["owner"] != owner:
-                return None  # not yours
+            if owner is not None and c["owner"] != owner:
+                return None  # not yours; legacy owner-NULL rows are not shared
             turns = conn.execute(
                 "SELECT idx, user_message, answer, run_id, status, events, atts, "
                 "time FROM chat_turn WHERE chat_id=? ORDER BY idx", (chat_id,)).fetchall()
@@ -140,9 +140,9 @@ class ChatStore:
         """Create or replace a saved chat. Turns are fully replaced each save so a
         saved chat stays in sync as the conversation grows. `owner` is set on
         create and preserved on update. Returns None without touching anything
-        when the id already belongs to a different owner. A legacy owner-NULL
-        row is claimed by the first upsert that carries an owner (read stays
-        shared until then; rename/delete are admin-only — see below)."""
+        when the id already belongs to a different owner. Legacy owner-NULL rows
+        cannot be read or claimed by an authenticated owner; admins may still
+        curate them through the explicit admin paths."""
         cid = chat_id or uuid.uuid4().hex
         now = _now()
         if not title:
@@ -151,11 +151,10 @@ class ChatStore:
         with self._conn() as conn:
             exists = conn.execute("SELECT created_at, owner FROM chat WHERE id=?",
                                   (cid,)).fetchone()
-            if (exists and owner is not None and exists["owner"] is not None
-                    and exists["owner"] != owner):
-                return None  # not yours
+            if exists and owner is not None and exists["owner"] != owner:
+                return None  # not yours; never claim a legacy owner-NULL row
             created = exists["created_at"] if exists else now
-            owner_val = (exists["owner"] or owner) if exists else owner  # claims NULL rows
+            owner_val = exists["owner"] if exists else owner
             conn.execute(
                 "INSERT INTO chat(id,title,created_at,updated_at,owner,project_id) "
                 "VALUES (?,?,?,?,?,?) "

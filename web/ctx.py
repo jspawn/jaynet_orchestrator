@@ -29,9 +29,13 @@ def _client_ip(request) -> str | None:
     peer = request.client.host if request.client else None
     if peer and peer in _trusted_proxy_ips():
         xff = request.headers.get("x-forwarded-for", "")
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
+        trusted = _trusted_proxy_ips()
+        # Proxies append each hop on the right. Leftmost values are client-
+        # supplied and therefore unusable for throttling or lockout keys.
+        for hop in reversed(xff.split(",")):
+            candidate = hop.strip()
+            if candidate and candidate not in trusted:
+                return candidate
     return peer
 
 
@@ -144,5 +148,6 @@ def _preview_response(path, download_name: str | None = None) -> FileResponse:
     if media is None:
         return FileResponse(str(path), media_type="application/octet-stream",
                             filename=download_name or path.name)
-    headers = {"Content-Disposition": "inline", **_sandbox_headers(path.name)}
+    headers = {"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff",
+               **_sandbox_headers(path.name)}
     return FileResponse(str(path), media_type=media, headers=headers)

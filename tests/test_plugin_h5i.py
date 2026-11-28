@@ -161,8 +161,10 @@ def test_snapshot_delta_and_read(monkeypatch):
     _exe({"action": "snapshot", "delta": True})
     assert "--delta" in fake.calls[0][1]
     _exe({"action": "read", "url": "https://example.com"})
-    assert fake.calls[1][1] == ["browser", "snapshot", "--session",
-                                "jaynet-req-abcd", "--url", "https://example.com"]
+    argv = fake.calls[1][1]
+    assert argv[:4] == ["browser", "snapshot", "--session", "jaynet-req-abcd"]
+    assert "--no-loopback" in argv and "--allow" in argv
+    assert argv[-2:] == ["--url", "https://example.com"]
     assert fake.calls[2][1] == ["browser", "close", "--session", "jaynet-req-abcd"]
 
 

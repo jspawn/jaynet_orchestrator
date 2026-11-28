@@ -13,10 +13,12 @@ to a real git work tree first.
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 from runtime.proc import run as proc_run
-from runtime.tool_base import Tool, ToolContext, ToolResult, work_roots
+from runtime.tool_base import Tool, ToolContext, ToolResult, scrub_env, work_roots
 
 
 def _cfg(ctx: ToolContext) -> dict:
@@ -56,13 +58,53 @@ def _check_ref(value: str | None) -> None:
 # workspace's .git/config; a malicious core.hooksPath would fire on any
 # commit-tree/worktree op). Applies to EVERY git call the harness makes,
 # including the delegate's snapshot/baseline plumbing.
-GIT_SAFE_FLAGS = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+GIT_SAFE_FLAGS = (
+    "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+    "-c", "diff.external=", "-c", "core.sshCommand=false",
+    "-c", "credential.helper=", "-c", "protocol.ext.allow=never",
+)
+
+# Unknown filter/merge driver names cannot be neutralized with a fixed -c list.
+# Refuse local config that could execute one before any real git operation.
+_DANGEROUS_CONFIG = re.compile(
+    r"(?:filter\.[^.]+\.(?:clean|smudge|process)|"
+    r"diff\.[^.]+\.(?:command|textconv)|merge\.[^.]+\.driver|core\.gitproxy)",
+    re.I)
+
+
+def _git_env(repo: Path) -> dict[str, str]:
+    env = scrub_env(dict(os.environ))
+    env.update({
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat",
+        "GIT_CEILING_DIRECTORIES": str(repo.parent),
+    })
+    return env
+
+
+async def _config_refusal(repo: Path) -> str | None:
+    try:
+        rc, out, _ = await proc_run(
+            ["git", *GIT_SAFE_FLAGS, "-C", str(repo), "config", "--local",
+             "--null", "--list"], env=_git_env(repo), timeout=10)
+    except TimeoutError:
+        return "git config inspection timed out"
+    if rc != 0:
+        return None                 # the actual git command reports repo errors
+    for item in out.split(b"\0"):
+        key = item.split(b"\n", 1)[0].decode("utf-8", "replace")
+        if _DANGEROUS_CONFIG.fullmatch(key):
+            return f"refusing repo config {key!r}: it can execute a host command"
+    return None
 
 
 async def _git(repo: Path, *git_args: str, timeout: int = 30) -> tuple[int, str, str]:
+    refusal = await _config_refusal(repo)
+    if refusal:
+        return 126, "", refusal
     try:
         rc, out, err = await proc_run(["git", *GIT_SAFE_FLAGS, "-C", str(repo),
-                                       *git_args], timeout=timeout)
+                                       *git_args], env=_git_env(repo), timeout=timeout)
     except TimeoutError:
         return 124, "", f"git timed out after {timeout}s"
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -126,7 +168,7 @@ class GitDiff(Tool):
             _check_ref(args.get("ref"))
         except (PermissionError, ValueError) as e:
             return ToolResult(status="error", result=None, error=str(e))
-        git_args = ["diff", "--no-color"]
+        git_args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"]
         if args.get("staged"):
             git_args.append("--cached")
         if args.get("ref"):
@@ -200,7 +242,8 @@ class GitShow(Tool):
             _check_ref(args.get("ref", "HEAD"))
         except (PermissionError, ValueError) as e:
             return ToolResult(status="error", result=None, error=str(e))
-        rc, out, err = await _git(repo, "show", "--no-color", args.get("ref", "HEAD"))
+        rc, out, err = await _git(repo, "show", "--no-color", "--no-ext-diff",
+                                  "--no-textconv", args.get("ref", "HEAD"))
         if rc != 0:
             return ToolResult(status="error", result=None, error=err.strip() or f"git rc {rc}")
         body, truncated = _bounded(out, int(args.get("max_lines", 400)))

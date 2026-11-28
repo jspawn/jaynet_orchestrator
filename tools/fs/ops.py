@@ -169,7 +169,8 @@ class FsRead(Tool):
             return ToolResult(status="error", result=None, error=str(e))
         max_bytes = min(int(args.get("max_bytes", 100000)), 1_000_000)
         size = p.stat().st_size
-        raw = p.read_bytes()[:max_bytes]
+        with p.open("rb") as f:
+            raw = f.read(max_bytes)
         text = raw.decode("utf-8", "replace")
         lines = text.splitlines()
         start = int(args.get("start_line", 1))
@@ -326,6 +327,8 @@ class FsGrep(Tool):
                         targets.append(Path(root) / name)
         matches, truncated = [], False
         for fp in targets:
+            if fp.is_symlink():
+                continue
             try:
                 with fp.open("r", encoding="utf-8", errors="replace") as f:
                     for i, line in enumerate(f, 1):

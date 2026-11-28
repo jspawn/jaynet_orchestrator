@@ -30,6 +30,7 @@ injected state spine. /goal keeps its accumulated-history behaviour.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -326,6 +327,9 @@ async def supervise(deps, username: str) -> None:
         _publish(deps, username, active_run=run_id)
         try:
             result = await task
+        except asyncio.CancelledError:
+            result = {"status": "cancelled", "answer": "",
+                      "error": "run cancelled", "budget": {}}
         except Exception as e:
             result = {"status": "error", "answer": "",
                       "error": f"{type(e).__name__}: {e}", "budget": {}}
@@ -335,6 +339,8 @@ async def supervise(deps, username: str) -> None:
         # pre-run object back would silently resurrect the goal.
         goal = deps.users.get_goal(username)
         goal["current_run"] = None
+        if result.get("status") == "cancelled" and goal.get("status") == "active":
+            goal["status"] = "paused"
         b = (result.get("budget") or {}).get("tokens") or {}
         goal["tokens_total"] = int(goal.get("tokens_total") or 0) + int(
             b.get("total") or 0)

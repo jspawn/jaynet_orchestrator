@@ -23,7 +23,7 @@ from pathlib import Path
 
 from runtime.proc import run as proc_run
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, work_roots
-from tools.git.status import GIT_SAFE_FLAGS
+from tools.git.status import GIT_SAFE_FLAGS, _git_env
 
 
 def _allowed_roots(ctx: ToolContext) -> list[Path]:
@@ -74,7 +74,8 @@ async def _git_apply(base: Path, diff_path: Path, *flags: str) -> tuple[int, str
     # GIT_SAFE_FLAGS like every other git call site (audit finding 6): the
     # workspace may carry a hostile .git config (hooks, fsmonitor).
     rc, out, err = await proc_run(
-        ["git", *GIT_SAFE_FLAGS, "-C", str(base), "apply", *flags, str(diff_path)])
+        ["git", *GIT_SAFE_FLAGS, "-C", str(base), "apply", *flags, str(diff_path)],
+        env=_git_env(base))
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
@@ -125,6 +126,9 @@ class CodePatch(Tool):
         if not diff.strip():
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="empty diff")
+        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 120000$", diff):
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error="symlink modes are not allowed in patches")
         diff = _normalize_blank_context(diff)
         strip = int(args.get("strip", 1))
 

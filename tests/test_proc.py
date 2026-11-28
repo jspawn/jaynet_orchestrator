@@ -208,7 +208,7 @@ def test_shutdown_background_logs_cancellation_resistant_task(caplog):
     assert "stubborn-shutdown" in caplog.text
 
 
-def test_kill_group_skips_sigkill_when_term_exit_is_immediate(monkeypatch):
+def test_kill_group_sigkills_group_even_when_term_exit_is_immediate(monkeypatch):
     class _Proc:
         pid = 123
 
@@ -219,7 +219,8 @@ def test_kill_group_skips_sigkill_when_term_exit_is_immediate(monkeypatch):
     monkeypatch.setattr(os, "getpgid", lambda pid: 123)
     monkeypatch.setattr(os, "killpg", lambda pgid, sig: sent.append(sig))
     run(P._kill_group(_Proc()))
-    assert sent == [signal.SIGTERM]
+    # The leader exiting does not prove SIGTERM-ignoring grandchildren exited.
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
 def test_reap_uses_capped_stream_reader(monkeypatch):

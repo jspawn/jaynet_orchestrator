@@ -231,7 +231,7 @@ class ScheduleStore:
                 e["fire_count"] = int(e.get("fire_count", 0)) + 1
                 e["last_fired"] = now
                 e["last_occurrence"] = float(e.get("next_fire") or 0)
-                if e.get("kind") == "every" and e.get("every_s"):
+                if e.get("kind") == "every" and int(e.get("every_s") or 0) > 0:
                     nxt = float(e["next_fire"]) + int(e["every_s"])
                     while nxt <= now:
                         nxt += int(e["every_s"])

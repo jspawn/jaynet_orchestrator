@@ -164,8 +164,8 @@ class CloudStore:
         for label, v in (("name", name), ("litellm_alias", alias)):
             if not _ALIAS_RE.match(v):
                 raise ValueError(f"invalid {label} {v!r}")
-        if alias in _LOCAL or alias.startswith("local-preset-"):
-            raise ValueError(f"{alias!r} is a local alias — managed by presets")
+        if alias.startswith("local-"):
+            raise ValueError(f"{alias!r} is reserved for local preset aliases")
         provider = str(r.get("provider_model") or "").strip()
         if not provider:
             raise ValueError(f"{name}: provider_model may not be empty")

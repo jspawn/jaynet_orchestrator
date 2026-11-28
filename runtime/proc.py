@@ -74,12 +74,16 @@ async def _kill_group(proc: asyncio.subprocess.Process) -> None:
             pass
         return
     try:
-        os.killpg(os.getpgid(pid), signal.SIGTERM)
+        # start_new_session makes pgid == pid. Keep that value after the leader
+        # exits: grandchildren can still be alive in the now-leaderless group.
+        os.killpg(pid, signal.SIGTERM)
         try:
-            # Do not pay the grace delay when the child exits immediately.
             await asyncio.wait_for(proc.wait(), timeout=_TERM_GRACE_S)
         except TimeoutError:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            pass
+        # Also kill when the direct child exited promptly: its SIGTERM-ignoring
+        # grandchildren still need the group-level escalation.
+        os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         # Group signal failed — at least take the direct child down.
         try:

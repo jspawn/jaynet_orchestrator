@@ -2711,7 +2711,13 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
     _base_system_of(variant)
     ecfg = config(runtime.config, (variant or {}).get("experiment_overlay"))
     cap = float(ecfg["suite_max_cost_usd"])
-    degraded = await _degraded_fallback_sources(runtime.config)
+    degraded = ([] if (variant or {}).get("harness") == "brain"
+                else await _degraded_fallback_sources(runtime.config))
+    allowed = set((variant or {}).get("allowed_presets") or [])
+    if degraded and allowed:
+        from runtime.preset_store import preset_name_for_alias
+        degraded = [a for a in degraded
+                    if preset_name_for_alias(runtime.config, a) in allowed]
     if degraded:
         note = ("suite preflight: fallback source(s) unhealthy through the "
                 "proxy (" + ", ".join(degraded) + ") — with "

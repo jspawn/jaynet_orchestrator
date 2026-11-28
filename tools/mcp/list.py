@@ -9,6 +9,8 @@ from . import client
 
 class McpList(Tool):
     name = "mcp.list"
+    admin_only = True
+    private = True
     read_only = True
     description = (
         "List configured MCP (Model Context Protocol) servers — external tool "

@@ -180,7 +180,7 @@ def write_file(root: Path, rel: str, content: bytes | str) -> dict | None:
 
 def delete_path(root: Path, rel: str) -> bool:
     p = safe_join(root, rel)
-    if p is None or not p.exists():
+    if p is None or p == root.resolve() or not p.exists():
         return False
     if p.is_dir():
         shutil.rmtree(p, ignore_errors=True)

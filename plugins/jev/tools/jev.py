@@ -65,8 +65,18 @@ class JevDecide(Tool):
         "required": ["state", "questions"],
     }
 
+    def needs_confirmation(self, args: dict, ctx) -> bool:
+        from runtime import cloud_gate
+        settings = _load_client().settings(ctx.config)
+        return (settings["backend"] == "openrouter"
+                and cloud_gate.confirm_cloud_enabled(ctx.config))
+
     async def execute(self, args: dict, ctx) -> ToolResult:
         client = _load_client()
+        if client.settings(ctx.config)["backend"] == "openrouter":
+            if getattr(ctx, "private_taint", False) and not getattr(ctx, "share_private", False):
+                return ToolResult(status="error", result=None,
+                                  error="blocked by privacy: jev.decide would send private state to OpenRouter")
         state = str(args.get("state") or "").strip()
         questions = args.get("questions")
         if not state:

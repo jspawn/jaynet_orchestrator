@@ -154,7 +154,7 @@ def config_with_overlay(config: dict, overlay: dict) -> dict:
     out = dict(config)
     for dotted, value in values.items():
         section, key = dotted.split(".", 1)
-        out[section] = {**(config.get(section) or {}), key: value}
+        out[section] = {**(out.get(section) or {}), key: value}
     return out
 
 

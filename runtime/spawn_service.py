@@ -388,6 +388,7 @@ class SpawnService:
             # Per-run vision override (specialist.delegate looks up the
             # target slot's caps.vision): None = inherit the brain flag.
             vision=vision,
+            initial_private_taint=bool(rs.private_taint),
         )
         # Reconcile the child's spend into the parent so the parent's ceilings
         # account for it (enforced on the parent's next tick).

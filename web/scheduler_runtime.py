@@ -213,6 +213,13 @@ class ScheduledRunner:
         self.run_owner[run_id] = owner
         try:
             out = await task
+        except asyncio.CancelledError:
+            self.work.finish_attempt(
+                attempt["id"], result_status="cancelled", answer="",
+                error="run cancelled", duration_s=round(time.time() - t0, 1),
+                tokens=None, deliver=False)
+            self.schedules.set_status(sid, "cancelled")
+            return
         except Exception as exc:
             print(f"[scheduler] run {sid} failed: {exc}")
             self.work.finish_attempt(

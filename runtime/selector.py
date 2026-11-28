@@ -153,7 +153,7 @@ class ToolSelector:
             # An empty AUTO selection would leave the model with no tools at
             # all; fall back to 'all' rather than strand it.
             self._diag["fallback"] = "empty→all"
-            return None
+            return names if disabled else None
         return ordered
 
     # ---------- internals ----------

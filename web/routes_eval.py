@@ -878,13 +878,17 @@ def register(app, s):
                     store.close()
                 continue
             await _RUN_LOCK.acquire()     # uncontested: completes inline
-            _SUITE_STATE["cancelling"] = False
-            store = _store()
             try:
-                store.mark_schedule_fired(entry["id"])
-            finally:
-                store.close()
-            spawn_background(_suite_job(cases), name="eval-suite")
+                _SUITE_STATE["cancelling"] = False
+                store = _store()
+                try:
+                    store.mark_schedule_fired(entry["id"])
+                finally:
+                    store.close()
+                spawn_background(_suite_job(cases), name="eval-suite")
+            except Exception:
+                _release_suite_lock()
+                raise
 
     s.eval_sched_tick = _eval_sched_tick   # tests drive the tick directly
     app.state.eval_sched_tick = _eval_sched_tick

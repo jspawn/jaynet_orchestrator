@@ -32,6 +32,7 @@ errors, not crashes. _run_h5i is the subprocess seam — tests monkeypatch it.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 from abc import abstractmethod
@@ -39,7 +40,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from runtime.proc import run as proc_run
-from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, scrub_env, work_roots
 from tools.web.search_fetch import refusal_text, ssrf_refusal
 
 _OUT_CAP = 30_000
@@ -73,7 +74,8 @@ def _binary(ctx: ToolContext) -> str | None:
 async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | None, str | None]:
     """Run one h5i CLI call. Returns (stdout, error) — exactly one is set."""
     try:
-        rc, out, err = await proc_run([binary, *args], timeout=timeout_s)
+        rc, out, err = await proc_run([binary, *args], timeout=timeout_s,
+                                      env=scrub_env(dict(os.environ)))
     except TimeoutError:
         return None, f"h5i timed out after {timeout_s}s"
     except OSError as e:
@@ -90,7 +92,12 @@ async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | 
 def _session(args: dict, ctx: ToolContext) -> str:
     """Same per-run default as browser.browse — the recon/websec verbs read
     the sessions browse opens, so the name must line up."""
-    return str(args.get("session") or "").strip() or f"jaynet-{ctx.request_id[:8]}"
+    explicit = str(args.get("session") or "").strip()
+    raw = explicit or ctx.request_id[:8]
+    owner = re.sub(r"[^A-Za-z0-9_.-]", "-", str(getattr(ctx, "owner", None) or ""))[:64]
+    if not owner and explicit:
+        return explicit
+    return f"jaynet-{owner}-{raw}" if owner else f"jaynet-{raw}"
 
 
 async def _net_refusal(url: str, tool: str, schemes: tuple[str, ...]) -> str | None:
@@ -117,10 +124,7 @@ def _file_arg(ctx: ToolContext, p: str) -> str:
     against the run's workspace (h5i's cwd is the orchestrator's, so a bare
     'plan.json' would miss the file the model means). A bad path surfaces as
     h5i's own file-not-found error, same as a bad configured binary."""
-    path = Path(p).expanduser()
-    root = getattr(ctx, "work_root", None)
-    if not path.is_absolute() and root:
-        path = Path(str(root)) / path
+    path = resolve_in_roots(work_roots(ctx), p, must_exist=False)
     return str(path)
 
 
@@ -195,6 +199,15 @@ class _H5iPluginTool(Tool):
 class BrowserRecon(_H5iPluginTool):
     name = "browser.recon"
     plugin = "recon"
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        for key in ("seed", "origin"):
+            if args.get(key):
+                err = await _net_refusal(str(args[key]), self.name, ("http", "https"))
+                if err:
+                    return ToolResult(status="error", tool_name=self.name,
+                                      result=None, error=err)
+        return await super().execute(args, ctx)
 
     def needs_confirmation(self, args: dict, ctx: ToolContext) -> bool:
         # paths probes undisclosed routes with a model-brought wordlist —
@@ -546,7 +559,7 @@ class BrowserWebsec(_H5iPluginTool):
     # carried requires_confirmation for the same reason). grpc call and
     # socket join them: both dial model-supplied endpoints directly.
     _ACTIVE = frozenset({"replay", "experiment", "matrix", "sequence",
-                         "socket"})
+                         "socket", "dom"})
 
     def needs_confirmation(self, args: dict, ctx: ToolContext) -> bool:
         a = args.get("action")
@@ -555,6 +568,16 @@ class BrowserWebsec(_H5iPluginTool):
         return a == "grpc" and str(args.get("mode") or "") == "call"
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        if args.get("action") == "dom":
+            if str(args.get("mode") or "") == "node" and not ctx.is_admin:
+                return ToolResult(status="error", tool_name=self.name, result=None,
+                                  error="dom node executes host commands and is admin-only")
+            if str(args.get("mode") or "") == "scan":
+                for url in (args.get("urls") or []):
+                    err = await _net_refusal(str(url), self.name, ("http", "https"))
+                    if err:
+                        return ToolResult(status="error", tool_name=self.name,
+                                          result=None, error=err)
         if args.get("action") in ("socket", "grpc") and args.get("url"):
             err = await _net_refusal(
                 str(args["url"]), self.name,
@@ -826,6 +849,10 @@ class BrowserTest(Tool):
                               result=None,
                               error="missing required argument 'target' "
                                     "(see schema)")
+        err = await _net_refusal(target, self.name, ("http", "https"))
+        if err:
+            return ToolResult(status="error", tool_name=self.name,
+                              result=None, error=err)
         argv = ["test", "--target", target]
         if args.get("openapi"):
             argv += ["--openapi", _file_arg(ctx, str(args["openapi"]))]

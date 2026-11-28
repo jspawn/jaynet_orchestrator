@@ -561,8 +561,10 @@ class CodeRun(Tool):
         want_network = bool(args.get("network", False)) and bool(cfg.get("allow_network", False))
         prefix = cfg.get("sandbox_prefix")
         if prefix is None:
-            prefix = ["firejail", "--quiet", "--private-tmp",
-                      f"--whitelist={cwd}", "--read-only=/etc"]
+            prefix = ["firejail", "--quiet", "--noprofile", "--private-tmp",
+                      "--private", f"--whitelist={cwd}", "--read-only=/",
+                      f"--read-write={cwd}", "--rlimit-nproc=256",
+                      "--rlimit-cpu=120"]
             prefix += _home_blacklist()          # hide $HOME secrets (AI-2)
             if not want_network:
                 prefix = prefix + ["--net=none"]
@@ -788,6 +790,7 @@ class CodeRun(Tool):
                 "--noprofile",
                 "--net=none",                       # no network
                 "--private-tmp",
+                "--private",                         # hide the whole real $HOME
                 f"--private-cwd={workdir}",
                 "--read-only=/",
                 # Firejail whitelists hide everything outside the named paths.

@@ -222,7 +222,8 @@ def test_recon_paths_argv(monkeypatch, tmp_path):
     argv = fake.calls[1]
     # a file path passes through (no work_root here) and the request budget
     # defaults match crawl's
-    assert argv[argv.index("--wordlist") + 1] == "words.txt"
+    # Paths are confined and absolutized against the run's allowed roots.
+    assert argv[argv.index("--wordlist") + 1] == str(tmp_path / "words.txt")
     assert argv[-4:] == ["--max-requests", "200", "--rate", "4"]
 
     r = run(sec.BrowserRecon().execute({"action": "paths"}, ctx))
@@ -291,8 +292,13 @@ def test_websec_dom(monkeypatch):
                     "urls": ["https://t.example/"], "settle": 300}, _ctx()))
     assert fake.calls[0] == ["websec", "-s", "jaynet-req-abcd", "dom", "scan",
                              "--settle", "300", "--", "https://t.example/"]
+    denied = run(ws.execute({"action": "dom", "mode": "node", "box": "eng-1",
+                             "command": ["node", "server.js"]}, _ctx()))
+    assert denied.status == "error" and "admin-only" in denied.error
+    admin = _ctx()
+    admin.is_admin = True
     run(ws.execute({"action": "dom", "mode": "node", "box": "eng-1",
-                    "command": ["node", "server.js"], "timeout_s": 10}, _ctx()))
+                    "command": ["node", "server.js"], "timeout_s": 10}, admin))
     assert fake.calls[1] == ["websec", "-s", "jaynet-req-abcd", "dom", "node",
                              "--box", "eng-1", "--timeout", "10",
                              "--", "node", "server.js"]

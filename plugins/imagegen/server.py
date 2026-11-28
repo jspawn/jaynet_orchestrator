@@ -239,6 +239,8 @@ class BaseImageServer:
                         None, lambda: self.proc.wait(timeout=15))
                 except Exception:
                     self.proc.kill()
+                    await asyncio.get_running_loop().run_in_executor(
+                        None, self.proc.wait)
             self.proc = None
 
     # -- generation ---------------------------------------------------------------
@@ -261,6 +263,8 @@ class BaseImageServer:
                     # The parent's very next turn calls the brain — restore
                     # it NOW, not after the keep-warm window, and don't
                     # return until it answers (or the bounded wait gives up).
+                    # The image server must release VRAM first.
+                    await self.down()
                     not_ready = await self._wake_slots(config, only={"brain"})
                 self._rearm_reaper(config, args)
                 return {"path": str(dest / name), "bytes": len(png),
@@ -276,6 +280,7 @@ class BaseImageServer:
                 # the reaper so a backend stranded mid-POST still comes down
                 # after the keep-warm window.
                 self._rearm_reaper(config, args)
+                await self.down()
                 await self._wake_slots(config)
                 raise
 

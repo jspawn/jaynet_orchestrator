@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from tools.web.search_fetch import ssrf_refusal
 
@@ -115,8 +115,8 @@ async def get_browser(cfg: dict):
 
 
 async def close() -> None:
-    """Tear down the shared browser (best-effort; e.g. on shutdown)."""
-    global _browser
+    """Tear down the shared browser and Playwright driver (best-effort)."""
+    global _browser, _play
     try:
         if _browser is not None and _browser.is_connected():
             await _browser.close()
@@ -124,6 +124,13 @@ async def close() -> None:
         pass
     finally:
         _browser = None
+    try:
+        if _play is not None:
+            await _play.stop()
+    except Exception:
+        pass
+    finally:
+        _play = None
 
 
 async def _settle(page, *, wait_selector, nav_timeout_ms, wait_ms):
@@ -139,26 +146,80 @@ async def install_ssrf_guard(context) -> None:
     The tools check the initial URL with ssrf_refusal before navigating, but a
     page can redirect the browser itself (302 / meta-refresh / JS) to loopback,
     link-local, or cloud-metadata targets — the initial check never sees that
-    hop. Aborting such requests here closes it; the browser then surfaces a
-    failed navigation/subresource instead of internal content. Non-http(s)
-    URLs (about:blank, data:, blob:) have no network target and pass through.
+    hop. Aborting such requests here closes direct and JS-initiated requests;
+    install_redirect_guard separately validates native HTTP redirect hops at
+    Chromium's response stage. Non-http(s) URLs (about:blank, data:, blob:) have
+    no network target and pass through.
     """
-    cache: dict[str, str | None] = {}   # per-context: resolve each host once
-
     async def guard(route, request):
         url = request.url
         host = urlparse(url).hostname if url.startswith(("http:", "https:")) else None
         if not host:
             await route.continue_()
             return
-        if host not in cache:
-            cache[host] = await ssrf_refusal(host)
-        if cache[host]:
+        # Re-resolve on every request: redirects and JS fetches must not inherit
+        # an earlier DNS decision for the context lifetime.
+        if await ssrf_refusal(host):
             await route.abort()
         else:
             await route.continue_()
 
+    async def ws_guard(websocket):
+        host = urlparse(websocket.url).hostname
+        if not host or await ssrf_refusal(host):
+            await websocket.close()
+
     await context.route("**/*", guard)
+    if hasattr(context, "route_web_socket"):
+        await context.route_web_socket("**/*", ws_guard)
+
+
+async def install_redirect_guard(page) -> None:
+    """Validate every HTTP redirect target before Chromium follows it.
+
+    Playwright route handlers run only for the first URL in a redirect chain.
+    Chromium's response-stage Fetch interception exposes Location headers before
+    the next request, so this closes the otherwise direct loopback/metadata hop.
+    """
+    cdp = await page.context.new_cdp_session(page)
+    pending: set[asyncio.Task] = set()
+
+    async def resume(event: dict) -> None:
+        request_id = event.get("requestId")
+        try:
+            status = int(event.get("responseStatusCode") or 0)
+            headers = event.get("responseHeaders") or {}
+            location = next((v for k, v in headers.items() if k.lower() == "location"), "")
+            if 300 <= status < 400 and location:
+                target = urljoin((event.get("request") or {}).get("url") or "", location)
+                parsed = urlparse(target)
+                blocked = False
+                if parsed.scheme in ("http", "https"):
+                    blocked = not parsed.hostname or bool(await ssrf_refusal(parsed.hostname))
+                elif parsed.scheme not in ("data", "about", "blob"):
+                    blocked = True
+                if blocked:
+                    await cdp.send("Fetch.failRequest", {
+                        "requestId": request_id, "errorReason": "BlockedByClient"})
+                    return
+            await cdp.send("Fetch.continueRequest", {"requestId": request_id})
+        except Exception:
+            try:
+                await cdp.send("Fetch.failRequest", {
+                    "requestId": request_id, "errorReason": "BlockedByClient"})
+            except Exception:
+                pass
+
+    def paused(event: dict) -> None:
+        task = asyncio.create_task(resume(event))
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
+    cdp.on("Fetch.requestPaused", paused)
+    await cdp.send("Fetch.enable", {"patterns": [
+        {"urlPattern": "http://*", "requestStage": "Response"},
+        {"urlPattern": "https://*", "requestStage": "Response"},
+    ]})
 
 
 async def render_html(cfg, url, *, wait_until, nav_timeout_ms,
@@ -168,6 +229,7 @@ async def render_html(cfg, url, *, wait_until, nav_timeout_ms,
     context = await browser.new_context(user_agent=_UA)
     await install_ssrf_guard(context)
     page = await context.new_page()
+    await install_redirect_guard(page)
     try:
         await page.goto(url, wait_until=wait_until, timeout=nav_timeout_ms)
         await _settle(page, wait_selector=wait_selector,
@@ -189,6 +251,7 @@ async def capture(cfg, url, *, kind, wait_until, nav_timeout_ms,
     context = await browser.new_context(**ctx_kw)
     await install_ssrf_guard(context)
     page = await context.new_page()
+    await install_redirect_guard(page)
     try:
         await page.goto(url, wait_until=wait_until, timeout=nav_timeout_ms)
         await _settle(page, wait_selector=wait_selector,

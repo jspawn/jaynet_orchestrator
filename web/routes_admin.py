@@ -900,7 +900,7 @@ def register(app, s):
                 if not rp.is_absolute():
                     continue
                 try:
-                    rel = rp.resolve().relative_to(_rt_paths.MODELS_DIR)
+                    rel = rp.resolve().relative_to(_rt_paths.MODELS_DIR.resolve())
                 except (OSError, ValueError):
                     continue        # outside the models dir
                 names = out.setdefault(rel.as_posix(), [])

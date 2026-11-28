@@ -15,9 +15,8 @@ per-user account defaults < request overrides, and a request override may only
 LOWER a ceiling (per-key min) — never raise it past the effective default.
 
 Security hardening batch:
-- Legacy owner-NULL chats (pre-migration rows) are shared read-only history:
-  anyone can GET them, but PATCH/DELETE are admin-only until the first save
-  with an owner claims the row (sets owner).
+- Legacy owner-NULL chats (pre-migration rows) are not readable or claimable by
+  ordinary users; admins can curate them through the explicit admin paths.
 - Deleting a user revokes their API tokens and deletes their saved chats; the
   on-disk dirs are reported as leftover_paths for manual cleanup (no rmtree).
 - Inline output previews of text/html and image/svg+xml carry
@@ -59,33 +58,29 @@ def test_upsert_refuses_cross_owner_update(tmp_path):
 
 
 def test_null_owner_rename_delete_are_admin_only(tmp_path):
-    """Legacy owner-NULL rows stay readable by everyone, but with no owner to
-    match, rename/delete can only succeed for an admin (or an owner-less
-    internal caller) until an upsert claims the row."""
+    """Legacy owner-NULL rows are private to owner-less internal callers;
+    admins may still curate them by id."""
     s = ChatStore(str(tmp_path / "chats.db"))
     s.upsert("c1", "legacy", [{"user_message": "u", "answer": "a"}])   # owner NULL
-    assert s.get("c1", owner="bob") is not None               # read stays shared
+    assert s.get("c1", owner="bob") is None
     assert not s.rename("c1", "x", owner="bob")               # non-admin blocked
     assert not s.delete("c1", owner="bob")
-    assert s.get("c1", owner="bob")["title"] == "legacy"      # untouched
+    assert s.get("c1")["title"] == "legacy"                   # untouched
     assert s.rename("c1", "adm", owner="bob", is_admin=True)  # admin allowed
     assert s.delete("c1", owner="bob", is_admin=True)
     assert s.get("c1") is None
 
 
-def test_upsert_claims_null_owner_row(tmp_path):
-    """The claim is what ends the shared/admin-only phase: after it, normal
-    ownership rules apply to the row."""
+def test_upsert_does_not_claim_null_owner_row(tmp_path):
+    """An arbitrary authenticated user cannot claim a legacy unowned chat."""
     s = ChatStore(str(tmp_path / "chats.db"))
     s.upsert("c1", "legacy", [{"user_message": "u", "answer": "a"}])   # owner NULL
     out = s.upsert("c1", "claimed", [{"user_message": "u2", "answer": "a2"}],
                    owner="bob")
-    assert out is not None
-    assert s.get("c1", owner="bob")["owner"] == "bob"         # claimed
-    assert s.get("c1", owner="alice") is None                 # no longer shared
-    assert not s.rename("c1", "x", owner="alice")             # others blocked
-    assert not s.delete("c1", owner="alice")
-    assert s.rename("c1", "x", owner="bob")                   # new owner can modify
+    assert out is None
+    assert s.get("c1")["owner"] is None
+    assert s.get("c1")["title"] == "legacy"
+    assert s.get("c1", owner="alice") is None
 
 
 # ---- endpoint: in-process app (conftest web_app/web_client fixtures) -----------
@@ -374,12 +369,11 @@ async def test_null_owner_chat_read_shared_write_admin_only(web_app, web_client)
     app.state.chats.upsert("legacy", "legacy",
                            [{"user_message": "u", "answer": "a"}])   # owner NULL
     async with web_client(app, "eve", "pw2") as c:
-        # legacy shared history: anyone authenticated can still read it
-        assert (await c.get("/api/chats/legacy")).status_code == 200
+        assert (await c.get("/api/chats/legacy")).status_code == 404
         r = await c.patch("/api/chats/legacy", json={"title": "pwned"})
-        assert r.status_code == 404                       # same not-found style
+        assert r.status_code == 404
         assert (await c.delete("/api/chats/legacy")).status_code == 404
-    assert app.state.chats.get("legacy")["title"] == "legacy"   # untouched
+    assert app.state.chats.get("legacy")["title"] == "legacy"
     async with web_client(app) as c:                               # session admin
         r = await c.patch("/api/chats/legacy", json={"title": "curated"})
         assert r.status_code == 200
@@ -388,7 +382,7 @@ async def test_null_owner_chat_read_shared_write_admin_only(web_app, web_client)
 
 
 @pytest.mark.asyncio
-async def test_null_owner_chat_claimed_by_first_save(web_app, web_client):
+async def test_null_owner_chat_cannot_be_claimed_by_save(web_app, web_client):
     app = web_app()
     app.state.users.create("eve", "pw2")
     app.state.users.create("mallory", "pw3")
@@ -398,13 +392,9 @@ async def test_null_owner_chat_claimed_by_first_save(web_app, web_client):
         r = await c.post("/api/chats", json={
             "id": "legacy", "title": "claimed",
             "turns": [{"user_message": "u2", "answer": "a2"}]})
-        assert r.status_code == 200
-        # claimed now — the new owner may rename/delete it
-        r = await c.patch("/api/chats/legacy", json={"title": "mine"})
-        assert r.status_code == 200
-    assert app.state.chats.get("legacy")["owner"] == "eve"
+        assert r.status_code == 404
+    assert app.state.chats.get("legacy")["owner"] is None
     async with web_client(app, "mallory", "pw3") as c:
-        # ...and for everyone else it stops being shared/writable
         assert (await c.get("/api/chats/legacy")).status_code == 404
         assert (await c.delete("/api/chats/legacy")).status_code == 404
 

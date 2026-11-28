@@ -5,6 +5,29 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.52.5 — 2026-11-28
+
+- **Critical sandbox and tool hardening:** close host-command and secret-leak
+  paths in `git.*` and `lint.run`; confine benchmark imports and h5i commands,
+  files, sessions, and outbound targets. Firejail hides the real home directory
+  and devbox network isolation now fails closed.
+- **Browser and privacy isolation:** validate every Chromium redirect hop and
+  WebSocket destination, disable JavaScript/networking for PDF creation, and
+  propagate private taint into local sub-agents. Cloud aliases, `jev.decide`,
+  `mcp.list`, eval tools, and research records receive stricter policy/owner checks.
+- **Artifact and download safety:** jaypacks and archives use actual
+  decompressed-byte limits and scoped payloads. Parallel GGUF downloads verify
+  HTTP 206 responses, complete ranges, and full writes.
+- **Web and account security:** enforce output/chat ownership, trusted-proxy IP
+  parsing, cookie-mutation origin checks, cookie-only account management,
+  throttled password changes, and atomic low-lock backup-code consumption.
+- **Reliability:** fix Admin binary saves and overlay rollback, overlay section
+  merging, schedule/goal cancellation, GPU eviction restoration, process-group
+  cleanup, and systemd env precedence/sandbox compatibility.
+- **Eval integrity:** exclude invalid/fallback-contaminated rows from statistics,
+  preserve valid capped transcript JSON, and honor single-model preflight policy.
+- **Verification:** 2,967 tests pass, plus all release gates.
+
 ## 1.52.4 — 2026-11-27
 
 - **Uploads and attachments:** `/api/stt` accepts its intended 25 MB audio

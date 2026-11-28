@@ -48,7 +48,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from runtime.proc import run as proc_run
-from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.tool_base import Tool, ToolContext, ToolResult, scrub_env
 from tools.web.search_fetch import refusal_text, ssrf_refusal
 
 _OUT_CAP = 30_000
@@ -132,7 +132,8 @@ def _extract_script(raw: str) -> str | None:
 async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | None, str | None]:
     """Run one h5i CLI call. Returns (stdout, error) — exactly one is set."""
     try:
-        rc, out, err = await proc_run([binary, *args], timeout=timeout_s)
+        rc, out, err = await proc_run([binary, *args], timeout=timeout_s,
+                                      env=scrub_env(dict(os.environ)))
     except TimeoutError:
         return None, f"h5i timed out after {timeout_s}s"
     except OSError as e:
@@ -147,9 +148,14 @@ async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | 
 
 
 def _session(args: dict, ctx: ToolContext) -> str:
-    """Explicit session name wins; default is per-run so parallel runs
-    never share page state or cookies."""
-    return str(args.get("session") or "").strip() or f"jaynet-{ctx.request_id[:8]}"
+    """Explicit session names are owner-prefixed; the default is per-run so
+    parallel runs never share page state or cookies."""
+    explicit = str(args.get("session") or "").strip()
+    raw = explicit or ctx.request_id[:8]
+    owner = re.sub(r"[^A-Za-z0-9_.-]", "-", str(getattr(ctx, "owner", None) or ""))[:64]
+    if not owner and explicit:
+        return explicit
+    return f"jaynet-{owner}-{raw}" if owner else f"jaynet-{raw}"
 
 
 def _png_size(data: bytes) -> tuple[int, int]:
@@ -159,6 +165,18 @@ def _png_size(data: bytes) -> tuple[int, int]:
         w, h = struct.unpack(">II", data[16:24])
         return w, h
     return 0, 0
+
+
+def _read_argv(args: dict, ctx: ToolContext, cfg_allow: list[str]) -> list[str] | None:
+    url = str(args.get("url") or "").strip()
+    if not url:
+        return None
+    argv = ["browser", "snapshot", "--session", _session(args, ctx)]
+    for d in dict.fromkeys(cfg_allow + [str(x) for x in (args.get("allow") or [])]):
+        argv += ["--allow", d]
+    if not _pcfg(ctx).get("allow_loopback", False):
+        argv.append("--no-loopback")
+    return argv + ["--url", url]
 
 
 class BrowserBrowse(Tool):
@@ -276,9 +294,7 @@ class BrowserBrowse(Tool):
             # shaped like a flag can't inject into h5i's own parser.
             return argv + ["--", url]
         if a == "read":
-            url = str(args.get("url") or "").strip()
-            return (["browser", "snapshot", "--session", s, "--url", url]
-                    if url else None)
+            return _read_argv(args, ctx, cfg_allow)
         if a == "snapshot":
             argv = ["browser", "snapshot", "--session", s]
             if args.get("delta"):
@@ -365,7 +381,7 @@ class BrowserBrowse(Tool):
                               result=None,
                               error=f"missing argument for action "
                                     f"'{args['action']}' (see schema)")
-        if action == "open":
+        if action in ("open", "read"):
             err = self._allow_refusal(args, ctx)
             if err:
                 return ToolResult(status="error", tool_name=self.name,

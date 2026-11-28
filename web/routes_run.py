@@ -765,8 +765,8 @@ def register(app, s):
         deps = SimpleNamespace(runtime=runtime, users=users, chats=chats,
                                launch=_launch_agent_run,
                                state_root=_state_root)
-        goal_tasks[username] = asyncio.create_task(
-            goals_mod.supervise(deps, username))
+        goal_tasks[username] = spawn_background(
+            goals_mod.supervise(deps, username), name=f"goal-{username}")
 
     s.goal_kick = _goal_kick   # web/routes_procs.py resumes goals on startup
     # /api/v1 (web/routes_api_v1.py) launches through the same governed seam
@@ -1212,6 +1212,7 @@ def register(app, s):
             result = await _go()
         finally:
             run_owner.pop(run_id, None)
+            bus.forget(run_id)
         return {"conversation_id": conversation_id, "run_id": run_id,
                 "text": result.get("answer", ""), "status": result.get("status")}
 

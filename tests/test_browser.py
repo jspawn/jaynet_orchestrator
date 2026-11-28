@@ -150,13 +150,29 @@ class _FakeRequest:
         self.url = url
 
 
+class _FakeCdp:
+    def __init__(self):
+        self.handlers = {}
+        self.sent = []
+
+    def on(self, name, handler):
+        self.handlers[name] = handler
+
+    async def send(self, method, params):
+        self.sent.append((method, params))
+
+
 class _FakePwContext:
     """Just enough of a Playwright BrowserContext to capture the route handler."""
     def __init__(self):
         self.routes = {}
+        self.cdp = _FakeCdp()
 
     async def route(self, pattern, handler):
         self.routes[pattern] = handler
+
+    async def new_cdp_session(self, page):
+        return self.cdp
 
 
 def _installed_handler():
@@ -179,7 +195,7 @@ def test_ssrf_guard_aborts_metadata_target():
     assert route.aborted and not route.continued
 
 
-def test_ssrf_guard_allows_public_host_and_caches(monkeypatch):
+def test_ssrf_guard_rechecks_public_host_on_every_request(monkeypatch):
     import tools.web.search_fetch as sf
     calls = []
 
@@ -188,11 +204,11 @@ def test_ssrf_guard_allows_public_host_and_caches(monkeypatch):
         return ["93.184.216.34"]
     monkeypatch.setattr(sf, "_resolve_ips", fake_resolve)
     handler = _installed_handler()
-    for _ in range(2):                      # second hit served from the cache
+    for _ in range(2):                      # DNS policy is re-checked each time
         route = _FakeRoute()
         run(handler(route, _FakeRequest("https://example.com/page")))
         assert route.continued and not route.aborted
-    assert calls == ["example.com"]
+    assert calls == ["example.com", "example.com"]
 
 
 def test_ssrf_guard_passes_non_network_urls():
@@ -214,7 +230,10 @@ def test_render_html_installs_guard(monkeypatch):
         async def title(self): return "t"
 
     class _Ctx(_FakePwContext):
-        async def new_page(self): return _Page()
+        async def new_page(self):
+            page = _Page()
+            page.context = self
+            return page
         async def close(self): pass
 
     class _Browser:
@@ -233,9 +252,25 @@ def test_render_html_installs_guard(monkeypatch):
     route = _FakeRoute()
     run(contexts[0].routes["**/*"](route, _FakeRequest("http://127.0.0.1:8071/")))
     assert route.aborted
+    assert any(method == "Fetch.enable" for method, _ in contexts[0].cdp.sent)
 
 
-# ---- return_image: show the capture to the model ----
+def test_response_stage_redirect_guard_blocks_loopback():
+    ctx = _FakePwContext()
+    page = type("Page", (), {"context": ctx})()
+
+    async def exercise():
+        import asyncio
+        await session.install_redirect_guard(page)
+        ctx.cdp.handlers["Fetch.requestPaused"]({
+            "requestId": "r1", "responseStatusCode": 302,
+            "request": {"url": "https://example.com/start"},
+            "responseHeaders": {"Location": "http://127.0.0.1:8071/api/health"}})
+        await asyncio.sleep(0.02)
+
+    run(exercise())
+    assert ("Fetch.failRequest", {"requestId": "r1", "errorReason": "BlockedByClient"}) in ctx.cdp.sent
+
 def _fake_png(w=800, h=600):
     import struct
     sig = b"\x89PNG\r\n\x1a\n"
