@@ -190,3 +190,18 @@ def test_load_config_strips_static_container_binding(tmp_path, monkeypatch):
     cfg = load_config(f)
     assert "container" not in cfg["tools"]["code"]
     assert cfg["tools"]["code"]["timeout_s"] == 30       # rest survives
+
+
+def test_runtime_strips_static_and_admin_container_binding(tmp_path, monkeypatch):
+    _roots(tmp_path, monkeypatch)
+    config = tmp_path / "config" / "runtime.yaml"
+    config.parent.mkdir()
+    cfg = load_config(ROOT / "config" / "runtime.yaml")
+    cfg["tools"]["code"]["container"] = {"id": "yaml-evil"}
+    cfg["orchestrator"]["system_prompt"] = str(ROOT / "prompts" / "orchestrator-gate.md")
+    cfg["trace"]["db_path"] = str(tmp_path / "trace.db")
+    config.write_text(yaml.safe_dump(cfg))
+    from runtime.loop import AgentRuntime
+    runtime = AgentRuntime(config, config_overrides={
+        "tools.code.container": {"id": "admin-evil"}})
+    assert "container" not in runtime.config["tools"]["code"]

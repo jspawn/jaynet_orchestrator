@@ -21,6 +21,7 @@ from pathlib import Path
 
 from runtime.proc import run as proc_run
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, scrub_env, work_roots
+from tools.code.run import _cpu_limit, _home_blacklist, _private_home
 
 # name -> {check: [...argv], fix: [...argv] or None}. {path} is substituted.
 # Only entries whose first binary exists are offered.
@@ -76,12 +77,24 @@ async def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]
     # Workspace configs can import executable mypy/eslint plugins. Never run
     # those on the bare host: confine writes to the workspace, hide $HOME and
     # cut network, and do not inherit orchestrator secrets.
+    binary = shutil.which(argv[0]) if argv else None
+    interpreter = Path(binary) if binary else None
+    venv = (interpreter.parent.parent if interpreter is not None
+            and interpreter.is_absolute() and interpreter.parent.name in ("bin", "Scripts")
+            else None)
     sandbox = [
         "firejail", "--quiet", "--noprofile", "--net=none", "--private-tmp",
-        "--private", f"--private-cwd={cwd}", "--read-only=/",
+        *_private_home(cwd, venv), f"--private-cwd={cwd}", "--read-only=/",
         f"--whitelist={cwd}", f"--read-write={cwd}",
-        "--rlimit-as=2147483648", "--rlimit-cpu=120", "--rlimit-nproc=256",
+        _cpu_limit(timeout), "--rlimit-nproc=256",
     ]
+    if venv is not None and not str(venv).startswith(("/usr/", "/usr")):
+        sandbox.append(f"--whitelist={venv}")
+    # V8 reserves far more virtual address space than its real memory use.
+    if not argv or Path(argv[0]).name not in {"node", "npm", "npx", "yarn", "pnpm",
+                                               "eslint", "tsc"}:
+        sandbox.append("--rlimit-as=2147483648")
+    sandbox += _home_blacklist()
     try:
         rc, out, err = await proc_run(sandbox + argv, cwd=str(cwd),
                                       env=scrub_env(dict(os.environ)), timeout=timeout)
@@ -140,7 +153,10 @@ class LintRun(Tool):
         names = (list(requested) if requested else
                  [name for name in registry if _auto_applies(name, path)])
 
-        cwd = path if path.is_dir() else path.parent
+        # Run from the containing allowed root, not a single file's directory:
+        # project-level configs and monorepo tsconfig files must stay visible.
+        cwd = next((r for r in _allowed_roots(ctx) if path == r or r in path.parents),
+                   path if path.is_dir() else path.parent)
         results = []
         missing = []
         passed = True

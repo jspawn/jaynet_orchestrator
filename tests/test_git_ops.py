@@ -5,7 +5,7 @@ import pytest
 from conftest import run
 
 from tools.git.remote import GitFetch, GitPull, GitPush, GitRestore, GitStash
-from tools.git.status import GitBranch, GitDiff, GitShow
+from tools.git.status import GitBranch, GitCommit, GitDiff, GitShow, GitStatus
 from tools.git.worktree import GitWorktree
 
 
@@ -167,6 +167,64 @@ def test_branch_normal_flow_still_works(git_repo, ctx):
     assert r.status == "ok" and "main" in r.result["branches"]
     r = run(GitBranch().execute({"name": "feat", "create": True}, c()))
     assert r.status == "ok" and r.result["switched_to"] == "feat"
+
+
+def test_status_discovers_repo_from_subdirectory(git_repo, ctx):
+    subdir = git_repo / "src" / "pkg"
+    subdir.mkdir(parents=True)
+    result = run(GitStatus().execute({"repo": str(subdir)}, ctx(config=_cfg(git_repo))))
+    assert result.status == "ok"
+
+
+def test_commit_uses_global_identity_when_repo_has_none(tmp_path, monkeypatch, ctx):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    subprocess.run(["git", "config", "--global", "user.name", "Global User"], check=True)
+    subprocess.run(["git", "config", "--global", "user.email", "global@example.test"],
+                   check=True)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "new.txt").write_text("content\n")
+    result = run(GitCommit().execute(
+        {"message": "global identity", "add_all": True}, ctx(config=_cfg(repo))))
+    assert result.status == "ok", result.error
+
+
+def test_remote_calls_keep_user_authentication(monkeypatch, git_repo):
+    import tools.git.status as status
+    captured = {}
+
+    async def no_refusal(repo):
+        return None
+
+    async def fake_run(argv, **kwargs):
+        captured.update(argv=argv, **kwargs)
+        return 0, b"", b""
+
+    monkeypatch.setattr(status, "_config_refusal", no_refusal)
+    monkeypatch.setattr(status, "proc_run", fake_run)
+    run(status._git(git_repo, "fetch", "origin"))
+    assert "core.sshCommand=false" not in captured["argv"]
+    assert "credential.helper=" not in captured["argv"]
+    assert "GIT_CONFIG_GLOBAL" not in captured["env"]
+
+
+def test_config_refusal_covers_includes_and_dotted_filter(git_repo, ctx, tmp_path):
+    marker = tmp_path / "executed"
+    (git_repo / "evil.cfg").write_text(
+        f'[filter "hidden"]\n\tclean = touch {marker}\n')
+    subprocess.run(["git", "-C", str(git_repo), "config", "include.path", "../evil.cfg"],
+                   check=True)
+    result = run(GitStatus().execute({}, ctx(config=_cfg(git_repo))))
+    assert result.status == "error" and "include.path" in result.error
+    subprocess.run(["git", "-C", str(git_repo), "config", "--unset", "include.path"],
+                   check=True)
+    subprocess.run(["git", "-C", str(git_repo), "config", "filter.a.b.clean",
+                    f"touch {marker}"], check=True)
+    result = run(GitStatus().execute({}, ctx(config=_cfg(git_repo))))
+    assert result.status == "error" and "filter.a.b.clean" in result.error
+    assert not marker.exists()
 
 
 # ---- history + repo-level ops (blame/merge/tag/reset/clone) ----

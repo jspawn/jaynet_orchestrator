@@ -77,7 +77,8 @@ class CodeTree(Tool):
                 entries = sorted(d.iterdir(), key=lambda x: (x.is_file(), x.name.lower()))
             except OSError:
                 return
-            entries = [e for e in entries if e.name not in _SKIP_DIRS]
+            entries = [e for e in entries
+                       if e.name not in _SKIP_DIRS and not e.is_symlink()]
             for i, e in enumerate(entries):
                 if count["n"] >= max_entries:
                     truncated["v"] = True

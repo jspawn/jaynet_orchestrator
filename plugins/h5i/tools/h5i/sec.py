@@ -93,7 +93,7 @@ def _session(args: dict, ctx: ToolContext) -> str:
     """Same per-run default as browser.browse — the recon/websec verbs read
     the sessions browse opens, so the name must line up."""
     explicit = str(args.get("session") or "").strip()
-    raw = explicit or ctx.request_id[:8]
+    raw = re.sub(r"[^A-Za-z0-9_.-]", "-", explicit or ctx.request_id[:8])[:128]
     owner = re.sub(r"[^A-Za-z0-9_.-]", "-", str(getattr(ctx, "owner", None) or ""))[:64]
     if not owner and explicit:
         return explicit
@@ -133,7 +133,8 @@ def _scratch(ctx: ToolContext, name: str, text: str) -> str:
     in the run's scratch dir, which is auto-deleted when the run ends."""
     root = Path(str(getattr(ctx, "tmp_root", None) or tempfile.gettempdir()))
     root.mkdir(parents=True, exist_ok=True)
-    p = root / name
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)[:160]
+    p = root / (safe_name or "h5i-input.txt")
     p.write_text(text, encoding="utf-8")
     return str(p)
 
@@ -423,7 +424,8 @@ def _ws_experiment(args, argv, ctx):
 
 def _ws_matrix(args, argv, ctx):
     mid = str(args.get("msg_id") or "").strip()
-    idents = ",".join(str(i) for i in (args.get("identities") or []))
+    idents = ",".join(_session({"session": str(i)}, ctx)
+                      for i in (args.get("identities") or []))
     if not mid or not idents:
         return None
     argv += ["matrix", "--as", idents]
@@ -565,14 +567,14 @@ class BrowserWebsec(_H5iPluginTool):
         a = args.get("action")
         if a in self._ACTIVE:
             return True
-        return a == "grpc" and str(args.get("mode") or "") == "call"
+        return a == "grpc" and str(args.get("mode") or "").strip() == "call"
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         if args.get("action") == "dom":
-            if str(args.get("mode") or "") == "node" and not ctx.is_admin:
+            if str(args.get("mode") or "").strip() == "node" and not ctx.is_admin:
                 return ToolResult(status="error", tool_name=self.name, result=None,
                                   error="dom node executes host commands and is admin-only")
-            if str(args.get("mode") or "") == "scan":
+            if str(args.get("mode") or "").strip() == "scan":
                 for url in (args.get("urls") or []):
                     err = await _net_refusal(str(url), self.name, ("http", "https"))
                     if err:

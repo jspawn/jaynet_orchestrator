@@ -3,7 +3,7 @@ import subprocess
 
 from conftest import run
 
-from tools.code.patch import CodePatch
+from tools.code.patch import CodePatch, _git_apply, _targets
 from tools.code.run import CodeRun
 from tools.code.symbols import CodeSymbols
 from tools.code.tree import CodeTree
@@ -56,6 +56,18 @@ def test_code_tree(project, ctx):
     assert "sub/" in r.result["tree"]
 
 
+def test_code_tree_skips_symlinks(project, ctx, tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("private")
+    (project / "escape").symlink_to(outside, target_is_directory=True)
+    (project / "secret-link").symlink_to(outside / "secret.txt")
+    result = run(CodeTree().execute({"path": str(project)}, ctx()))
+    assert result.status == "ok"
+    assert "escape" not in result.result["tree"]
+    assert "secret" not in result.result["tree"]
+
+
 def test_code_patch_apply_and_dry_run(git_repo, ctx):
     # Produce a real unified diff via git, revert, then apply through the tool.
     (git_repo / "app.py").write_text('def greet(name):\n    return "hello " + name\n')
@@ -76,6 +88,37 @@ def test_code_patch_rejects_escape(project, ctx):
     bad = "--- a/../../etc/x\n+++ b/../../etc/x\n@@ -0,0 +1 @@\n+x\n"
     r = run(CodePatch().execute({"diff": bad, "base_dir": str(project)}, ctx()))
     assert r.status == "error" and "outside" in r.error
+
+
+def test_code_patch_rejects_crlf_symlink_mode(project, ctx):
+    diff = ("diff --git a/link b/link\r\nnew file mode 120000\r\n"
+            "--- /dev/null\r\n+++ b/link\r\n@@ -0,0 +1 @@\r\n+/etc/passwd\r\n")
+    result = run(CodePatch().execute({"diff": diff, "base_dir": str(project)}, ctx()))
+    assert result.status == "error" and "symlink" in result.error
+    assert not (project / "link").exists()
+
+
+def test_code_patch_targets_cover_rename_copy_strip_and_quoted_paths():
+    diff = ("diff --git a/old name b/new name\n"
+            "rename from old name\nrename to new name\n")
+    import pytest
+    with pytest.raises(ValueError, match="not supported"):
+        _targets(diff)
+    diff = ("diff --git a/old.py b/new.py\nrename from old.py\nrename to new.py\n"
+            "diff --git a/source.py b/copy.py\ncopy from source.py\ncopy to copy.py\n")
+    assert _targets(diff) == ["old.py", "new.py", "source.py", "copy.py"]
+    assert _targets("--- a/pkg/file.py\n+++ b/pkg/file.py\n", strip=2) == ["file.py"]
+    with pytest.raises(ValueError, match="shorter"):
+        _targets("--- a/file.py\n+++ b/file.py\n", strip=2)
+
+
+def test_git_apply_refuses_command_executing_repo_config(git_repo, tmp_path):
+    import subprocess
+    subprocess.run(["git", "-C", str(git_repo), "config", "filter.evil.clean",
+                    f"touch {tmp_path / 'executed'}"], check=True)
+    rc, _, err = run(_git_apply(git_repo, tmp_path / "change.diff", "--check"))
+    assert rc == 126 and "execute a host command" in err
+    assert not (tmp_path / "executed").exists()
 
 
 def test_code_patch_recounts_model_hunk_headers(git_repo, ctx):

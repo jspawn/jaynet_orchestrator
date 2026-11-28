@@ -73,6 +73,10 @@ def test_jaypack_rejects_sibling_payload():
         inspect_pack(buf.getvalue())
 
 
+def test_empty_transcript_stays_empty():
+    assert _transcript_blob([]) == "[]"
+
+
 def test_transcript_cap_stays_valid_json():
     blob = _transcript_blob([{"answer": "x" * 50000, "tools": [{"name": "fs.read"}]}])
     assert len(blob) <= 20000

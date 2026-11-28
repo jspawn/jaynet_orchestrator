@@ -65,6 +65,20 @@ def test_xlsx_cells(tmp_path):
     assert meta["sheets"] == 1
 
 
+def test_xlsx_extraction_is_capped_while_streaming(tmp_path, monkeypatch):
+    openpyxl = pytest.importorskip("openpyxl")
+    import tools.doc.extract as doc
+    monkeypatch.setattr(doc, "_MAX_CHARS", 80)
+    wb = openpyxl.Workbook()
+    for i in range(100):
+        wb.active.append(["long-cell-value" * 5, i])
+    wb.save(tmp_path / "large.xlsx")
+    result = asyncio.run(doc.DocExtract().execute(
+        {"path": "large.xlsx"}, _ctx(tmp_path)))
+    assert result.status == "ok" and result.result["truncated"] is True
+    assert result.result["chars"] <= 80
+
+
 def test_docx_stdlib(tmp_path):
     f = tmp_path / "d.docx"
     with zipfile.ZipFile(f, "w") as z:

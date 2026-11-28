@@ -19,11 +19,11 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from runtime.proc import run as proc_run
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, work_roots
-from tools.git.status import GIT_SAFE_FLAGS, _git_env
+from tools.git.status import GIT_SAFE_FLAGS, _config_refusal, _git_env
 
 
 def _allowed_roots(ctx: ToolContext) -> list[Path]:
@@ -36,17 +36,42 @@ def _resolve_base(ctx: ToolContext, base_dir: str | None) -> Path:
     return resolve_in_roots(work_roots(ctx), base_dir or ".", must_exist=True)
 
 
-# Pull target paths out of a unified diff so we can bounds-check them before
-# touching anything. Handles 'diff --git a/x b/x', '--- a/x', '+++ b/x'.
-_HUNK_PATHS = re.compile(r'^(?:diff --git a/(\S+) b/(\S+)|[-+]{3} (?:[ab]/)?(\S+))', re.M)
-
-
-def _targets(diff: str) -> list[str]:
+def _targets(diff: str, strip: int = 1) -> list[str]:
+    """Return actual post-`-p` targets, rejecting syntax we cannot parse safely."""
     seen: list[str] = []
-    for m in _HUNK_PATHS.finditer(diff):
-        for g in m.groups():
-            if g and g != "/dev/null" and g not in seen:
-                seen.append(g)
+
+    def add(raw: str, *, apply_strip: bool = True) -> None:
+        if raw == "/dev/null":
+            return
+        if not raw or raw.startswith("/") or "\x00" in raw:
+            raise ValueError(f"unsafe patch path: {raw!r}")
+        path = PurePosixPath(raw)
+        if apply_strip:
+            if len(path.parts) <= strip:
+                raise ValueError(f"patch path {raw!r} is shorter than -p{strip}")
+            path = PurePosixPath(*path.parts[strip:])
+        value = str(path)
+        if value not in seen:
+            seen.append(value)
+
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split(" ")
+            if len(parts) != 4 or any('"' in p for p in parts[2:]):
+                raise ValueError("quoted or whitespace-containing git paths are not supported")
+            add(parts[2])
+            add(parts[3])
+        elif line.startswith(("--- ", "+++ ")):
+            raw = line[4:].split("\t", 1)[0]
+            if '"' in raw or " " in raw or "\r" in raw:
+                raise ValueError("quoted or whitespace-containing patch paths are not supported")
+            add(raw)
+        elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            # Git's rename/copy headers omit a/ b/ and are not subject to -p.
+            raw = line.split(" ", 2)[2]
+            if '"' in raw or " " in raw or "\r" in raw:
+                raise ValueError("quoted or whitespace-containing rename/copy paths are not supported")
+            add(raw, apply_strip=False)
     return seen
 
 
@@ -73,6 +98,9 @@ def _normalize_blank_context(diff: str) -> str:
 async def _git_apply(base: Path, diff_path: Path, *flags: str) -> tuple[int, str, str]:
     # GIT_SAFE_FLAGS like every other git call site (audit finding 6): the
     # workspace may carry a hostile .git config (hooks, fsmonitor).
+    refusal = await _config_refusal(base)
+    if refusal:
+        return 126, "", refusal
     rc, out, err = await proc_run(
         ["git", *GIT_SAFE_FLAGS, "-C", str(base), "apply", *flags, str(diff_path)],
         env=_git_env(base))
@@ -126,7 +154,7 @@ class CodePatch(Tool):
         if not diff.strip():
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="empty diff")
-        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 120000$", diff):
+        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 120000[ \t]*\r?$", diff):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="symlink modes are not allowed in patches")
         diff = _normalize_blank_context(diff)
@@ -134,7 +162,11 @@ class CodePatch(Tool):
 
         # Bounds-check every target path against the allowed roots first.
         roots = _allowed_roots(ctx)
-        targets = _targets(diff)
+        try:
+            targets = _targets(diff, strip)
+        except ValueError as e:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=str(e))
         for rel in targets:
             tp = (base / rel).resolve()
             if not any(tp == r or r in tp.parents for r in roots):

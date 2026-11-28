@@ -217,6 +217,32 @@ def test_attempt_taint_note(tmp_path, podman_calls):
     assert "network: OFF" in r.result["note"]
 
 
+def test_attempt_explicit_offline_starts_offline(tmp_path, podman_calls):
+    (tmp_path / "work").mkdir()
+    r, note = asyncio.run(D.attempt(
+        {"command": "cargo build", "network": False}, _ctx(tmp_path),
+        tmp_path / "work", "cargo build", 120, 200, 12000))
+    assert note is None and r.status == "ok" and r.result["network"] is False
+    run_call = next(c for c in podman_calls if c[0] == "run")
+    assert "--network" in run_call and "none" in run_call
+    assert not any(c[0] == "network" for c in podman_calls)
+
+
+def test_cut_network_recreates_forced_offline(tmp_path, monkeypatch):
+    calls = []
+    async def disconnect_fails(*args, timeout=30):
+        return 1, "", "unsupported"
+    async def fresh(ctx, *, force_offline=False):
+        calls.append(force_offline)
+        return {"name": "new", "network": False}
+    monkeypatch.setattr(D, "_podman", disconnect_fails)
+    monkeypatch.setattr(D, "ensure", fresh)
+    monkeypatch.setattr(D, "_state_dir", lambda ctx: tmp_path)
+    ctr = asyncio.run(D._cut_network(_ctx(tmp_path), {"name": "old", "network": True}))
+    assert ctr == {"name": "new", "network": False}
+    assert calls == [True]
+
+
 def test_attempt_none_when_unavailable(tmp_path, monkeypatch):
     monkeypatch.setattr(D.shutil, "which", lambda c: None)
     r, note = asyncio.run(D.attempt(

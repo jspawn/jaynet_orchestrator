@@ -76,15 +76,19 @@ def _pythonpath(ctx: ToolContext, extra: str | None) -> str:
     return ":".join(p for p in parts if p)
 
 
-def _default_sandbox_prefix(workdir: Path) -> list[str]:
-    """Firejail wrapper for the quick path — the same shape as code.run's bash
-    sandbox (private /tmp, workdir whitelisted, /etc read-only, secret-bearing
-    $HOME dirs blacklisted) minus --net=none: tests may need network."""
-    from tools.code.run import _home_blacklist
-    return (["firejail", "--quiet", "--noprofile", "--private-tmp", "--private",
-             f"--whitelist={workdir}", "--read-only=/etc",
-             "--rlimit-nproc=256", "--rlimit-cpu=120"]
-            + _home_blacklist())
+def _default_sandbox_prefix(workdir: Path, *, project_root: Path,
+                            python: Path, timeout_s: int = 120) -> list[str]:
+    """Isolated quick path; retain the project and venv, and allow parallel tests."""
+    from tools.code.run import _cpu_limit, _home_blacklist, _private_home
+    venv = python.parent.parent if python.parent.name in ("bin", "Scripts") else None
+    paths = [workdir, project_root] + ([venv] if venv is not None else [])
+    argv = ["firejail", "--quiet", "--noprofile", "--private-tmp",
+            *_private_home(*paths), f"--private-cwd={workdir}", "--read-only=/",
+            "--rlimit-nproc=256", _cpu_limit(timeout_s)]
+    for path in dict.fromkeys(paths):
+        argv.append(f"--whitelist={path}")
+    argv.append(f"--read-write={workdir}")
+    return argv + _home_blacklist()
 
 
 _SUMMARY = re.compile(r"(\d+)\s+(passed|failed|errors?|skipped|xfailed|xpassed)")
@@ -208,7 +212,11 @@ class TestRun(Tool):
         # opt-out to bare execution.
         prefix = cfg.get("sandbox_prefix")
         if prefix is None:
-            prefix = _default_sandbox_prefix(workdir)
+            from runtime.paths import HOME
+            project_root = Path(cfg.get("project_root", str(HOME))).resolve()
+            prefix = _default_sandbox_prefix(
+                workdir, project_root=project_root,
+                python=Path(venv_bin) / "python", timeout_s=timeout)
         else:
             prefix = list(prefix)
         sandbox_note = None

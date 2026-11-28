@@ -82,6 +82,8 @@ def test_websec_active_verbs_need_confirmation():
                                 None) is True
     assert t.needs_confirmation({"action": "grpc", "mode": "describe"},
                                 None) is False
+    assert t.needs_confirmation({"action": "grpc", "mode": " call"},
+                                None) is True
     for a in ("requests", "show", "diff", "match", "sitemap", "finding",
               "import-nuclei"):
         assert t.needs_confirmation({"action": a}, None) is False, a
@@ -307,6 +309,32 @@ def test_websec_dom(monkeypatch):
                  {"action": "dom", "mode": "bogus"}):
         r = run(ws.execute(args, _ctx()))
         assert r.status == "error", args
+
+
+def test_websec_mode_whitespace_cannot_bypass_policy(monkeypatch):
+    fake = _FakeH5i(monkeypatch)
+    ws = sec.BrowserWebsec()
+    denied = run(ws.execute({"action": "dom", "mode": " node", "box": "eng-1",
+                             "command": ["id"]}, _ctx()))
+    assert denied.status == "error" and "admin-only" in denied.error
+    denied = run(ws.execute({"action": "dom", "mode": " scan",
+                             "urls": ["http://127.0.0.1:8071"]}, _ctx()))
+    assert denied.status == "error" and "refuses" in denied.error
+    assert fake.calls == []
+
+
+def test_matrix_identities_are_owner_scoped_and_scratch_is_confined(monkeypatch, tmp_path):
+    fake = _FakeH5i(monkeypatch)
+    ctx = _ctx()
+    ctx.owner = "alice"
+    run(sec.BrowserWebsec().execute(
+        {"action": "matrix", "msg_id": "req_42", "identities": ["admin"]}, ctx))
+    argv = fake.calls[0]
+    assert argv[argv.index("--as") + 1] == "jaynet-alice-admin"
+    ctx.tmp_root = str(tmp_path / "scratch")
+    path = Path(sec._scratch(ctx, "../../escape.txt", "safe"))
+    assert path.parent == tmp_path / "scratch"
+    assert path.read_text() == "safe"
 
 
 def test_websec_grpc(monkeypatch, tmp_path):

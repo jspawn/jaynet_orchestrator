@@ -145,6 +145,9 @@ PRAGMA busy_timeout=10000;
 
 def _transcript_blob(transcript: list[dict]) -> str:
     """Serialize within the storage cap without ever slicing JSON mid-token."""
+    if not transcript:
+        return "[]"
+
     def clip(value, chars: int):
         if isinstance(value, str):
             return value[:chars] + ("…" if len(value) > chars else "")

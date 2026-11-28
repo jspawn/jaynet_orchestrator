@@ -219,7 +219,7 @@ into that namespace's tools, Tab completes.
 | Tool | Description | Flags |
 |---|---|---|
 | `mcp.call` | Call a tool on an MCP (Model Context Protocol) server. Discover servers and their tool names/arguments with mcp.list first. MCP se… | private |
-| `mcp.list` | List configured MCP (Model Context Protocol) servers — external tool providers bridged into this runtime. Without arguments return… |  |
+| `mcp.list` | List configured MCP (Model Context Protocol) servers — external tool providers bridged into this runtime. Without arguments return… | private |
 
 ### memory
 
@@ -377,8 +377,8 @@ Shipped by bundled plugins — live only while the plugin is enabled (Admin → 
 
 | Tool | Description | Flags |
 |---|---|---|
-| `bench.fetch` | Download the Terminal-Bench task catalog: a shallow git clone of laude-institute/terminal-bench (~170 MB) into the benchlab cache… |  |
-| `bench.import` | Convert benchmark tasks into eval cases written to the custom evals dir — they appear in Eval (run them there or via the Benchmark… |  |
+| `bench.fetch` | Download the Terminal-Bench task catalog: a shallow git clone of laude-institute/terminal-bench (~170 MB) into the benchlab cache… | confirm |
+| `bench.import` | Convert benchmark tasks into eval cases written to the custom evals dir — they appear in Eval (run them there or via the Benchmark… | confirm |
 | `bench.sources` | List the agent-benchmark sources benchlab can import (terminal-bench, gaia) and how many of their cases are already imported. No n… |  |
 
 ### clm (plugin: clm)
@@ -431,7 +431,7 @@ Shipped by bundled plugins — live only while the plugin is enabled (Admin → 
 
 | Tool | Description | Flags |
 |---|---|---|
-| `doc.index` | Build a persistent TREE INDEX of a long PDF (or list/delete indexes) — vectorless retrieval: a local model maps the document into… |  |
+| `doc.index` | Build a persistent TREE INDEX of a long PDF (or list/delete indexes) — vectorless retrieval: a local model maps the document into… | private |
 | `doc.pages` | Read the exact page text of a document indexed with doc.index — `pages` is a spec like "1-3,7" (ranges expand). Use AFTER doc.tree… | private |
 | `doc.tree` | Show the tree index of a document built with doc.index: section titles, summaries and page ranges as a hierarchy — WITHOUT page te… | private |
 

@@ -611,7 +611,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         from runtime.paths import CONFIG, CUSTOM_SKILLS_DIR, CUSTOM_TOOLS_DIR
         self.config_path = Path(config_path) if config_path else CONFIG
         with self.config_path.open() as f:
-            self.config = yaml.safe_load(f)
+            self.config = yaml.safe_load(f) or {}
+        if not isinstance(self.config, dict):
+            raise ValueError("runtime config must be a mapping")
         # Admin-persisted config overrides (the web layer's UserStore) merge
         # BEFORE registry/plugin discovery below — a plugin toggled in Admin
         # must be visible to plugins.load at boot. The CLI passes nothing.
@@ -627,6 +629,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     _d[_p] = _next
                 _d = _next
             _d[_parts[-1]] = _val
+        # Container bindings are eval-run-local only. A YAML/admin value must not
+        # route interactive code into an arbitrary container without the eval gate.
+        code_cfg = (self.config.get("tools") or {}).get("code")
+        if isinstance(code_cfg, dict) and "container" in code_cfg:
+            del code_cfg["container"]
+            log.warning("tools.code.container ignored outside eval runner overrides")
         from runtime.config_check import warn_unknown_sections
         warn_unknown_sections(self.config, log)
 
@@ -1488,7 +1496,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         try:
             auto_handled = await maybe_auto_architect(
                 self, plan_decision, user_message=user_message, depth=depth,
-                ctx=ctx, rs=rs, emit=emit)
+                ctx=ctx, rs=rs, emit=emit,
+                confirmation_gate=next(
+                    (g for g in dispatch_gates if g.name == "confirmation"), None))
             await prefetch_recall(
                 self, rs, ctx,
                 query=raw_recall_query(_ro.get("recall_query"), user_message),

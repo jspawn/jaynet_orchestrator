@@ -53,12 +53,11 @@ if [[ "$RUNTIME" != container && -x "$NATIVE_LAUNCHER" ]]; then
             kill -INT -- "-$NATIVE_PID" >/dev/null 2>&1 || true
             # Stay below ProcessManager's 5s grace; never leave TP ranks behind.
             for _ in {1..35}; do
-                kill -0 "$NATIVE_PID" >/dev/null 2>&1 || break
+                kill -0 -- "-$NATIVE_PID" >/dev/null 2>&1 || break
                 sleep 0.1
             done
-            if kill -0 "$NATIVE_PID" >/dev/null 2>&1; then
-                kill -KILL -- "-$NATIVE_PID" >/dev/null 2>&1 || true
-            fi
+            # The launcher may exit before its TP ranks; check the whole group.
+            kill -KILL -- "-$NATIVE_PID" >/dev/null 2>&1 || true
             wait "$NATIVE_PID" >/dev/null 2>&1 || true
         fi
     }

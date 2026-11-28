@@ -220,12 +220,19 @@ async def baseline_check_tree(repo: str, ref: str, work_dir: str,
         shutil.rmtree(tmp, ignore_errors=True)
         return None
     wd = Path(work_dir)
-    for tok in shlex.split(check_cmd):
+    try:
+        tokens = shlex.split(check_cmd)
+    except ValueError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    for tok in tokens:
         if tok.startswith("-") or tok.startswith("/"):
             continue                        # flags and absolute paths
         src = wd / tok                      # relative references only
         try:
-            if not src.is_file():
+            if src.is_symlink() or not src.is_file():
+                continue
+            if not src.resolve().is_relative_to(wd.resolve()):
                 continue
             dst = Path(tmp) / tok
             if dst.exists():
@@ -551,8 +558,24 @@ class VerifyMixin:
                            if d not in {".git", ".venv", "node_modules", "__pycache__"}]
             for name in filenames:
                 p = Path(dirpath) / name
-                if any(p.match(pat) for pat in patterns):
-                    snap[str(p.relative_to(root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                if p.is_symlink() or not p.is_file():
+                    continue
+                rel = p.relative_to(root)
+                for pat in patterns:
+                    # Path.full_match (3.13+) gives ** its zero-directory meaning.
+                    # On older Python, also try the collapsed form so tests/helper.py
+                    # remains protected by **/tests/**/*.py.
+                    matched = (rel.full_match(pat) if hasattr(rel, "full_match")
+                               else rel.match(pat))
+                    if not matched and "/**/" in pat:
+                        matched = rel.match(pat.replace("/**/", "/"))
+                    if matched:
+                        try:
+                            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                        except OSError:
+                            break
+                        snap[str(rel)] = digest
+                        break
         return snap
 
     async def _run_verify_command(self, command, cwd, timeout, ctx):

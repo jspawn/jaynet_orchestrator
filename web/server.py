@@ -32,7 +32,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from runtime import eval_runner
@@ -323,19 +323,30 @@ def _copy_output_entry(item: Path, dest: Path) -> bool:
     return True
 
 
-def _enforce_auth_policy(path: str, request: Request, auth_via: str) -> None:
+def _enforce_auth_policy(path: str, request: Request, auth_via: str) -> JSONResponse | None:
     if auth_via == "cookie" and request.method not in ("GET", "HEAD", "OPTIONS"):
         site = request.headers.get("sec-fetch-site", "").lower()
         origin = request.headers.get("origin")
         bad_origin = bool(origin) and (
-            origin == "null" or urlparse(origin).netloc != request.headers.get("host"))
+            origin == "null" or urlparse(origin).netloc.lower()
+            != request.headers.get("host", "").lower())
         if site in ("cross-site", "same-site") or bad_origin:
-            raise HTTPException(status_code=403, detail="cross-origin mutation refused")
-    cookie_only = (path.startswith("/api/2fa/")
+            return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+    cookie_only = ((path.startswith("/api/2fa/")
+                    and not (path == "/api/2fa/status" and request.method == "GET"))
                    or path.startswith("/api/account/tokens")
                    or path in ("/api/account/password", "/api/account/logout-all"))
     if cookie_only and auth_via != "cookie":
-        raise HTTPException(status_code=403, detail="cookie session required")
+        return JSONResponse({"detail": "cookie session required"}, status_code=403)
+    return None
+
+
+async def _call_with_auth_policy(request: Request, call_next, auth_via: str):
+    denied = _enforce_auth_policy(request.url.path, request, auth_via)
+    if denied is not None:
+        return denied
+    request.state.auth_via = auth_via
+    return await call_next(request)
 
 
 def _owned_output_dir(outputs_dir: Path, run_id: str, owner: str | None) -> Path | None:
@@ -754,10 +765,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "forbidden"}, status_code=403)
             return RedirectResponse("/", status_code=302)
-        _enforce_auth_policy(path, request, auth_via)
-        request.state.auth_via = auth_via
         request.state.user = user
-        return await call_next(request)
+        return await _call_with_auth_policy(request, call_next, auth_via)
 
     # Body caps per route: the upload-ish endpoints get their own (larger)
     # ceilings, everything else shares _MAX_BODY_BYTES. Multipart routes get

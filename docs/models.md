@@ -288,7 +288,11 @@ and use `profile.system_first: true` for its strict template.
 DaisyRose uses `brain-daisyrose-27b-saber-tp2.conf`, the compatibility
 template `tools/templates/daisyrose_trailing_system.jinja`,
 `profile.system_first: false`, and automatic tool selection with a fixed
-toolset per run. Ripple uses `specialist-ripple-65b-saber-tp2.conf`, the same
+toolset per run. The locally calibrated MACaQ W4A8 target-only variant has an
+unregistered reference at `brain-daisyrose-27b-saber-w4a8-tp2.conf`; it passed
+basic/streaming, reasoning, automatic tool/history, cache-telemetry and shutdown
+probes, but broader quality and long-context evaluation remain open. Ripple uses
+`specialist-ripple-65b-saber-tp2.conf`, the same
 trailing-system profile, 128K context, and deterministic reference sampling.
 Kolibri uses the brain/specialist Kolibri presets, trailing-system profile,
 `MAX_ROWS=256`, and the official sampling defaults. Inkling 2 Mini uses

@@ -756,23 +756,24 @@ class UserStore:
         with self._conn() as conn:
             row = conn.execute("SELECT backup_codes FROM users WHERE username=?",
                                (username,)).fetchone()
-            if not row:
-                return False
-            try:
-                entries = json.loads(row["backup_codes"] or "[]")
-            except Exception:
-                entries = []
-            for i, (salt_hex, h) in enumerate(entries):
-                iterations, digest = _split_stored(h)
-                if hmac.compare_digest(
-                        _hash_pw(norm, bytes.fromhex(salt_hex), iterations), digest):
-                    entries.pop(i)
-                    with self._conn() as conn:
-                        cur = conn.execute(
-                            "UPDATE users SET backup_codes=? WHERE username=? AND backup_codes=?",
-                            (json.dumps(entries), username, row["backup_codes"]))
-                    return cur.rowcount > 0
+        if not row:
             return False
+        try:
+            entries = json.loads(row["backup_codes"] or "[]")
+        except Exception:
+            entries = []
+        # The read connection is closed before the expensive PBKDF2 loop.
+        for i, (salt_hex, h) in enumerate(entries):
+            iterations, digest = _split_stored(h)
+            if hmac.compare_digest(
+                    _hash_pw(norm, bytes.fromhex(salt_hex), iterations), digest):
+                entries.pop(i)
+                with self._conn() as conn:
+                    cur = conn.execute(
+                        "UPDATE users SET backup_codes=? WHERE username=? AND backup_codes=?",
+                        (json.dumps(entries), username, row["backup_codes"]))
+                return cur.rowcount > 0
+        return False
 
     def backup_codes_remaining(self, username: str) -> int:
         u = self._get_row(username)

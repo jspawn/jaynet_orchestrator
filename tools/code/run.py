@@ -139,6 +139,23 @@ def _home_blacklist() -> list[str]:
             if (home / rel).exists()]
 
 
+def _private_home(*paths) -> list[str]:
+    """Hide HOME only when doing so cannot hide the workspace or interpreter."""
+    home = Path.home().resolve()
+    for value in paths:
+        if not value:
+            continue
+        p = Path(os.path.abspath(os.fspath(value)))
+        if p == home or home in p.parents:
+            return []
+    return ["--private"]
+
+
+def _cpu_limit(timeout_s: int) -> str:
+    """Bound total CPU without turning a parallel run's wall timeout into CPU/cores."""
+    return f"--rlimit-cpu={max(1, int(timeout_s) * (os.cpu_count() or 1))}"
+
+
 # --- python snippet machinery (absorbed from the old code.execute) -----------
 
 _PREAMBLE = """\
@@ -561,10 +578,13 @@ class CodeRun(Tool):
         want_network = bool(args.get("network", False)) and bool(cfg.get("allow_network", False))
         prefix = cfg.get("sandbox_prefix")
         if prefix is None:
+            workspace = next((r for r in work_roots(ctx)
+                              if cwd == r or r in cwd.parents), cwd)
             prefix = ["firejail", "--quiet", "--noprofile", "--private-tmp",
-                      "--private", f"--whitelist={cwd}", "--read-only=/",
-                      f"--read-write={cwd}", "--rlimit-nproc=256",
-                      "--rlimit-cpu=120"]
+                      *_private_home(workspace), f"--private-cwd={cwd}",
+                      f"--whitelist={workspace}", "--read-only=/",
+                      f"--read-write={workspace}", "--rlimit-nproc=256",
+                      _cpu_limit(timeout)]
             prefix += _home_blacklist()          # hide $HOME secrets (AI-2)
             if not want_network:
                 prefix = prefix + ["--net=none"]
@@ -716,7 +736,7 @@ class CodeRun(Tool):
                                          cfg.get("python", "python"),
                                          int(cfg.get("rlimit_as_mb", 1024)),
                                          subcall_sock=subcall["sock"] if subcall else None,
-                                         exec_work=exec_work)
+                                         exec_work=exec_work, cpu_seconds=timeout)
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
@@ -782,15 +802,20 @@ class CodeRun(Tool):
     def _build_python_cmd(self, script: str, sandbox: str | None, workdir: Path,
                           out_dir: Path | None, python: str, rlimit_as_mb: int,
                           subcall_sock: str | None = None,
-                          exec_work: Path | None = None) -> list[str]:
+                          exec_work: Path | None = None,
+                          cpu_seconds: int = 60) -> list[str]:
         if sandbox == "firejail" and shutil.which("firejail"):
+            interpreter = Path(python)
+            venv = (interpreter.parent.parent
+                    if interpreter.is_absolute() and interpreter.parent.name in ("bin", "Scripts")
+                    else None)
             cmd = [
                 "firejail",
                 "--quiet",
                 "--noprofile",
                 "--net=none",                       # no network
                 "--private-tmp",
-                "--private",                         # hide the whole real $HOME
+                *_private_home(workdir, venv),
                 f"--private-cwd={workdir}",
                 "--read-only=/",
                 # Firejail whitelists hide everything outside the named paths.
@@ -801,9 +826,8 @@ class CodeRun(Tool):
             # A configured venv must stay visible (interpreter + site-packages).
             # Do not resolve symlinks here: resolving .venv/bin/python would
             # whitelist /usr instead of the venv that supplies its packages.
-            interpreter = Path(python)
-            if interpreter.is_absolute() and interpreter.parent.name in ("bin", "Scripts"):
-                cmd.append(f"--whitelist={interpreter.parent.parent}")
+            if venv is not None:
+                cmd.append(f"--whitelist={venv}")
             # --read-only=/ blocks writes but not READS — hide $HOME secrets
             # explicitly (AI-2; --noprofile also disables the distro profile
             # that would tmpfs-hide ~/.ssh etc. on some hosts).
@@ -820,7 +844,7 @@ class CodeRun(Tool):
                 cmd += _bind_rw(subcall_sock)
             cmd += [
                 f"--rlimit-as={rlimit_as_mb * 1024**2}",  # virtual address space cap
-                "--rlimit-cpu=60",
+                _cpu_limit(cpu_seconds),
                 python, script,
             ]
             return cmd

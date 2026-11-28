@@ -75,11 +75,9 @@ def container_name(ctx: ToolContext) -> str:
     return _CONTAINER_PREFIX + str(ctx.request_id or "run")[:12]
 
 
-def _network(ctx: ToolContext) -> bool:
-    """Container gets network unless the operator cut it OR the conversation
-    is private-tainted (exfil guard — a tainted workspace + open network is a
-    curl away from a leak)."""
-    if getattr(ctx, "private_taint", False):
+def _network(ctx: ToolContext, *, force_offline: bool = False) -> bool:
+    """Container gets network unless this call or the conversation requires isolation."""
+    if force_offline or getattr(ctx, "private_taint", False):
         return False
     return bool(cfg(ctx).get("network", True))
 
@@ -290,7 +288,7 @@ async def _image_built(ctx: ToolContext) -> bool:
     return bool(_image_ok)
 
 
-async def ensure(ctx: ToolContext) -> dict | None:
+async def ensure(ctx: ToolContext, *, force_offline: bool = False) -> dict | None:
     """A running devbox container for THIS run: {name, workdir, tmpdir,
     network}. None when the devbox can't run (no podman, image missing,
     start failed) — the caller falls back to the classic sandbox."""
@@ -305,7 +303,7 @@ async def ensure(ctx: ToolContext) -> dict | None:
     _schedule_reap(ctx)
     name = container_name(ctx)
     work_root = str(Path(ctx.work_root).resolve())
-    network = _network(ctx)
+    network = _network(ctx, force_offline=force_offline)
 
     rc, out, _ = await _podman("inspect", "-f", "{{.State.Running}}", name)
     if rc == 0 and out.strip() == "true":
@@ -406,7 +404,7 @@ async def _cut_network(ctx: ToolContext, ctr: dict) -> dict | None:
         (_state_dir(ctx) / f"{ctr['name']}.json").unlink(missing_ok=True)
     except OSError:
         pass
-    fresh = await ensure(ctx)
+    fresh = await ensure(ctx, force_offline=True)
     if fresh is None or fresh.get("network"):
         return None
     return fresh
@@ -418,7 +416,8 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
     """Try the command in this run's devbox container. (None, note) means the
     devbox is unavailable — the caller falls back to its classic sandbox and
     shows the note. Otherwise a finished ToolResult."""
-    ctr = await ensure(ctx)
+    force_offline = args.get("network") is False or bool(getattr(ctx, "private_taint", False))
+    ctr = await ensure(ctx, force_offline=force_offline)
     if ctr is None:
         return None, ("devbox unavailable (podman/image/container start — see "
                       "logs); ran with the classic sandbox instead")
@@ -426,8 +425,7 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
     # a private file later). Explicit network=false has the same requirement.
     # Rootless Podman often cannot disconnect a running container: recreate it
     # offline instead of executing while internet is still available.
-    if ctr["network"] and (getattr(ctx, "private_taint", False)
-                           or args.get("network") is False):
+    if ctr["network"] and force_offline:
         ctr = await _cut_network(ctx, ctr)
         if ctr is None:
             return ToolResult(status="error", result=None, tool_name="code.run",
@@ -467,12 +465,11 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
             (_state_dir(ctx) / f"{ctr['name']}.json").unlink(missing_ok=True)
         except OSError:
             pass
-        ctr = await ensure(ctx)
+        ctr = await ensure(ctx, force_offline=force_offline)
         if ctr is None:
             return None, ("devbox container vanished mid-run and recreation "
                           "failed; ran with the classic sandbox instead")
-        if ctr["network"] and (getattr(ctx, "private_taint", False)
-                               or args.get("network") is False):
+        if ctr["network"] and force_offline:
             ctr = await _cut_network(ctx, ctr)
             if ctr is None:
                 return ToolResult(status="error", result=None, tool_name="code.run",

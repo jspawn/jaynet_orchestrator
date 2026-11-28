@@ -67,14 +67,29 @@ def _xlsx_text(p: Path) -> tuple[str, dict]:
     try:
         wb = load_workbook(str(p), read_only=True, data_only=True)
         parts = []
+        total = 0
+        capped = False
         for ws in wb.worksheets:
-            rows = [" | ".join("" if c is None else str(c) for c in row)
-                    for row in ws.iter_rows(values_only=True)]
-            parts.append(f"== sheet: {ws.title} ==\n" + "\n".join(rows))
+            rows = [f"== sheet: {ws.title} =="]
+            total += len(rows[0]) + 1
+            for row in ws.iter_rows(values_only=True):
+                if total >= _MAX_CHARS:
+                    capped = True
+                    break
+                line = " | ".join("" if c is None else str(c) for c in row)
+                remaining = _MAX_CHARS - total
+                rows.append(line[:remaining])
+                total += min(len(line), remaining) + 1
+                if len(line) >= remaining:
+                    capped = True
+                    break
+            parts.append("\n".join(rows))
+            if capped:
+                break
         wb.close()
     except Exception as e:
         raise ValueError(f"xlsx unreadable: {type(e).__name__}: {e}")
-    return "\n\n".join(parts), {"sheets": len(parts)}
+    return "\n\n".join(parts), {"sheets": len(parts), "excerpt_capped": capped}
 
 
 def _docx_text(p: Path) -> tuple[str, dict]:
@@ -124,7 +139,7 @@ class DocExtract(Tool):
             text, meta = extract_text(p)
         except ValueError as e:
             return ToolResult(status="error", result=None, error=str(e))
-        truncated = len(text) > _MAX_CHARS
+        truncated = len(text) > _MAX_CHARS or bool(meta.pop("excerpt_capped", False))
         if truncated:
             text = text[:_MAX_CHARS]
         return ToolResult(status="ok", tool_name=self.name, result={

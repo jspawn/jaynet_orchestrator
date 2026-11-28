@@ -63,22 +63,37 @@ GIT_SAFE_FLAGS = (
     "-c", "diff.external=", "-c", "core.sshCommand=false",
     "-c", "credential.helper=", "-c", "protocol.ext.allow=never",
 )
+# Approved remote operations need the user's real SSH/agent or credential helper.
+# Repo-local overrides are still rejected by _config_refusal before every call.
+GIT_REMOTE_SAFE_FLAGS = (
+    "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+    "-c", "diff.external=", "-c", "protocol.ext.allow=never",
+)
 
 # Unknown filter/merge driver names cannot be neutralized with a fixed -c list.
 # Refuse local config that could execute one before any real git operation.
 _DANGEROUS_CONFIG = re.compile(
-    r"(?:filter\.[^.]+\.(?:clean|smudge|process)|"
-    r"diff\.[^.]+\.(?:command|textconv)|merge\.[^.]+\.driver|core\.gitproxy)",
+    r"(?:filter\..+\.(?:clean|smudge|process)|"
+    r"diff\..+\.(?:command|textconv)|merge\..+\.driver|core\.gitproxy|"
+    r"include\.path|includeIf\..+\.path|core\.askPass|gpg\.program|"
+    r"remote\..+\.(?:uploadpack|receivepack)|core\.sshCommand|"
+    r"credential\.helper|diff\.external)",
     re.I)
 
 
-def _git_env(repo: Path) -> dict[str, str]:
+def _git_env(repo: Path, *, allow_global: bool = False) -> dict[str, str]:
     env = scrub_env(dict(os.environ))
     env.update({
-        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat",
-        "GIT_CEILING_DIRECTORIES": str(repo.parent),
     })
+    if not allow_global:
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    # A subdirectory must still discover its containing worktree. If no ancestor
+    # is a repository, keep the old local ceiling so git reports the repo error.
+    discovery_root = next((p for p in (repo, *repo.parents)
+                           if (p / ".git").exists()), repo)
+    env["GIT_CEILING_DIRECTORIES"] = str(discovery_root.parent)
     return env
 
 
@@ -86,7 +101,7 @@ async def _config_refusal(repo: Path) -> str | None:
     try:
         rc, out, _ = await proc_run(
             ["git", *GIT_SAFE_FLAGS, "-C", str(repo), "config", "--local",
-             "--null", "--list"], env=_git_env(repo), timeout=10)
+             "--includes", "--null", "--list"], env=_git_env(repo), timeout=10)
     except TimeoutError:
         return "git config inspection timed out"
     if rc != 0:
@@ -102,9 +117,14 @@ async def _git(repo: Path, *git_args: str, timeout: int = 30) -> tuple[int, str,
     refusal = await _config_refusal(repo)
     if refusal:
         return 126, "", refusal
+    command = git_args[0] if git_args else ""
+    remote = command in {"fetch", "pull", "push", "clone"}
+    flags = GIT_REMOTE_SAFE_FLAGS if remote else GIT_SAFE_FLAGS
+    allow_global = remote or command in {"commit", "merge"}
     try:
-        rc, out, err = await proc_run(["git", *GIT_SAFE_FLAGS, "-C", str(repo),
-                                       *git_args], env=_git_env(repo), timeout=timeout)
+        rc, out, err = await proc_run(["git", *flags, "-C", str(repo), *git_args],
+                                      env=_git_env(repo, allow_global=allow_global),
+                                      timeout=timeout)
     except TimeoutError:
         return 124, "", f"git timed out after {timeout}s"
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")

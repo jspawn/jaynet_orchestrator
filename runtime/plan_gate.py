@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,7 @@ def prepare_architect(runtime, rs, user_message, *, depth: int, mode: str,
 
 
 async def maybe_auto_architect(runtime, decision: PlanDecision, *, user_message,
-                               depth: int, ctx, rs, emit) -> bool:
+                               depth: int, ctx, rs, emit, confirmation_gate=None) -> bool:
     """Run a triggered architect directly; True means the parent run is done.
 
     There is deliberately no model-led fallback after a triggered failure:
@@ -138,7 +139,14 @@ async def maybe_auto_architect(runtime, decision: PlanDecision, *, user_message,
         return True
     args = {"task": user_message, "execute": decision.action == "execute",
             "review": "egm"}
-    result = await runtime._execute_tool("architect", args, ctx)
+    if confirmation_gate is not None:
+        plan: dict[str, Any] = {"name": "architect", "args": args}
+        if await confirmation_gate.check(plan, rs):
+            result = plan["result"]
+        else:
+            result = await runtime._execute_tool("architect", args, ctx)
+    else:
+        result = await runtime._execute_tool("architect", args, ctx)
     ok = result.status == "ok"
     payload = result.result if isinstance(result.result, dict) else {}
     rs.tools_used.append("architect")

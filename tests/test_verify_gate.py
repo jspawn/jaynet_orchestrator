@@ -84,6 +84,41 @@ def test_snapshot_captures_only_tests_and_sees_change():
     assert _snap(root, pats) != a
 
 
+def test_snapshot_protects_test_helpers_without_ancestor_false_positives(tmp_path):
+    root = tmp_path / "tests" / "workspace"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "helper.py").write_text("VALUE = 1")
+    (root / "app.py").write_text("x = 1")
+    (root / "broken.py").symlink_to(tmp_path / "missing")
+    snap = _snap(root, ["**/tests/**/*.py", "**/*.py"])
+    assert "tests/helper.py" in snap
+    # An ancestor named tests must not make arbitrary workspace files match the
+    # tests-only pattern on its own.
+    only_tests = _snap(root, ["**/tests/**/*.py"])
+    assert list(only_tests) == ["tests/helper.py"]
+
+
+def test_baseline_check_tree_does_not_copy_escaping_symlinks(tmp_path, monkeypatch):
+    from runtime.verify import baseline_check_tree, drop_baseline_tree
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "check.sh").write_text("pytest -q\n")
+    (work / "escape.sh").symlink_to(tmp_path / "secret.sh")
+
+    async def fake_git(*args, **kwargs):
+        return 0, "", ""
+
+    monkeypatch.setattr("tools.git.status._git", fake_git)
+    baseline = asyncio.run(baseline_check_tree(
+        str(tmp_path), "HEAD", str(work), "bash check.sh bash escape.sh"))
+    assert baseline is not None
+    assert (Path(baseline) / "check.sh").read_text() == "pytest -q\n"
+    assert not (Path(baseline) / "escape.sh").exists()
+    asyncio.run(drop_baseline_tree(str(tmp_path), baseline))
+    assert asyncio.run(baseline_check_tree(
+        str(tmp_path), "HEAD", str(work), "bash 'unterminated")) is None
+
+
 # ---- verdicts ----
 def _spec(pats):
     return {"command": "pytest -q", "protect": pats, "max_checks": 4, "timeout_s": 30}

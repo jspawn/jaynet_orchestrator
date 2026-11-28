@@ -628,6 +628,8 @@ class SpecialistDelegate(Tool):
             return err
         route_error = await self._route_model(run)
         if route_error is not None:
+            if run.wt:
+                await _worktree_report(run.wt)  # untouched worktrees clean themselves up
             return route_error
         try:
             self._attach_auto_verify(run)

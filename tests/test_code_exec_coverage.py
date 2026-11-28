@@ -84,8 +84,9 @@ def test_firejail_command_construction(monkeypatch, exec_ctx, tmp_path):
     cmd = calls[0]["cmd"]
     assert cmd[0] == "firejail"
     for flag in ("--quiet", "--noprofile", "--net=none", "--private-tmp",
-                 "--read-only=/", "--rlimit-as=1073741824", "--rlimit-cpu=60"):
+                 "--read-only=/", "--rlimit-as=1073741824"):
         assert flag in cmd
+    assert f"--rlimit-cpu={120 * (os.cpu_count() or 1)}" in cmd
     assert any(c.startswith("--private-cwd=") for c in cmd)
     assert any(c.startswith("--read-write=") for c in cmd)
     assert cmd[-2] == "python" and cmd[-1].endswith(".py")

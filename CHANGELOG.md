@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.52.7 — 2026-11-28
+
+- **Audit regression fixes:** repair Chromium response-stage redirects, allowed
+  WebSockets, popup/CDP cleanup, CSRF/error responses, rootless devbox offline
+  recreation, protected-file snapshots, empty eval transcripts, and Saber group
+  cleanup. Git subdirectories, global commit identities, and authenticated remotes
+  work without reopening repo-local command execution.
+- **Sandbox compatibility and security:** retain project configs and virtualenvs,
+  avoid V8 address-space failures, scale CPU limits for parallel runs, and keep
+  home isolation conditional on workspace/interpreter location.
+- **Remaining direct bypasses:** normalize h5i modes and scope identities/scratch
+  files; harden patch path parsing and CRLF symlink rejection; skip tree/baseline
+  symlinks; cap streaming XLSX extraction; enforce auto-architect confirmation and
+  strip static/admin container bindings.
+- **Models:** add the experimental, unregistered DaisyRose MACaQ W4A8 TP2 preset.
+- **Verification:** 2,993 tests pass, plus all release gates.
+
 ## 1.52.6 — 2026-11-28
 
 - **Subprocess and outbound hardening:** scrub secrets from plugin/verify/Jev

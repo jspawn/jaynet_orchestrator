@@ -96,6 +96,26 @@ def test_auto_architect_runs_harness_side_and_finishes_parent():
         "plan_gate", "tool_result", "architect_autostart"}
 
 
+def test_auto_architect_honors_confirmation_denial():
+    runtime = _Runtime()
+    rs = _rs()
+
+    class Deny:
+        async def check(self, plan, state):
+            plan["result"] = ToolResult(status="error", result=None, tool_name="architect",
+                                        error="declined: human did not approve this tool call")
+            return True
+
+    async def emit(kind, iteration, payload):
+        pass
+
+    handled = asyncio.run(maybe_auto_architect(
+        runtime, PlanDecision("execute", "complex"), user_message="task", depth=0,
+        ctx=object(), rs=rs, emit=emit, confirmation_gate=Deny()))
+    assert handled and rs.status == "error"
+    assert "declined" in rs.error_msg and runtime.calls == []
+
+
 def test_triggered_failure_fails_closed():
     runtime = _Runtime("error")
     handled, rs, _ = _run(runtime, PlanDecision("plan", "mandatory", True))
