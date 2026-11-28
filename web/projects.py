@@ -159,12 +159,14 @@ def read_file(root: Path, rel: str) -> dict | None:
     p = safe_join(root, rel)
     if p is None or not p.is_file():
         return None
-    raw = p.read_bytes()
+    size = p.stat().st_size
+    with p.open("rb") as f:
+        raw = f.read(_TEXT_READ_CAP + 1)
     if b"\x00" in raw[:8192]:
-        return {"path": rel, "binary": True, "size": len(raw), "content": None}
-    truncated = len(raw) > _TEXT_READ_CAP
+        return {"path": rel, "binary": True, "size": size, "content": None}
+    truncated = size > _TEXT_READ_CAP
     text = raw[:_TEXT_READ_CAP].decode("utf-8", errors="replace")
-    return {"path": rel, "binary": False, "size": len(raw),
+    return {"path": rel, "binary": False, "size": size,
             "truncated": truncated, "content": text}
 
 

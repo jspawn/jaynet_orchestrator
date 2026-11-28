@@ -136,7 +136,8 @@ class DispatchGateContext:
         auto-delegate hand-over."""
         rs = self.rs
         msg = (self.user_message if isinstance(self.user_message, str) else "").lower()
-        _skw = (((self.runtime.config.get("tool_selection") or {})
+        _skw = ((((getattr(getattr(self, "ctx", None), "config", None)
+                    or self.runtime.config).get("tool_selection") or {})
                  .get("routing_nudge") or {}).get("strength_keywords")
                 or _DEFAULT_STRENGTH_KEYWORDS)
         cands = [tag for tag, kws in _skw.items()
@@ -157,7 +158,9 @@ class DispatchGateContext:
                 continue
             seen_c.add(cand)
             try:
-                plan = await strength_route(self.runtime.config, cand)
+                plan = await strength_route(
+                    getattr(getattr(self, "ctx", None), "config", None)
+                    or self.runtime.config, cand)
             except Exception:
                 plan = {}
             if plan:

@@ -98,10 +98,14 @@ def choose_plan(user_message, *, mode: str = "auto", threshold: int = 4) -> Plan
 
 
 def prepare_architect(runtime, rs, user_message, *, depth: int, mode: str,
-                      threshold: int, disabled_tools) -> PlanDecision:
+                      threshold: int, disabled_tools,
+                      explicit_tools: bool = False) -> PlanDecision:
     """Choose routing and make a triggered tool available in the frozen set."""
     decision = (choose_plan(user_message, mode=mode, threshold=threshold)
                 if depth == 0 else _DIRECT)
+    if (decision.action != "direct" and explicit_tools
+            and rs.allowed is not None and "architect" not in rs.allowed):
+        return _DIRECT
     if (decision.action != "direct" and rs.allowed is not None
             and "architect" not in rs.allowed
             and runtime.registry.get("architect") is not None

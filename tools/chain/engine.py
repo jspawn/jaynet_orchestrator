@@ -171,6 +171,12 @@ async def run_chain(chain: dict, input_text: str, ctx: ToolContext) -> dict:
     tokens = {"prompt": 0, "completion": 0, "cached": 0}
 
     for step in chain["steps"]:
+        if ctx.budget is not None:
+            from runtime.budget import BudgetExceeded
+            try:
+                ctx.budget.check()
+            except BudgetExceeded as e:
+                raise ChainError(f"chain '{name}' stopped: run budget exhausted ({e.reason})")
         sid = step["id"]
         where = f"chain '{name}' step '{sid}'"
         if step.get("agent"):

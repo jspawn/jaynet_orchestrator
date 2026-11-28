@@ -210,8 +210,7 @@ class EmptyFinalGuard(FinalAnswerGuard):
         if answer.strip() or self.gctx.turn.get("finish_reason") == "length":
             return None
         try:
-            rb = int((self.gctx.runtime.config.get("orchestrator") or {})
-                     .get("reasoning_budget_tokens", 0) or 0)
+            rb = int(self.gctx.runtime._reasoning_budget_for(self.gctx.eff_model) or 0)
         except (TypeError, ValueError):
             rb = 0
         used = int((self.gctx.turn.get("usage") or {})

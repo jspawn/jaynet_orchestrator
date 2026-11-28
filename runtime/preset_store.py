@@ -51,6 +51,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -669,10 +670,19 @@ class PresetStore:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         p = self.cache_dir / f"{name}.conf"
         if not p.exists() or p.read_text(encoding="utf-8", errors="replace") != conf:
-            p.write_text(conf, encoding="utf-8")
+            fd, tmp_name = tempfile.mkstemp(dir=self.cache_dir, prefix=f".{name}.",
+                                            suffix=".tmp")
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(conf)
+                os.replace(tmp, p)
+            finally:
+                tmp.unlink(missing_ok=True)
         return p
 
-    def _with_slot_keys(self, r: sqlite3.Row, conf: str) -> str:
+    def _with_slot_keys(self, r: sqlite3.Row, conf: str,
+                        binaries: dict | None = None) -> str:
         """Append the catalog-owned slot keys (PORT / VISIBLE_DEVICES, and
         SERVER for non-llama binaries) to the materialized conf. serve.start
         launches via the dispatcher's --preset FILE mode, where the .conf
@@ -701,7 +711,8 @@ class PresetStore:
         try:
             b = (r["binary"] or "").strip()
             if b:
-                btype = str((self.get_binaries().get(b) or {}).get("type")
+                btype = str(((binaries if binaries is not None
+                              else self.get_binaries()).get(b) or {}).get("type")
                             or "")
         except Exception:
             btype = ""
@@ -709,10 +720,10 @@ class PresetStore:
             lines.append(f"SERVER={btype}")
         return conf.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
 
-    def _row_to_cfg(self, r: sqlite3.Row) -> dict:
+    def _row_to_cfg(self, r: sqlite3.Row, binaries: dict | None = None) -> dict:
         conf = r["conf"] or ""
         if conf.strip():
-            conf = self._with_slot_keys(r, conf)
+            conf = self._with_slot_keys(r, conf, binaries=binaries)
         return {
             "preset": (str(self._materialize(r["name"], conf)) if conf.strip()
                        else (r["source_path"] or "")),
@@ -763,9 +774,10 @@ class PresetStore:
                 "SELECT preset,version,payload,content_hash "
                 "FROM preset_overlay_versions WHERE active=1").fetchall()
         overlays = {r["preset"]: r for r in overlay_rows}
+        binaries = self.get_binaries()
         out = {}
         for row in rows:
-            cfg = self._row_to_cfg(row)
+            cfg = self._row_to_cfg(row, binaries=binaries)
             overlay = overlays.get(row["name"])
             if overlay:
                 cfg.update({
@@ -796,8 +808,9 @@ class PresetStore:
             slots = {r["slot"]: r["preset"]
                      for r in c.execute("SELECT * FROM slots ORDER BY rowid")}
         out = []
+        binaries = self.get_binaries()
         for r in rows:
-            d = self._row_to_cfg(r)
+            d = self._row_to_cfg(r, binaries=binaries)
             d.update({"name": r["name"], "conf": r["conf"] or "",
                       "source_path": r["source_path"] or ""})
             out.append(d)

@@ -42,7 +42,7 @@ _MAX_WIRE_BYTES = 8 * 1024 * 1024     # response read cap (same as web.fetch)
 _MAX_BODY_CHARS = 1_000_000           # outgoing body cap
 _READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _METHODS = _READ_METHODS | {"POST", "PUT", "PATCH", "DELETE"}
-_CREDENTIAL_HEADERS = {"authorization", "cookie"}
+_CREDENTIAL_HEADERS = {"authorization", "cookie", "x-api-key", "proxy-authorization"}
 
 
 def _write_download(path: Path, body: bytes) -> None:
@@ -248,13 +248,19 @@ class WebRequest(Tool):
                                    if getattr(r, "is_redirect", False) else "")
                             if loc:
                                 next_url = urljoin(url, loc)
+                                if urlparse(next_url).scheme not in ("http", "https"):
+                                    raise SsrfRefused("redirect to a non-http(s) scheme refused")
                                 if _origin(next_url) != _origin(url):
-                                    # Cross-origin hop: never replay credentials —
-                                    # a bearer token for site A must not leak to
-                                    # whatever host A redirects to.
+                                    # Never replay credentials or a mutation body
+                                    # to a different origin.
                                     headers = {k: v for k, v in headers.items()
                                                if k.lower() not in _CREDENTIAL_HEADERS}
                                     kwargs["headers"] = headers
+                                    if method not in _READ_METHODS:
+                                        kwargs.pop("json", None)
+                                        kwargs.pop("content", None)
+                                        kwargs.pop("data", None)
+                                        method = "GET"
                                 url = next_url
                                 continue
                             chunks: list[bytes] = []

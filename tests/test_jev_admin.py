@@ -100,7 +100,7 @@ async def test_selected_preset_maps_vllm_dialect(admin, monkeypatch):
 async def test_recipe_probe_atomic_install_and_reuse(admin, monkeypatch):
     calls = []
 
-    async def probe(argv, timeout):
+    async def probe(argv, timeout, env=None):
         calls.append(argv)
         path = Path(argv[-1])
         data = yaml.safe_load(path.read_text())
@@ -138,7 +138,7 @@ async def test_failed_reprobe_preserves_previous_recipe(admin, monkeypatch):
     final.write_text(yaml.safe_dump(original, sort_keys=False))
     before = final.read_bytes()
 
-    async def failed(argv, timeout):
+    async def failed(argv, timeout, env=None):
         Path(argv[-1]).write_text("corrupted")
         return 1, b"", b"unsupported logprobs"
 

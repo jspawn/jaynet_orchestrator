@@ -136,7 +136,8 @@ class TtsServer:
         await self.down()
         self._check_files(cfg)
         lib = str(Path(cfg["binary"]).resolve().parent.parent / "lib")
-        env = dict(os.environ)
+        from runtime.tool_base import scrub_env
+        env = scrub_env(dict(os.environ))
         if Path(lib).is_dir():
             env["LD_LIBRARY_PATH"] = lib + ":" + env.get("LD_LIBRARY_PATH", "")
         backend = str(cfg.get("backend") or "").strip()
@@ -177,6 +178,11 @@ class TtsServer:
                         None, lambda: proc.wait(timeout=15))
                 except Exception:
                     proc.kill()
+                    await asyncio.get_running_loop().run_in_executor(
+                        None, proc.wait)
+        reaper, self._reaper = self._reaper, None
+        if reaper is not None and reaper is not asyncio.current_task():
+            reaper.cancel()
 
     # -- speech / voices ----------------------------------------------------------
     async def speak(self, config: dict, args: dict) -> dict:
@@ -230,27 +236,35 @@ class TtsServer:
         """Register a cloned voice server-side (WAV encoded by the server)."""
         cfg = settings(config)
         async with self._lock:
-            await self.ensure_up(cfg)
-            body = {"name": name, "ref_text": ref_text,
-                    "wav_b64": base64.b64encode(wav_bytes).decode()}
-            _, out, err = await asyncio.to_thread(
-                self._post, cfg, "/v1/audio/voices", body,
-                cfg["gen_timeout_s"])
-            if err is not None:
-                raise OmnivoiceError(f"voice registration failed: {err}")
-            self._rearm_reaper(config, {})
-            return {"name": name, "server_response": out}
+            try:
+                await self.ensure_up(cfg)
+                body = {"name": name, "ref_text": ref_text,
+                        "wav_b64": base64.b64encode(wav_bytes).decode()}
+                _, out, err = await asyncio.to_thread(
+                    self._post, cfg, "/v1/audio/voices", body,
+                    cfg["gen_timeout_s"])
+                if err is not None:
+                    raise OmnivoiceError(f"voice registration failed: {err}")
+                self._rearm_reaper(config, {})
+                return {"name": name, "server_response": out}
+            except BaseException:
+                self._rearm_reaper(config, {})
+                raise
 
     async def voices(self, config: dict) -> list[str]:
         cfg = settings(config)
         async with self._lock:
-            await self.ensure_up(cfg)
-            _, out, err = await asyncio.to_thread(
-                self._get, cfg, "/v1/audio/voices")
-            if err is not None:
-                raise OmnivoiceError(f"voice list failed: {err}")
-            self._rearm_reaper(config, {})
-            return sorted((out or {}).get("voices") or [])
+            try:
+                await self.ensure_up(cfg)
+                _, out, err = await asyncio.to_thread(
+                    self._get, cfg, "/v1/audio/voices")
+                if err is not None:
+                    raise OmnivoiceError(f"voice list failed: {err}")
+                self._rearm_reaper(config, {})
+                return sorted((out or {}).get("voices") or [])
+            except BaseException:
+                self._rearm_reaper(config, {})
+                raise
 
     def _get(self, cfg: dict, path: str) -> tuple[None, dict | None, str | None]:
         try:
@@ -265,7 +279,7 @@ class TtsServer:
             self._reaper.cancel()
         keep = args.get("keep_warm_s")
         cfg = settings(config)
-        delay = float(keep) if keep is not None else cfg["keep_warm_s"]
+        delay = min(3600.0, max(0.0, float(keep))) if keep is not None else cfg["keep_warm_s"]
         from runtime import proc  # tracked: named, logged, cancelled at shutdown
         if delay <= 0:
             self._reaper = proc.spawn_background(self._reap(),

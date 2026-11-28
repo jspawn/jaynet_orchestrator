@@ -1596,7 +1596,9 @@ def register(app, s):
         lasts: dict[str, float] = {}
         skill_counts: dict[str, int] = {}
         skill_lasts: dict[str, float] = {}
-        if Path(db).exists():
+        def _scan():
+            if not Path(db).exists():
+                return counts, lasts, skill_counts, skill_lasts
             conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
             try:
                 for t, n, mx in conn.execute(
@@ -1615,6 +1617,8 @@ def register(app, s):
                         skill_counts[nm], skill_lasts[nm] = n, mx
             finally:
                 conn.close()
+            return counts, lasts, skill_counts, skill_lasts
+        counts, lasts, skill_counts, skill_lasts = await asyncio.to_thread(_scan)
         tools = [{"name": t.name, "registered": True,
                   "uses": counts.get(t.name, 0),
                   "last_used": lasts.get(t.name)}
@@ -1652,14 +1656,15 @@ def register(app, s):
         if len(req.password or "") < MIN_PASSWORD_LEN:
             raise HTTPException(status_code=400,
                                 detail="password must be at least 8 characters")
-        return users.create(req.username, req.password, is_admin=req.is_admin)
+        return await asyncio.to_thread(users.create, req.username, req.password,
+                                       is_admin=req.is_admin)
 
     @app.post("/api/admin/users/{username}/password")
     async def admin_set_password(username: str, req: PasswordRequest):
         if len(req.password or "") < MIN_PASSWORD_LEN:
             raise HTTPException(status_code=400,
                                 detail="password must be at least 8 characters")
-        if not users.set_password(username, req.password):
+        if not await asyncio.to_thread(users.set_password, username, req.password):
             raise HTTPException(status_code=404, detail="no such user")
         return {"ok": True}
 
@@ -1854,25 +1859,27 @@ def register(app, s):
 
     @app.post("/api/admin/rag/empty")
     async def admin_rag_empty():
-        conn = _rag_conn()
-        if conn is None:
-            return {"deleted": 0, "vacuumed": False}
-        try:
-            try:
-                cur = conn.execute("DELETE FROM rag_doc")
-                conn.commit()
-                deleted = cur.rowcount
-            except sqlite3.OperationalError:
+        def _empty():
+            conn = _rag_conn()
+            if conn is None:
                 return {"deleted": 0, "vacuumed": False}
-            # VACUUM separately: its lock failure must not misreport the
-            # already-committed delete as 'deleted: 0' (readiness audit DB-4).
             try:
-                conn.execute("VACUUM")
-                return {"deleted": deleted, "vacuumed": True}
-            except sqlite3.OperationalError:
-                return {"deleted": deleted, "vacuumed": False}
-        finally:
-            conn.close()
+                try:
+                    cur = conn.execute("DELETE FROM rag_doc")
+                    conn.commit()
+                    deleted = cur.rowcount
+                except sqlite3.OperationalError:
+                    return {"deleted": 0, "vacuumed": False}
+                # VACUUM separately: its lock failure must not misreport the
+                # already-committed delete as 'deleted: 0' (readiness audit DB-4).
+                try:
+                    conn.execute("VACUUM")
+                    return {"deleted": deleted, "vacuumed": True}
+                except sqlite3.OperationalError:
+                    return {"deleted": deleted, "vacuumed": False}
+            finally:
+                conn.close()
+        return await asyncio.to_thread(_empty)
 
     # ---- admin: backup / restore of the data dir ----
     # Everything that matters lives in data_dir: the SQLite stores (backed up

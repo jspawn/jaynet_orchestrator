@@ -606,7 +606,8 @@ def _setup_scratch(work_root: str | None, scratch_key: str | None,
 
 class AgentRuntime(ModelClientMixin, VerifyMixin):
     def __init__(self, config_path: str | Path | None = None,
-                 config_overrides: dict | None = None):
+                 config_overrides: dict | None = None,
+                 reconcile_orphans: bool = False):
         from runtime.paths import CONFIG, CUSTOM_SKILLS_DIR, CUSTOM_TOOLS_DIR
         self.config_path = Path(config_path) if config_path else CONFIG
         with self.config_path.open() as f:
@@ -719,6 +720,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             self.config["trace"]["db_path"],
             log_content=self.config["trace"]["log_content"],
             retention_days=self.config["trace"].get("retention_days", 0),
+            reconcile_orphans=reconcile_orphans,
         )
 
         self.litellm_base = self.config["orchestrator"]["litellm_base"]
@@ -1211,7 +1213,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         from runtime.plan_gate import prepare_architect
         plan_decision = prepare_architect(
             self, rs, user_message, depth=depth, mode=st.architect_mode,
-            threshold=st.architect_threshold, disabled_tools=disabled_tools)
+            threshold=st.architect_threshold, disabled_tools=disabled_tools,
+            explicit_tools=tools is not None)
         from runtime.tool_overrides import apply_schema as _apply_schema
         rs.tools_schema = _apply_schema(
             self.registry.openai_schemas(rs.allowed),
@@ -1398,7 +1401,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Delegate/stuck/strength-gate arming (incl. the live-route
         # checks): _arm_delegate_gates; thresholds parsed in run_setup.
         _delegate_available = await self._arm_delegate_gates(
-            rs, user_message=user_message, depth=depth, emit=emit)
+            rs, user_message=user_message, depth=depth, emit=emit,
+            config=run_config)
 
         # Stall ladder / badge watch / overthinking markers / window fill:
         # thresholds parsed in run_setup, state via RunState defaults
@@ -2027,7 +2031,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
 
     async def _arm_delegate_gates(self, rs, *, user_message, depth,
-                                  emit) -> bool:
+                                  emit, config) -> bool:
         """Arm the delegate/stuck/strength gates; returns whether the
         delegate route exists at all (allowlist + registration check —
         NOT a live-route check; single-model installs stay ungated).
@@ -2042,14 +2046,14 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if ((rs.allowed is None or not _DELEGATE_TOOLS.isdisjoint(rs.allowed))
                 and any(self.registry.get(t) is not None
                         for t in _DELEGATE_TOOLS)):
-            _dcfg = ((self.config.get("tools") or {}).get("code")
+            _dcfg = ((config.get("tools") or {}).get("code")
                      or {}).get("delegate") or {}
             if _dcfg.get("model"):
                 rs.delegate_ok = True
             else:
                 try:
                     from tools.model.catalog import route_strength
-                    rs.delegate_ok = bool(await route_strength(self.config,
+                    rs.delegate_ok = bool(await route_strength(config,
                                                             "coding"))
                 except Exception:
                     rs.delegate_ok = False
@@ -2064,11 +2068,11 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # implementation tools are REJECTED until the first specialist.delegate
         # call (which disarms both gates and performs the swap if needed).
         # Never fires without a route — same rule as the delegate gate.
-        _sg = (self.config.get("agent") or {}).get("strength_gate") or {}
+        _sg = (config.get("agent") or {}).get("strength_gate") or {}
         if (bool(_sg.get("enabled", True)) and depth == 0
                 and delegate_available
                 and isinstance(user_message, str)):
-            _rn = ((self.config.get("tool_selection") or {})
+            _rn = ((config.get("tool_selection") or {})
                    .get("routing_nudge") or {})
             _skws = _rn.get("strength_keywords") or _DEFAULT_STRENGTH_KEYWORDS
             _umsg = user_message.lower()
@@ -2080,7 +2084,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     continue
                 try:
                     from tools.model.catalog import strength_route as _sr
-                    _plan = await _sr(self.config, _tag)
+                    _plan = await _sr(config, _tag)
                 except Exception:
                     _plan = {}
                 if _plan:
@@ -2375,7 +2379,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # only, brain-only.
             _proc = await self._procedure_autoload(
                 user_message, rs.allowed,
-                skill_additions=(run_overrides or {}).get("skill_additions"))
+                skill_additions=(run_overrides or {}).get("skill_additions"),
+                disabled_skills=(run_overrides or {}).get("disabled_skills"))
             if _proc and not (_proc[0] == "debug-and-fix"
                               and "diagnosing-bugs" in rs.loaded_skills):
                 rs.proc_name, _pbody, rs.proc_checkpoints = _proc
@@ -2777,7 +2782,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         return "Routing note for THIS request: " + " ".join(parts), meta
 
     async def _procedure_autoload(self, user_message: str, allowed,
-                                  skill_additions=None) -> tuple[str, str, list[str]] | None:
+                                  skill_additions=None,
+                                  disabled_skills=None) -> tuple[str, str, list[str]] | None:
         """Pick a shape-tagged procedure skill for this request, if any.
 
         Procedures are skills with a `shape:` frontmatter tag — distilled
@@ -2809,6 +2815,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                                 _paths.CUSTOM_SKILLS_DIR)
         by_shape: dict[str, dict] = {}
         for s in skills.values():
+            if s.get("name") in (disabled_skills or ()):
+                continue
             sh = (s.get("shape") or "").strip()
             if sh and sh not in by_shape:
                 by_shape[sh] = s

@@ -162,7 +162,7 @@ async def _wait_ready(port: int, timeout_s: float) -> bool:
         await asyncio.sleep(min(3.0, remaining))
 
 
-async def _probe(alias: str) -> str:
+async def _probe(alias: str, ctx) -> str:
     """One tiny chat completion against the preset's litellm alias —
     "ok", or a short error string (recorded in measured["probe"]; the VRAM
     reading stays meaningful either way)."""
@@ -171,13 +171,14 @@ async def _probe(alias: str) -> str:
     import httpx
 
     from runtime.paths import LITELLM_BASE
+    base = (ctx.config.get("orchestrator", {}) or {}).get("litellm_base") or LITELLM_BASE
     body = {"model": alias, "max_tokens": 16, "temperature": 0,
             "messages": [{"role": "user", "content": "Say OK."}]}
     headers = {"Authorization": "Bearer "
                + os.environ.get("LITELLM_MASTER_KEY", "")}
     try:
         async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(f"{LITELLM_BASE}/v1/chat/completions",
+            r = await client.post(f"{base}/v1/chat/completions",
                                   json=body, headers=headers)
             r.raise_for_status()
         return "ok"
@@ -330,7 +331,7 @@ class ModelMeasure(Tool):
                 f"'{name}' did not answer on :{port} within "
                 f"{_READY_TIMEOUT_S:.0f}s — no measurement taken "
                 f"(hibernated models are being restored)")
-        probe = await _probe(alias)
+        probe = await _probe(alias, ctx)
 
         after_used = await self._used_map(ctx)
         ram1 = MC._mem_available_gib()

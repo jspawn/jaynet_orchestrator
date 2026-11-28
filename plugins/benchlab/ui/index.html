@@ -71,6 +71,7 @@
 <script>
 const API="/api/admin/plugins/benchlab/api";
 const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function call(path,opts){
   const r=await fetch(API+path,opts);
   if(r.status===401){location.href="/login";throw new Error("unauth")}
@@ -84,14 +85,14 @@ async function overview(){
     $("#src tbody").innerHTML=d.sources.map(s=>{
       let counts=String(s.imported_cases);
       if(s.imported_lite!==undefined) counts+=" ("+s.imported_lite+" lite / "+s.imported_full+" full)";
-      return "<tr><td><b>"+s.id+"</b></td><td class='muted'>"+s.about+"</td>"+
-             "<td class='muted'>"+s.needs+"</td><td>"+counts+"</td></tr>";
+      return "<tr><td><b>"+esc(s.id)+"</b></td><td class='muted'>"+esc(s.about)+"</td>"+
+             "<td class='muted'>"+esc(s.needs)+"</td><td>"+esc(counts)+"</td></tr>";
     }).join("");
     $("#src tbody").insertAdjacentHTML("beforeend",
-      "<tr><td colspan='4' class='muted'>other custom cases: "+d.other_custom_cases+" — "+d.note+"</td></tr>");
+      "<tr><td colspan='4' class='muted'>other custom cases: "+esc(d.other_custom_cases)+" — "+esc(d.note)+"</td></tr>");
     $("#dirLine").textContent="custom evals: "+d.custom_evals_dir;
   }catch(e){
-    $("#src tbody").innerHTML="<tr><td class='err'>"+e.message+"</td></tr>";
+    $("#src tbody").innerHTML="<tr><td class='err'>"+esc(e.message)+"</td></tr>";
   }
 }
 let poll=null;

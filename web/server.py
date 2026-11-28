@@ -373,7 +373,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
     # stray empty DB next to the CWD instead.
     users = _early_users_store(config_path)
     runtime = AgentRuntime(config_path,
-                           config_overrides=users.get_config_overrides())
+                           config_overrides=users.get_config_overrides(),
+                           reconcile_orphans=True)
     eval_runner.set_runtime(runtime)     # lets eval.* tools reach the live loop
     bus = EventBus()
     pending: dict[tuple[str, str], asyncio.Future] = {}

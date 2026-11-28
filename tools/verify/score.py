@@ -198,10 +198,11 @@ def _params(ctx: ToolContext, args: dict):
     scale = args.get("scale") or vcfg.get("scale", "numeric")
     g = int(args.get("granularity") or vcfg.get("granularity", 20))
     syms, values = _scale_symbols(scale, g)
-    k = max(1, int(args.get("repeats") or vcfg.get("repeats", 1)))
+    k = max(1, min(int(args.get("repeats") or vcfg.get("repeats", 1)), 10))
     criteria = args.get("criteria") or vcfg.get("criteria") or _DEFAULT_CRITERIA
     if isinstance(criteria, str):
         criteria = [criteria]
+    criteria = criteria[:20]
     model = _verifier_model(ctx, args.get("model"))
     no_think = args.get("no_think", vcfg.get("no_think", True))
     min_mass = float(vcfg.get("min_grade_mass", 0.5))

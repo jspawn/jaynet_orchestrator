@@ -146,7 +146,8 @@ class PdfCreate(Tool):
         root = Path(roots[0]).resolve()
 
         def _resolve(rel: str) -> Path | None:
-            p = (root / (rel or "").lstrip("/")).resolve()
+            p = (Path(rel).resolve() if rel and Path(rel).is_absolute()
+                 else (root / (rel or "")).resolve())
             return p if (p == root or root in p.parents) else None
 
         given = (args.get("input") or "").strip()

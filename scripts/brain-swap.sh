@@ -12,27 +12,51 @@ PRESET="${1:?usage: brain-swap.sh <preset-name> [slot]}"
 SLOT="${2:-brain}"
 ENV_FILE="${JAYNET_ENV_FILE:-$HOME/.config/jaynet.env}"
 ADMIN="${JAYNET_ADMIN:-http://127.0.0.1:8071}"
-TOKEN="$(grep -m1 -E '^(JAYNET|ORCH)_WEB_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d "\"'")"
 
-echo ">> slot $SLOT -> $PRESET"
-curl -sf -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"updates\": {\"$SLOT\": \"$PRESET\"}}" "$ADMIN/api/admin/preset-slots" \
-    | python3 -c "import json,sys; print('   slots:', json.load(sys.stdin)['slots'])"
+# JSON construction and token handling stay in Python: preset/slot strings
+# cannot inject shell/JSON, and the token never appears in process argv.
+python3 - "$PRESET" "$SLOT" "$ADMIN" "$ENV_FILE" <<'PY'
+import json, re, sys, time, urllib.request
 
-echo ">> restarting $SLOT"
-curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
-    "$ADMIN/api/admin/processes/$SLOT/restart" > /dev/null
+preset, slot, admin, env_file = sys.argv[1:]
+match = None
+with open(env_file, encoding="utf-8") as f:
+    for line in f:
+        match = re.match(r"^(?:JAYNET|ORCH)_WEB_TOKEN=(.*)$", line.rstrip("\n"))
+        if match:
+            break
+if not match:
+    raise SystemExit("no JayNet web token in " + env_file)
+token = match.group(1).strip().strip("\"'")
 
-# preset port comes from the presets payload; poll until it serves
-PORT=$(curl -sf -H "Authorization: Bearer $TOKEN" "$ADMIN/api/admin/presets" \
-    | python3 -c "import json,sys; d=json.load(sys.stdin); print(next(p['port'] for p in d['presets'] if p['name']=='$PRESET'))")
-echo ">> waiting for :$PORT to serve"
-for i in $(seq 1 20); do
-    sleep 10
-    SERVED=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/models" \
-        | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])" 2>/dev/null) \
-        && { echo ">> serving: $SERVED"; exit 0; }
-    echo "   ... loading (${i}0s)"
-done
-echo "!! not serving after 200s — check: Admin → Models → Servers → $SLOT logs" >&2
-exit 1
+
+def call(path, payload=None, method=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(admin + path, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + token)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as response:
+        raw = response.read()
+    return json.loads(raw) if raw else {}
+
+
+print(f">> slot {slot} -> {preset}")
+result = call("/api/admin/preset-slots", {"updates": {slot: preset}}, "PUT")
+print("   slots:", result["slots"])
+print(">> restarting", slot)
+call(f"/api/admin/processes/{slot}/restart", {}, "POST")
+presets = call("/api/admin/presets")["presets"]
+port = next(p["port"] for p in presets if p["name"] == preset)
+print(f">> waiting for :{port} to serve")
+for attempt in range(1, 21):
+    time.sleep(10)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as r:
+            served = json.load(r)["data"][0]["id"]
+        print(">> serving:", served)
+        raise SystemExit(0)
+    except Exception:
+        print(f"   ... loading ({attempt * 10}s)")
+raise SystemExit("!! not serving after 200s — check Admin → Models → Servers → logs")
+PY

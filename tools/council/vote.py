@@ -136,7 +136,7 @@ class CouncilVote(Tool):
             temperature = float(args.get("temperature", 0.8))
         except (TypeError, ValueError):
             temperature = 0.8
-        max_tokens = int(args.get("max_tokens", 600) or 600)
+        max_tokens = max(1, min(int(args.get("max_tokens", 600) or 600), 4000))
         base, key = _litellm_base(ctx), os.environ.get("LITELLM_MASTER_KEY", "")
 
         async with httpx.AsyncClient(timeout=180) as client:

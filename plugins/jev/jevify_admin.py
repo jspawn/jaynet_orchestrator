@@ -24,6 +24,7 @@ from runtime import paths
 from runtime.preset_store import PresetStore, db_path_for
 from runtime.proc import run as proc_run
 from runtime.serving import health_now, query_model_ids
+from runtime.tool_base import scrub_env
 from tools.model.catalog import _match_served
 
 _NAME = "jevify"
@@ -178,7 +179,8 @@ async def prepare_recipe(preset: dict, served: str, dialect: str,
             yaml.safe_dump(data, handle, sort_keys=False)
         try:
             rc, out, err = await proc_run(
-                [binary, "probe", str(tmp)], timeout=_PROBE_TIMEOUT_S)
+                [binary, "probe", str(tmp)], timeout=_PROBE_TIMEOUT_S,
+                env=scrub_env(dict(os.environ)))
         except TimeoutError as e:
             raise AdminError(
                 504, f"jevify probe timed out after {_PROBE_TIMEOUT_S}s") from e

@@ -54,8 +54,12 @@ def _arg_host(a: str) -> str | None:
     key, sep, value = a.partition("=")
     if sep and key in {"--url", "--proxy", "--doh-url"}:
         a = value
-    if re.match(r"https?://", a):
+    if re.match(r"https?://", a, re.I):
         return urlparse(a).hostname or ""
+    if re.match(r"(?:file|gopher|ftp)://", a, re.I):
+        return urlparse(a).hostname or "unsafe-scheme"
+    if sep and key in {"--resolve", "--connect-to"}:
+        return "unsafe-custom-route"
     m = _SCHEMALESS_TARGET.match(a)
     if m:
         return m.group("ip6") or m.group("ip4") or m.group("host")

@@ -17,6 +17,7 @@ to the allowed roots and private (it reads local source).
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -60,14 +61,14 @@ def _iter_files(root: Path, exts: set[str] | None):
     if root.is_file():
         yield root
         return
-    for p in root.rglob("*"):
-        if not p.is_file():
-            continue
-        if any(part in _SKIP_DIRS for part in p.parts):
-            continue
-        if exts and p.suffix not in exts:
-            continue
-        yield p
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for name in filenames:
+            p = Path(dirpath) / name
+            if exts and p.suffix not in exts:
+                continue
+            if p.is_file() and not p.is_symlink():
+                yield p
 
 
 async def _ctags_defs(root: Path, symbol: str) -> list[dict] | None:
@@ -77,7 +78,8 @@ async def _ctags_defs(root: Path, symbol: str) -> list[dict] | None:
         return None
     try:
         _rc, out, _err = await proc_run(
-            [ctags, "-R", "--output-format=json", "-f", "-",
+            [ctags, "-R", "--links=no", "--exclude=.git", "--exclude=node_modules",
+             "--exclude=.venv", "--output-format=json", "-f", "-",
              "--fields=+n", str(root)], timeout=30)
     except (TimeoutError, Exception):
         return None

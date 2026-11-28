@@ -29,6 +29,7 @@ precision; the child navigates with code.symbols for the real thing.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -69,13 +70,13 @@ _IMPORT_RES = [
 
 
 def _iter_code_files(root: Path):
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in _CODE_EXTS:
-            continue
-        rel = p.relative_to(root)
-        if any(part in _SKIP_DIRS for part in rel.parts):
-            continue
-        yield p, rel
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        for name in sorted(filenames):
+            p = Path(dirpath) / name
+            if p.suffix.lower() not in _CODE_EXTS:
+                continue
+            yield p, p.relative_to(root)
 
 
 def _file_line(text: str) -> str:

@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, ts);
+CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
 """
 
 
@@ -70,7 +72,7 @@ def delete_owner(db_path: str | Path, owner: str) -> int:
 
 class Trace:
     def __init__(self, db_path: str | Path, log_content: bool = True,
-                 retention_days: float = 0):
+                 retention_days: float = 0, reconcile_orphans: bool = False):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_content = log_content
@@ -96,8 +98,9 @@ class Trace:
         # Restart reconciliation (BE-7): a deploy/crash/admin-restart kills
         # in-flight runs mid-tool, and only finish_run ever clears 'running' —
         # without this the Logs view listed those runs as running forever.
-        orphaned = self._conn.execute(
+        orphaned = (self._conn.execute(
             "SELECT COUNT(*) FROM runs WHERE status='running'").fetchone()[0]
+            if reconcile_orphans else 0)
         if orphaned:
             self._conn.execute(
                 "UPDATE runs SET finished_at=?, status='interrupted', "

@@ -87,7 +87,7 @@ def _wire(monkeypatch, tmp_path, *, vram_reads, mem_reads, probe="ok",
     if callable(probe):
         monkeypatch.setattr(MM, "_probe", probe)
     else:
-        async def _p(alias):
+        async def _p(alias, ctx):
             return probe
         monkeypatch.setattr(MM, "_probe", _p)
     monkeypatch.setattr(MM, "ServeStart", _FakeServe)
@@ -223,7 +223,7 @@ def test_cancel_still_restores(monkeypatch, tmp_path):
     ps_mod.PresetStore(str(tmp_path / "presets.db")).ensure(
         seed_models=ctx.config["models"])
 
-    async def cancel_probe(alias):
+    async def cancel_probe(alias, ctx):
         raise asyncio.CancelledError()
 
     calls, db = _wire(

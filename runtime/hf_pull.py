@@ -130,7 +130,7 @@ def target_path(repo: str, filename: str) -> Path:
     """<MODELS_DIR>/<repo>/<file> — confined: the name was validated above."""
     dest = (paths.MODELS_DIR / validate_repo(repo)
             / validate_filename(filename)).resolve()
-    if not str(dest).startswith(str(paths.MODELS_DIR)):
+    if not dest.is_relative_to(paths.MODELS_DIR.resolve()):
         raise HfError("target escapes the models dir")
     return dest
 

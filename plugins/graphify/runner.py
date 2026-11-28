@@ -245,8 +245,9 @@ def augment_with_wiki(graph_json: Path, wiki_dir: Path) -> int:
 
 
 def _build_env(config: dict[str, Any]) -> dict[str, str]:
-    env = dict(os.environ)
     from runtime.paths import LITELLM_BASE
+    from runtime.tool_base import scrub_env
+    env = scrub_env(dict(os.environ))
     base = str((config.get("orchestrator") or {}).get("litellm_base")
                or LITELLM_BASE).rstrip("/")
     env["OPENAI_BASE_URL"] = base + "/v1"
@@ -368,7 +369,11 @@ def start_build(projects_dir: str | Path, owner: str | None, pid: str,
     cancel_rebuild_timer(owner, pid)   # a starting build settles the debt
     write_status(projects_dir, owner, pid, state="building", started_at=_now(),
                  error="")
-    _jobs[key] = asyncio.create_task(_build(projects_dir, owner, pid, config))
+    from runtime.proc import spawn_background
+    task = spawn_background(_build(projects_dir, owner, pid, config),
+                            name=f"graphify-{pid}")
+    _jobs[key] = task
+    task.add_done_callback(lambda _t: _jobs.pop(key, None))
     return True, "build started"
 
 
@@ -401,7 +406,7 @@ def schedule_rebuild(projects_dir: str | Path, owner: str | None,
     except (TypeError, ValueError):
         delay = 120
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
         return False
     key = (owner or "_token", pid)
@@ -423,7 +428,8 @@ def schedule_rebuild(projects_dir: str | Path, owner: str | None,
         except asyncio.CancelledError:
             pass
 
-    _timers[key] = loop.create_task(_fire())
+    from runtime.proc import spawn_background
+    _timers[key] = spawn_background(_fire(), name=f"graphify-rebuild-{pid}")
     return True
 
 

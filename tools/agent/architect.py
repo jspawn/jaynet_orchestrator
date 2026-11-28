@@ -339,7 +339,9 @@ class Architect(Tool):
             # its todos updates drive the parent's panel and state.
             todos_sync=True)
 
-        return ToolResult(status="ok", tool_name=self.name, result={
+        status = ("ok" if result.get("status") == "ok"
+                  and result.get("verified") is not False else "error")
+        return ToolResult(status=status, tool_name=self.name, result={
             "stance": stance,
             "arbitrated": arbitration is not None,
             "arbitration_error": arb_error,

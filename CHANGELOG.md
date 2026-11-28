@@ -5,6 +5,22 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.52.6 — 2026-11-28
+
+- **Subprocess and outbound hardening:** scrub secrets from plugin/verify/Jev
+  subprocesses, scope external RAG credentials, strip cross-origin redirect
+  credentials/bodies, and validate `git.clone` targets. `ops.run`, Benchlab's UI,
+  and image/audio warm-up and generation parameters receive additional guards.
+- **Runtime and lifecycle:** track Graphify jobs, prevent live ProcessManager
+  overwrites, clean up image/audio reapers and children, preserve re-armed
+  keep-warm tasks, and reconcile trace orphans only in the web server. Add
+  browser/bench/audio timeout coverage and remaining run-local policy checks.
+- **Performance:** add trace indexes, reuse preset binary lookups, materialize
+  preset files atomically, prune dependency directories during code walks, cap
+  project reads, offload more admin SQLite/password work, and fetch RAG text
+  only for selected candidates.
+- **Verification:** 2,967 tests pass, plus all release gates.
+
 ## 1.52.5 — 2026-11-28
 
 - **Critical sandbox and tool hardening:** close host-command and secret-leak

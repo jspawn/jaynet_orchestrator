@@ -66,6 +66,11 @@ _DEFAULT_THINKING_OFF = {"qwen-plus"}
 _ACTIVE: dict = {}
 
 
+def _base(ctx: ToolContext) -> str:
+    return ((ctx.config.get("orchestrator") or {}).get("litellm_base")
+            or _LITELLM_BASE)
+
+
 def set_active(cloud: dict) -> None:
     """Swap the active cloud catalog (called by cloud_store.load_into_config)."""
     global _ACTIVE
@@ -261,7 +266,7 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
         try:
             async with httpx.AsyncClient(
                     timeout=_timeout_s(ctx.config, vision_target)) as client:
-                async with client.stream("POST", f"{_LITELLM_BASE}/v1/chat/completions",
+                async with client.stream("POST", f"{_base(ctx)}/v1/chat/completions",
                                          json=body, headers=headers) as r:
                     if r.status_code >= 400:
                         raw = await r.aread()
@@ -300,7 +305,7 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
         try:
             async with httpx.AsyncClient(
                     timeout=_timeout_s(ctx.config, vision_target)) as client:
-                r = await client.post(f"{_LITELLM_BASE}/v1/chat/completions",
+                r = await client.post(f"{_base(ctx)}/v1/chat/completions",
                                       json=body, headers=headers)
                 r.raise_for_status()
                 data = r.json()

@@ -17,10 +17,12 @@ Same confinement + subprocess helpers as the rest of the namespace.
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 from runtime.tool_base import Tool, ToolContext, ToolResult, work_roots
 from tools.git.status import _bounded, _check_ref, _git, _resolve_repo
 from tools.git.status import _cfg as _git_cfg
+from tools.web.search_fetch import refusal_text, ssrf_refusal
 
 
 def _git_roots(ctx: ToolContext) -> list[Path]:
@@ -259,6 +261,12 @@ class GitClone(Tool):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="no workspace to clone into")
         is_remote = url.startswith(("http://", "https://", "git@", "ssh://", "git://"))
+        if url.startswith(("http://", "https://")):
+            host = urlparse(url).hostname or ""
+            reason = await ssrf_refusal(host)
+            if reason:
+                return ToolResult(status="error", result=None, tool_name=self.name,
+                                  error=refusal_text(self.name, reason, host))
         if not is_remote:
             # Local source: must live inside the allowed roots like any other read.
             src = Path(url).expanduser().resolve()
@@ -278,7 +286,7 @@ class GitClone(Tool):
             git_args += ["--depth", str(int(args["depth"]))]
         if args.get("branch"):
             git_args += ["--branch", args["branch"]]
-        git_args += [url, str(dest)]
+        git_args += ["--", url, str(dest)]
         rc, out, err = await _git(roots[0], *git_args, timeout=300)
         if rc != 0:
             return ToolResult(status="error", result=None, tool_name=self.name,

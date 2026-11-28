@@ -27,6 +27,7 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.request
@@ -64,8 +65,8 @@ def settings(config: dict) -> dict:
         if k in cfg and cfg[k] is not None:
             out[k] = cfg[k]
     out["port"] = int(out["port"])
-    out["keep_warm_s"] = float(out["keep_warm_s"])
-    out["steps"] = int(out["steps"])
+    out["keep_warm_s"] = min(3600.0, max(0.0, float(out["keep_warm_s"])))
+    out["steps"] = min(100, max(1, int(out["steps"])))
     out["health_timeout_s"] = float(out["health_timeout_s"])
     out["gen_timeout_s"] = float(out["gen_timeout_s"])
     out["restore_ready_timeout_s"] = float(out["restore_ready_timeout_s"])
@@ -87,6 +88,16 @@ def settings(config: dict) -> dict:
 
 class ImagegenError(Exception):
     """Invalid backend, missing runtime files, or generation failed."""
+
+
+def _image_size(value) -> str:
+    match = re.fullmatch(r"(\d{2,4})x(\d{2,4})", str(value or ""))
+    if not match:
+        raise ImagegenError("size must look like 1024x1024, 64–2048 px in steps of 64")
+    width, height = (int(v) for v in match.groups())
+    if any(v < 64 or v > 2048 or v % 64 for v in (width, height)):
+        raise ImagegenError("size must use 64–2048 px dimensions in steps of 64")
+    return f"{width}x{height}"
 
 
 class BaseImageServer:
@@ -230,7 +241,7 @@ class BaseImageServer:
         return not_ready
 
     # -- backend process shutdown ----------------------------------------------
-    async def down(self) -> None:
+    async def down(self, *, cancel_reaper: bool = True) -> None:
         if self.proc is not None:
             if self.proc.poll() is None:
                 self.proc.terminate()
@@ -242,6 +253,10 @@ class BaseImageServer:
                     await asyncio.get_running_loop().run_in_executor(
                         None, self.proc.wait)
             self.proc = None
+        if cancel_reaper:
+            reaper, self._reaper = self._reaper, None
+            if reaper is not None and reaper is not asyncio.current_task():
+                reaper.cancel()
 
     # -- generation ---------------------------------------------------------------
     async def generate(self, config: dict, args: dict) -> dict:
@@ -264,7 +279,7 @@ class BaseImageServer:
                     # it NOW, not after the keep-warm window, and don't
                     # return until it answers (or the bounded wait gives up).
                     # The image server must release VRAM first.
-                    await self.down()
+                    await self.down(cancel_reaper=False)
                     not_ready = await self._wake_slots(config, only={"brain"})
                 self._rearm_reaper(config, args)
                 return {"path": str(dest / name), "bytes": len(png),
@@ -280,7 +295,7 @@ class BaseImageServer:
                 # the reaper so a backend stranded mid-POST still comes down
                 # after the keep-warm window.
                 self._rearm_reaper(config, args)
-                await self.down()
+                await self.down(cancel_reaper=False)
                 await self._wake_slots(config)
                 raise
 
@@ -290,7 +305,7 @@ class BaseImageServer:
             self._reaper.cancel()
         keep = args.get("keep_warm_s")
         cfg = settings(config)
-        delay = float(keep) if keep is not None else cfg["keep_warm_s"]
+        delay = min(3600.0, max(0.0, float(keep))) if keep is not None else cfg["keep_warm_s"]
         from runtime import proc  # tracked: named, logged, cancelled at shutdown
         if delay <= 0:
             self._reaper = proc.spawn_background(self._reap(config),
@@ -346,7 +361,8 @@ class SdServer(BaseImageServer):
         await self.down()
         self._check_files(cfg)
         lib = str(Path(cfg["sd_binary"]).resolve().parent.parent / "lib")
-        env = dict(os.environ)
+        from runtime.tool_base import scrub_env
+        env = scrub_env(dict(os.environ))
         if Path(lib).is_dir():
             env["LD_LIBRARY_PATH"] = lib + ":" + env.get("LD_LIBRARY_PATH", "")
         gpu = str(cfg.get("gpu") or "").strip()
@@ -382,9 +398,9 @@ class SdServer(BaseImageServer):
         body = {
             "prompt": args["prompt"],
             "negative_prompt": args.get("negative_prompt") or "",
-            "size": args.get("size") or cfg["size"],
+            "size": _image_size(args.get("size") or cfg["size"]),
             "n": 1,
-            "steps": int(args.get("steps") or cfg["steps"]),
+            "steps": min(100, max(1, int(args.get("steps") or cfg["steps"]))),
             "cfg_scale": float(args.get("cfg_scale") or cfg["cfg_scale"]),
             "output_format": "png",
         }

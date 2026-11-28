@@ -67,6 +67,10 @@ class ProcessManager:
             start_delay: float = 0.0,
             kill_signal: int = signal.SIGKILL,
             max_log_lines: int = 2000) -> None:
+        existing = self._procs.get(name)
+        if existing and ((existing.proc and existing.proc.returncode is None)
+                         or (existing._task and not existing._task.done())):
+            raise ValueError(f"process {name!r} is already managed and running")
         self._procs[name] = ManagedProcess(
             name=name, command=command,
             env=env or {}, cwd=cwd,
@@ -254,6 +258,9 @@ class ProcessManager:
             if not chunk:
                 break  # EOF — process exited
             text = pending + decoder.decode(chunk)
+            if len(text) > 1024 * 1024:
+                mp.log.append("[pm] overlong progress line truncated")
+                text = text[-65536:]
             *lines, pending = text.split("\n")
             for line in lines:
                 mp.log.append(line.rstrip("\r"))

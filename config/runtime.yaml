@@ -1138,6 +1138,13 @@ tools:
     lint.run: 360           # above its own tools.lint.timeout_s: 300
     image.generate: 1260    # imagegen cold start (300s health wait) + gen_timeout_s: 900
     audio.speak: 660        # OmniVoice cold start (300s health wait) + gen_timeout_s: 300
+    audio.clone: 660        # cold start + voice enrollment
+    bench.fetch: 660        # shallow benchmark clone
+    bench.import: 0         # full mode intentionally allows long per-task image builds
+    browser.browse: 360
+    browser.recon: 360
+    browser.websec: 360
+    browser.test: 360
     model.measure: 1800     # hibernates the box + loads + probes a big model (bounded work, not orchestrator-exempt)
     doc.index: 0            # whole-document LLM indexing is intentionally unbounded (one pass, then persistent)
     # Sub-agent orchestrators: bounded by the BUDGET via their children (each

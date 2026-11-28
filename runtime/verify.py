@@ -178,7 +178,7 @@ async def snapshot_tree_ref(repo: str) -> str | None:
     # git refuses a ZERO-BYTE index ("index file smaller than expected") but
     # happily creates a missing one — unlink so `git add` starts fresh.
     Path(idx).unlink(missing_ok=True)
-    env = {**os.environ, "GIT_INDEX_FILE": idx,
+    env = {**scrub_env(dict(os.environ)), "GIT_INDEX_FILE": idx,
            "GIT_AUTHOR_NAME": "JayNet", "GIT_AUTHOR_EMAIL": "jaynet@localhost",
            "GIT_COMMITTER_NAME": "JayNet",
            "GIT_COMMITTER_EMAIL": "jaynet@localhost"}
@@ -546,13 +546,13 @@ class VerifyMixin:
         if not work_root:
             return snap
         root = Path(work_root)
-        for pat in patterns:
-            try:
-                for p in root.glob(pat):
-                    if p.is_file():
-                        snap[str(p.relative_to(root))] = hashlib.sha256(p.read_bytes()).hexdigest()
-            except Exception:
-                continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames
+                           if d not in {".git", ".venv", "node_modules", "__pycache__"}]
+            for name in filenames:
+                p = Path(dirpath) / name
+                if any(p.match(pat) for pat in patterns):
+                    snap[str(p.relative_to(root))] = hashlib.sha256(p.read_bytes()).hexdigest()
         return snap
 
     async def _run_verify_command(self, command, cwd, timeout, ctx):

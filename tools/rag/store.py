@@ -119,6 +119,15 @@ def _chunk(text: str, size: int, overlap: int) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text), step)]
 
 
+def _llm_headers(url: str, base: str, key_env: str | None) -> dict[str, str]:
+    """Credentials only for our proxy or an explicitly named endpoint key."""
+    if key_env and os.environ.get(key_env):
+        return {"Authorization": "Bearer " + os.environ[key_env]}
+    if url == base or url.startswith(base.rstrip("/") + "/"):
+        return {"Authorization": "Bearer " + os.environ.get("LITELLM_MASTER_KEY", "")}
+    return {}
+
+
 async def _embed(texts: list[str], ctx: ToolContext) -> list[list[float]]:
     """Call an OpenAI-compatible /v1/embeddings endpoint. Mockable in tests."""
     cfg = _cfg(ctx)
@@ -126,7 +135,7 @@ async def _embed(texts: list[str], ctx: ToolContext) -> list[list[float]]:
     base = ctx.config.get("orchestrator", {}).get("litellm_base", LITELLM_BASE)
     url = cfg.get("embed_url") or f"{base}/v1/embeddings"
     model = cfg.get("embed_model", "embedding")
-    headers = {"Authorization": "Bearer " + os.environ.get("LITELLM_MASTER_KEY", "")}
+    headers = _llm_headers(url, str(base), cfg.get("embed_api_key_env"))
     out: list[list[float]] = []
     async with httpx.AsyncClient(timeout=120) as client:
         for i in range(0, len(texts), 64):
@@ -141,11 +150,13 @@ async def _embed(texts: list[str], ctx: ToolContext) -> list[list[float]]:
 async def _rerank(query: str, docs: list[str], ctx: ToolContext) -> list[int] | None:
     """Optional rerank via a configured endpoint. Returns doc order (indices) or None."""
     cfg = _cfg(ctx)
+    from runtime.paths import LITELLM_BASE
+    base = ctx.config.get("orchestrator", {}).get("litellm_base", LITELLM_BASE)
     url = cfg.get("rerank_url")
     if not url:
         return None
     model = cfg.get("rerank_model", "reranker")
-    headers = {"Authorization": "Bearer " + os.environ.get("LITELLM_MASTER_KEY", "")}
+    headers = _llm_headers(url, str(base), cfg.get("rerank_api_key_env"))
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(url, json={"model": model, "query": query, "documents": docs},
                               headers=headers)
@@ -303,12 +314,12 @@ class RagSearch(Tool):
         try:
             if args.get("collection"):
                 rows = conn.execute(
-                    "SELECT id, collection, source, text, dim, embedding FROM rag_doc "
+                    "SELECT id, collection, source, dim, embedding FROM rag_doc "
                     f"WHERE collection = ?{frag}",
                     (args["collection"], *fparams)).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, collection, source, text, dim, embedding FROM rag_doc "
+                    "SELECT id, collection, source, dim, embedding FROM rag_doc "
                     f"WHERE 1=1{frag}", fparams).fetchall()
             if not rows:
                 avail = [r[0] for r in conn.execute(
@@ -338,6 +349,11 @@ class RagSearch(Tool):
                 f"or check tools.rag.embed_url. (rag.* needs an embedding server.)"))
         q = np.asarray(qvec, dtype=np.float32)
         qn = q / (np.linalg.norm(q) + 1e-8)
+        rows = [r for r in rows if int(r["dim"]) == q.size]
+        if not rows:
+            return ToolResult(status="ok", result={
+                "matches": [], "count": 0,
+                "note": "no chunks match the query embedding dimension"})
 
         mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
         norms = np.linalg.norm(mat, axis=1, keepdims=True) + 1e-8
@@ -351,15 +367,25 @@ class RagSearch(Tool):
         fetch = min(len(eligible), top_k * 4 if args.get("rerank") else top_k)
         order = eligible[:fetch]
 
+        cand_ids = [int(rows[i]["id"]) for i in order]
+        text_by_id = {}
+        if cand_ids:
+            conn = _db(ctx)
+            try:
+                marks = ",".join("?" for _ in cand_ids)
+                text_by_id = {int(r["id"]): r["text"] for r in conn.execute(
+                    f"SELECT id, text FROM rag_doc WHERE id IN ({marks})", cand_ids)}
+            finally:
+                conn.close()
         cand = [{"id": int(rows[i]["id"]), "collection": rows[i]["collection"],
                  "source": rows[i]["source"], "score": round(float(sims[i]), 4),
-                 "text": rows[i]["text"]} for i in order]
+                 "text": text_by_id.get(int(rows[i]["id"]), "")} for i in order]
 
         if args.get("rerank") and cand:
             try:
                 new_order = await _rerank(args["query"], [c["text"] for c in cand], ctx)
                 if new_order:
-                    cand = [cand[i] for i in new_order if i < len(cand)]
+                    cand = [cand[i] for i in new_order if 0 <= i < len(cand)]
             except Exception:
                 pass  # reranker optional; fall back to cosine order
         cand = cand[:top_k]
