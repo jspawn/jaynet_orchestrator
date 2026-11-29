@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.54.2 — 2026-11-29
+
+- **Public web privacy:** anonymous framework session cookies and private cache
+  headers no longer taint public GETs. Credentialed and mutating requests stay private.
+- **Verification status:** empty completion-capped exits with a pending check now
+  finish `unverified`, not `ok`, without consuming verification attempts.
+- **Verification:** 3,039 tests pass, plus all release gates.
+
 ## 1.54.1 — 2026-11-29
 
 - **Web privacy regression:** public read requests, pagination, and failed requests

@@ -419,6 +419,15 @@ def _needs_verification(verify_spec, verify_state: dict,
     return bool(answer.strip()) or turn.get("finish_reason") != "length"
 
 
+def _mark_empty_cap_unverified(rs: RunState, verify_spec,
+                               answer: str, turn: dict) -> None:
+    """Do not let an empty cap masquerade as a verified successful finish."""
+    if (verify_spec is not None and not rs.verify_state["passed"]
+            and not answer.strip() and turn.get("finish_reason") == "length"):
+        rs.status = "unverified"
+        rs.error_msg = "empty completion-capped turn before verification"
+
+
 async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
                              turn: dict, call_think: bool, max_bounces: int,
                              run_id, emit, guards_off: set,

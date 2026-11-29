@@ -1175,26 +1175,29 @@ def test_empty_capped_turn_rearms_after_tool_work_without_burning_verify(tmp_pat
     assert sum(e["type"] == "model_turn_capped" for e in events) == 2
 
 
-def test_capped_empty_turn_skips_verify_when_cap_guard_disabled():
-    """Even with cap recovery ablated, an empty length-capped turn is not an
-    answer candidate and must not be faulted to the verifier."""
-    rt, _ = _runtime(_Registry([]), [])
-    turns = [({"role": "assistant", "content": None}, "length")]
+def test_capped_empty_turn_skips_verify_but_finishes_unverified():
+    """Consecutive caps or cap-guard ablation must not run the verifier, but
+    a pending verification still prevents a misleading status='ok' exit."""
+    for guards_off, turn_count in (([], 2), (["cap"], 1)):
+        rt, _ = _runtime(_Registry([]), [])
+        turns = [({"role": "assistant", "content": None}, "length")
+                 for _ in range(turn_count)]
 
-    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
-        return {"message": turns.pop(0)[0], "usage": {}, "finish_reason": "length"}
+        async def fake(messages, tools_schema, model=None, think=True, sampling=None):
+            return {"message": turns.pop(0)[0], "usage": {}, "finish_reason": "length"}
 
-    verified = []
+        verified = []
 
-    async def hook(answer):
-        verified.append(answer)
-        return False, "not ready"
+        async def hook(answer):
+            verified.append(answer)
+            return False, "not ready"
 
-    rt._model_turn = fake
-    out = asyncio.run(rt.run("solve it", guards_off=["cap"],
-                             verify={"hook": hook, "max_checks": 1}))
-    assert out["status"] == "ok" and out["answer"] == ""
-    assert verified == []
+        rt._model_turn = fake
+        out = asyncio.run(rt.run("solve it", guards_off=guards_off,
+                                 verify={"hook": hook, "max_checks": 1}))
+        assert out["status"] == "unverified" and out["answer"] == ""
+        assert out["verified"] is False
+        assert verified == []
 
 
 def test_empty_capped_turn_retries_with_thinking_off():

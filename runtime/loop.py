@@ -56,6 +56,7 @@ from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
 from .final_guards import (
     FINAL_ANSWER_GUARDS,
     GuardContext,
+    _mark_empty_cap_unverified,
     _needs_verification,
     _reset_answer_guards,
     apply_final_guards,
@@ -1652,6 +1653,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             "modify the tests or the check; fix the real cause, then finish."
                             "\n\n" + report})
                         continue
+                    _mark_empty_cap_unverified(rs, verify_spec, answer, turn)
                     break
 
                 # ---- Execute tools ----

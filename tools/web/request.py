@@ -12,8 +12,8 @@ response. The posture matches the rest of the web namespace:
 - read methods (GET/HEAD/OPTIONS) run ungated like web.fetch; write methods
   (POST/PUT/PATCH/DELETE) pause for human approval — they change remote state
 - response and request bodies are byte-capped; successful responses are marked
-  private only for credentialed/mutating requests or user-scoped response headers,
-  so public reads do not block all later web tools
+  private for credentialed/mutating requests. Anonymous framework cookies/cache
+  headers do not block later web tools because each call uses a fresh client
 - a 429 rate limit is retried once internally after the server's Retry-After
   hint (capped at 8s); still limited → hard error, so the loop's failure
   tracking sees it and the model backs off instead of re-issuing forever
@@ -130,17 +130,14 @@ def _sensitive_request(method: str, headers: dict) -> bool:
         k.lower() in _CREDENTIAL_HEADERS for k in headers)
 
 
-def _mark_private_response(result: ToolResult, *, sensitive_request: bool,
-                           resp_headers: dict) -> ToolResult:
-    """Taint only successful responses that can carry user-scoped data."""
-    if result.status != "ok":
-        return result
-    cache_control = next((str(v) for k, v in resp_headers.items()
-                          if k.lower() == "cache-control"), "")
-    result.private = bool(
-        sensitive_request
-        or any(k.lower() == "set-cookie" for k in resp_headers)
-        or "private" in cache_control.lower())
+def _mark_private_response(result: ToolResult, *, sensitive_request: bool) -> ToolResult:
+    """Taint successful responses only when the request itself was sensitive.
+
+    Anonymous sites often set framework session cookies or private cache headers;
+    with a fresh client and no request credentials, those do not imply private data.
+    """
+    if result.status == "ok":
+        result.private = sensitive_request
     return result
 
 
@@ -318,4 +315,4 @@ class WebRequest(Tool):
                 self.name, url=url, method=method, status=status,
                 resp_headers=resp_headers, chunks=chunks, size=size,
                 destination=destination, offset=offset, max_chars=max_chars),
-            sensitive_request=sensitive_request, resp_headers=resp_headers)
+            sensitive_request=sensitive_request)

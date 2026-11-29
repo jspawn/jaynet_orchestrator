@@ -127,10 +127,10 @@ def test_mutating_request_is_private(fake_http, method):
     {"set-cookie": "session=secret"},
     {"Cache-Control": "public, private"},
 ])
-def test_user_scoped_response_is_private(fake_http, headers):
+def test_anonymous_session_response_headers_do_not_taint_public_get(fake_http, headers):
     fake_http.resp = _Resp(200, headers, [b"data"])
     r = _run({"url": "https://api.example.com/items"})
-    assert r.status == "ok" and r.private is True
+    assert r.status == "ok" and r.private is False
 
 
 def test_transport_error_is_not_private(fake_http, monkeypatch):
