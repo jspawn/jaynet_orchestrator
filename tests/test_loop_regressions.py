@@ -1138,6 +1138,65 @@ def test_empty_capped_turn_nudges_only_once():
     assert len(seen) == 2
 
 
+def test_empty_capped_turn_rearms_after_tool_work_without_burning_verify(tmp_path):
+    """Tool work starts a new answer sequence: a later reasoning cap gets its
+    own recovery nudge instead of consuming a verifier attempt (live:
+    tb-huarong-dao-solver exhausted all checks on empty capped turns)."""
+    from tools.fs.ops import FsRead
+    (tmp_path / "a.txt").write_text("a")
+    rt, _ = _runtime(_Registry([], real={"fs.read": FsRead()}), [])
+    turns = [
+        ({"role": "assistant", "content": None}, "length"),
+        (_tc("fs.read", json.dumps({"path": "a.txt"})), "stop"),
+        ({"role": "assistant", "content": None}, "length"),
+        (_final("done"), "stop"),
+    ]
+
+    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
+        m, fr = turns.pop(0)
+        return {"message": m, "usage": {}, "finish_reason": fr}
+
+    verified = []
+
+    async def hook(answer):
+        verified.append(answer)
+        return True, "green"
+
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    rt._model_turn = fake
+    out = asyncio.run(rt.run("solve it", work_root=str(tmp_path), on_event=capture,
+                             verify={"hook": hook, "command": "eval:test"}))
+    assert out["status"] == "ok" and out["answer"] == "done"
+    assert verified == ["done"]
+    assert sum(e["type"] == "model_turn_capped" for e in events) == 2
+
+
+def test_capped_empty_turn_skips_verify_when_cap_guard_disabled():
+    """Even with cap recovery ablated, an empty length-capped turn is not an
+    answer candidate and must not be faulted to the verifier."""
+    rt, _ = _runtime(_Registry([]), [])
+    turns = [({"role": "assistant", "content": None}, "length")]
+
+    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
+        return {"message": turns.pop(0)[0], "usage": {}, "finish_reason": "length"}
+
+    verified = []
+
+    async def hook(answer):
+        verified.append(answer)
+        return False, "not ready"
+
+    rt._model_turn = fake
+    out = asyncio.run(rt.run("solve it", guards_off=["cap"],
+                             verify={"hook": hook, "max_checks": 1}))
+    assert out["status"] == "ok" and out["answer"] == ""
+    assert verified == []
+
+
 def test_empty_capped_turn_retries_with_thinking_off():
     """The cap-out retry runs with thinking OFF on thinking-switchable local
     backends: a brain that just burned a whole completion on chain-of-thought

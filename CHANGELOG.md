@@ -5,6 +5,15 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.54.1 — 2026-11-29
+
+- **Web privacy regression:** public read requests, pagination, and failed requests
+  no longer taint a run as private. Credentialed/mutating requests and user-scoped
+  responses still propagate privacy protection.
+- **Completion-cap recovery:** tool work re-arms the cap guard for each answer
+  sequence, and empty length-capped turns never consume verifier attempts.
+- **Verification:** 3,039 tests pass, plus all release gates.
+
 ## 1.54.0 — 2026-11-29
 
 - **Stable model prefixes:** ordinary web runs resolve preset context correctly;

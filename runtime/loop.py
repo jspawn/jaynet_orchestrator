@@ -53,7 +53,13 @@ from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
     _traj_arg_hint,
     _traj_entry,
 )
-from .final_guards import FINAL_ANSWER_GUARDS, GuardContext, apply_final_guards
+from .final_guards import (
+    FINAL_ANSWER_GUARDS,
+    GuardContext,
+    _needs_verification,
+    _reset_answer_guards,
+    apply_final_guards,
+)
 from .model_client import (  # noqa: F401  (re-exported)
     _NULL_ASYNC_CTX,
     ContextWindowExceeded,
@@ -1594,7 +1600,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     # NOT a one-shot bounce (bounded retry + its own stall
                     # breaker + break semantics), so it deliberately stays
                     # inline rather than joining the guard registry.
-                    if verify_spec is not None and not rs.verify_state["passed"]:
+                    # An empty length-capped turn is not an answer candidate:
+                    # never charge the verifier for a turn with no claim in it.
+                    if _needs_verification(verify_spec, rs.verify_state, answer, turn):
                         _hook = verify_spec.get("hook")
                         if _hook is not None:
                             # Hook form (eval checker): the caller's own check
@@ -1652,6 +1660,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # not per run — work between two finish attempts starts a
                 # new count (and a new well-formed fallback candidate).
                 rs.answer_bounces = 0
+                _reset_answer_guards(fa_guards)
                 _last_clean_answer = None
                 # Gating (allowlist, parse, loop-guard, privacy, confirmation) is
                 # ALWAYS sequential and stateful; only execution may be parallelized

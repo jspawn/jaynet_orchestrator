@@ -119,6 +119,9 @@ class FinalAnswerGuard:
     #: check runs (see the module docstring for the legacy pin point).
     pin_answer: bool = False
 
+    #: Reset one-shot state when real tool work starts a new answer sequence.
+    reset_after_tools = False
+
     def __init__(self, gctx: GuardContext) -> None:
         self.gctx = gctx
         self.fired = False
@@ -140,9 +143,11 @@ class CompletionCapGuard(FinalAnswerGuard):
     """A generation cut at the completion cap DURING REASONING comes back
     finish_reason 'length' with no content at all (thinking ate the whole
     budget — seen live: tb-regex-log ended 'ok' with an empty answer after
-    8192 tokens of pure thinking). Nudge once for a brief direct reply
-    instead of ending the run empty-handed."""
+    8192 tokens of pure thinking). Nudge once per answer sequence for a brief
+    direct reply instead of ending the run empty-handed. Tool work re-arms the
+    guard: a later cap-out is a new answer, not a repeat of the old one."""
     name = "cap"
+    reset_after_tools = True
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
         if answer.strip() or self.gctx.turn.get("finish_reason") != "length":
@@ -398,6 +403,22 @@ FINAL_ANSWER_GUARDS: list[type[FinalAnswerGuard]] = [
 ANSWER_SHAPE_GUARDS = frozenset({"cap", "trunc", "empty", "markup"})
 
 
+def _reset_answer_guards(fa_guards) -> None:
+    """Re-arm guards whose one-shot scope is one answer sequence."""
+    for guard in fa_guards:
+        if guard.reset_after_tools:
+            guard.fired = False
+
+
+def _needs_verification(verify_spec, verify_state: dict,
+                        answer: str, turn: dict) -> bool:
+    """A pending check applies only to a real answer candidate. In particular,
+    empty completion-capped turns must not consume verification attempts."""
+    if verify_spec is None or verify_state["passed"]:
+        return False
+    return bool(answer.strip()) or turn.get("finish_reason") != "length"
+
+
 async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
                              turn: dict, call_think: bool, max_bounces: int,
                              run_id, emit, guards_off: set,
@@ -411,7 +432,8 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
     bounce cap already set rs.final_answer where due).
 
     Firing ORDER is load-bearing (see the module docstring). The first guard
-    that fires nudges and the turn restarts; each is one-shot per run.
+    that fires nudges and the turn restarts. Guards are one-shot per run except
+    those with reset_after_tools, which re-arm for each new answer sequence.
     agent.max_bounces_per_answer (audit item 7) caps the bounces ONE answer
     may earn — at the cap the answer is accepted and a bounce_cap event
     names the guard that would have fired, with a fallback to the last

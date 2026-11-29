@@ -82,6 +82,7 @@ def test_loopback_refused():
     for u in ("http://127.0.0.1:4000/x", "http://localhost:8090/health"):
         r = _run({"url": u})
         assert r.status == "error" and "loopback" in r.error
+        assert r.private is False
 
 
 def test_bad_scheme_and_method():
@@ -92,9 +93,52 @@ def test_bad_scheme_and_method():
 def test_get_sends_no_body(fake_http):
     r = _run({"url": "https://api.example.com/items"})
     assert r.status == "ok" and r.result["status_code"] == 200
+    assert r.private is False
     call = fake_http.calls[0]
     assert call["method"] == "GET"
     assert "json" not in call and "content" not in call
+
+
+def test_public_get_and_pagination_stay_non_private(fake_http):
+    fake_http.resp = _Resp(200, {"content-type": "text/plain",
+                                 "cache-control": "public"}, [b"x" * 5000])
+    for offset in (0, 1000):
+        r = _run({"url": "https://api.example.com/items", "max_chars": 1000,
+                  "offset": offset})
+        assert r.status == "ok" and r.private is False
+
+
+@pytest.mark.parametrize("header", [
+    "Authorization", "Cookie", "X-API-Key", "Proxy-Authorization",
+])
+def test_credentialed_get_is_private(fake_http, header):
+    r = _run({"url": "https://api.example.com/items",
+              "headers": {header: "secret"}})
+    assert r.status == "ok" and r.private is True
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_mutating_request_is_private(fake_http, method):
+    r = _run({"url": "https://api.example.com/items", "method": method})
+    assert r.status == "ok" and r.private is True
+
+
+@pytest.mark.parametrize("headers", [
+    {"set-cookie": "session=secret"},
+    {"Cache-Control": "public, private"},
+])
+def test_user_scoped_response_is_private(fake_http, headers):
+    fake_http.resp = _Resp(200, headers, [b"data"])
+    r = _run({"url": "https://api.example.com/items"})
+    assert r.status == "ok" and r.private is True
+
+
+def test_transport_error_is_not_private(fake_http, monkeypatch):
+    def fail(*args, **kwargs):
+        raise M.httpx.ConnectError("offline")
+    monkeypatch.setattr(fake_http, "stream", fail)
+    r = _run({"url": "https://api.example.com/items"})
+    assert r.status == "error" and r.private is False
 
 
 def test_post_json_body_and_headers(fake_http):
@@ -240,6 +284,7 @@ def test_rate_limit_still_limited_becomes_hard_error(seq_http):
     seq_http.resps = [_429(), _429()]
     r = _run({"url": "https://api.example.com/data"})
     assert r.status == "error"
+    assert r.private is False
     assert "rate limited" in r.error and "Do NOT re-issue" in r.error
     assert len(seq_http.calls) == 2          # exactly one internal retry
 

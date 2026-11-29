@@ -144,8 +144,8 @@ class ToolResult:
     tokens_used: dict[str, int] = field(default_factory=dict)  # {prompt, completion, cached}
     cost_usd: float = 0.0
     latency_ms: int = 0
-    # Privacy flag — propagated from the tool's own `private` declaration (the
-    # single source of truth), so this result won't be forwarded to a remote LLM.
+    # Privacy flag — declared by the tool or set dynamically on its result;
+    # the runtime ORs both so sensitive output won't reach a remote LLM.
     private: bool = False
     # Image payloads as data URLs (data:image/png;base64,…). The loop shows them
     # to the model as image blocks when the serving brain has vision; otherwise

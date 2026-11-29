@@ -11,8 +11,9 @@ response. The posture matches the rest of the web namespace:
   Authorization/Cookie instead of replaying them to the new host
 - read methods (GET/HEAD/OPTIONS) run ungated like web.fetch; write methods
   (POST/PUT/PATCH/DELETE) pause for human approval — they change remote state
-- response and request bodies are byte-capped; marked private so API responses
-  (which may carry account data) aren't forwarded to cloud LLMs by default
+- response and request bodies are byte-capped; successful responses are marked
+  private only for credentialed/mutating requests or user-scoped response headers,
+  so public reads do not block all later web tools
 - a 429 rate limit is retried once internally after the server's Retry-After
   hint (capped at 8s); still limited → hard error, so the loop's failure
   tracking sees it and the model backs off instead of re-issuing forever
@@ -124,6 +125,25 @@ async def _response_result(tool_name: str, *, url: str, method: str,
     return ToolResult(status="ok", result=result, tool_name=tool_name)
 
 
+def _sensitive_request(method: str, headers: dict) -> bool:
+    return method not in _READ_METHODS or any(
+        k.lower() in _CREDENTIAL_HEADERS for k in headers)
+
+
+def _mark_private_response(result: ToolResult, *, sensitive_request: bool,
+                           resp_headers: dict) -> ToolResult:
+    """Taint only successful responses that can carry user-scoped data."""
+    if result.status != "ok":
+        return result
+    cache_control = next((str(v) for k, v in resp_headers.items()
+                          if k.lower() == "cache-control"), "")
+    result.private = bool(
+        sensitive_request
+        or any(k.lower() == "set-cookie" for k in resp_headers)
+        or "private" in cache_control.lower())
+    return result
+
+
 class WebRequest(Tool):
     name = "web.request"
     description = (
@@ -138,7 +158,7 @@ class WebRequest(Tool):
         "switch sources, never re-issue it in a loop. Never put private local "
         "data into a remote request without the user's say-so."
     )
-    private = True
+    private = False
     parameters = {
         "type": "object",
         "properties": {
@@ -207,6 +227,7 @@ class WebRequest(Tool):
         headers = {"User-Agent": _UA}
         for k, v in (args.get("headers") or {}).items():
             headers[str(k)] = str(v)
+        sensitive_request = _sensitive_request(method, headers)
 
         kwargs: dict = {"headers": headers}
         if args.get("json") is not None:
@@ -292,7 +313,9 @@ class WebRequest(Tool):
                       "will keep failing. Wait a minute, or get the same "
                       "data from a different source/endpoint.")
 
-        return await _response_result(
-            self.name, url=url, method=method, status=status,
-            resp_headers=resp_headers, chunks=chunks, size=size,
-            destination=destination, offset=offset, max_chars=max_chars)
+        return _mark_private_response(
+            await _response_result(
+                self.name, url=url, method=method, status=status,
+                resp_headers=resp_headers, chunks=chunks, size=size,
+                destination=destination, offset=offset, max_chars=max_chars),
+            sensitive_request=sensitive_request, resp_headers=resp_headers)
