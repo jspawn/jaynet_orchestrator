@@ -199,10 +199,13 @@ def _turn_body(model: str, messages: list[dict], tools_schema: list[dict],
     body: dict = {
         "model": model,
         "messages": _system_first_messages(messages) if system_first else messages,
-        "tools": tools_schema,
-        "tool_choice": "auto",
         **_sampler_body(sampling),
     }
+    # Strict OpenAI-compatible providers reject an empty tools array. Tool-less
+    # and wrap-up turns must omit tool_choice along with it.
+    if tools_schema:
+        body["tools"] = tools_schema
+        body["tool_choice"] = "auto"
     if stream:
         body["stream"] = True
         body["stream_options"] = {"include_usage": True}

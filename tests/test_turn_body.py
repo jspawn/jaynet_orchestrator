@@ -24,6 +24,14 @@ def test_local_gets_chat_template_kwargs():
     assert b["model"] == "local-orchestrator" and b["tool_choice"] == "auto"
 
 
+def test_empty_tools_omit_tool_fields():
+    b = _turn_body("local-orchestrator", MSGS, [], None, think=False, stream=False)
+    assert "tools" not in b
+    assert "tool_choice" not in b
+    b = _turn_body("local-orchestrator", MSGS, TOOLS, None, think=False, stream=False)
+    assert b["tools"] == TOOLS and b["tool_choice"] == "auto"
+
+
 def test_cloud_omits_chat_template_kwargs():
     # the exact case from the incident: a sub-agent on claude-haiku
     b = _turn_body("claude-haiku", MSGS, TOOLS, None, think=True, stream=False)

@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.54.3 — 2026-11-29
+
+- **Tool-less turns:** omit `tools` and `tool_choice` when no tools are available,
+  preventing strict OpenAI-compatible providers from rejecting wrap-up turns.
+- **Answer discipline:** sort with code, preserve list-item modifiers, honor
+  requested unit scaling, and re-read apparently vacuous constraints.
+- **Verification:** 3,040 tests pass, plus all release gates.
+
 ## 1.54.2 — 2026-11-29
 
 - **Public web privacy:** anonymous framework session cookies and private cache
