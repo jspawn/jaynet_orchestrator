@@ -155,7 +155,10 @@ def test_loop_applies_tool_description_to_model_schema_only():
     assert result["status"] == "ok"
     assert seen[0]["tools"][0]["function"]["description"] == "NEW"
     prompt = seen[0]["messages"][0]["content"]
-    assert "ACTIVE\n\nCANDIDATE" in prompt
+    assert "ACTIVE" not in prompt and "CANDIDATE" not in prompt
+    tail = "\n".join(str(m.get("content") or "")
+                     for m in seen[0]["messages"][1:])
+    assert "ACTIVE\n\nCANDIDATE" in tail
     assert rt.registry.tool.description == "original"
 
 

@@ -267,6 +267,20 @@ async def test_chat_run_uses_override_model_budget_ctxguard(web_app, web_client,
 
 
 @pytest.mark.asyncio
+async def test_chat_without_override_leaves_context_tokens_unset(web_app, web_client,
+                                                                 monkeypatch):
+    """No /imp override must resolve the active preset's real context window;
+    sending None would be parsed as zero and disable ContextPressureGuard."""
+    monkeypatch.setattr("runtime.quick_reply.QuickReply.match",
+                        lambda self, msg, username="": None)
+    app = web_app()
+    seen = _record_run(app)
+    async with web_client(app) as c:
+        await _chat_run(c, seen, {"message": "work"})
+    assert "context_tokens" not in seen["run_overrides"]
+
+
+@pytest.mark.asyncio
 async def test_dead_slot_auto_clears_with_notice(web_app, web_client, monkeypatch):
     monkeypatch.setattr("runtime.quick_reply.QuickReply.match",
                         lambda self, msg, username="": None)

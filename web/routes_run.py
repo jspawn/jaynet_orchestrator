@@ -663,10 +663,13 @@ def register(app, s):
               "sub_budget": prefs.get("sub_budget"),
               "architect_threshold": prefs.get("architect_threshold"),
               "architect_mode": prefs.get("architect_mode"),
-              "context_tokens": imp_ctxguard,
               # Per-user timezone for the system-prompt datetime; "" → config.
               "timezone": ("" if username == "_token"
                            else users.get_timezone(username)) or None}
+        # Absent means "resolve the active preset's context". An explicit zero
+        # remains the supported way to disable the pressure guard.
+        if imp_ctxguard is not None:
+            ro["context_tokens"] = imp_ctxguard
         if _force_tools:
             ro["force_tools"] = _force_tools
         if run_overrides_extra:

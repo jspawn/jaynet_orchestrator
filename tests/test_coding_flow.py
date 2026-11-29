@@ -6,6 +6,7 @@ import asyncio
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 from runtime.context_pack import (
     _MAX_FILES,
@@ -268,6 +269,33 @@ def test_coding_context_docs_section_and_disable(tmp_path):
 
 
 # ---- verify baseline: pre-existing red counts as "not worse" ----
+
+def test_verify_baseline_skips_expected_red_prerun():
+    """Only expected-zero checks use the pre-existing-red escape hatch."""
+    rt = AgentRuntime.__new__(AgentRuntime)
+    rt.config = {}
+    calls = []
+
+    async def run_check(*args):
+        calls.append(args)
+        return 1, "already red"
+
+    async def emit(*args):
+        pass
+
+    rt._run_verify_command = run_check
+    rs = SimpleNamespace()
+    spec = asyncio.run(rt._verify_baseline(
+        rs, {"command": "pytest -q", "expected_exit": 2},
+        work_root=None, ctx=None, emit=emit))
+    assert spec["expected_exit"] == 2
+    assert calls == [] and "pre" not in rs.verify_state
+
+    rs = SimpleNamespace()
+    asyncio.run(rt._verify_baseline(
+        rs, {"command": "pytest -q"}, work_root=None, ctx=None, emit=emit))
+    assert len(calls) == 1 and rs.verify_state["pre"]["code"] == 1
+
 
 class _V(VerifyMixin):
     pass

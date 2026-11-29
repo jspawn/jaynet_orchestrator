@@ -39,8 +39,7 @@ def test_scopes_and_shipped_defaults():
 
 def _prompt(runtime, depth):
     return run(runtime._system_prompt(
-        extra_system=None, work_root=None, run_tmp=Path("scratch"), depth=depth,
-        eff_threshold=0, run_overrides={}, base_system="BASE"))
+        depth=depth, eff_threshold=0, run_overrides={}, base_system="BASE"))
 
 
 def test_reasoning_and_handoff_prompt_scopes():

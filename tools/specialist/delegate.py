@@ -654,11 +654,30 @@ class SpecialistDelegate(Tool):
                 await restore_evicted(run.ctx, run.evicted)
                 run.evicted = []
             raise
-        await self._spawn_child(run)
-        from runtime.tool_base import cutoff_child_answer
-        run.answer, run.cutoff_hint = cutoff_child_answer(run.child)
-        await self._rerun_authored_check(run)
-        await self._review_result(run)
+        try:
+            await self._spawn_child(run)
+            from runtime.tool_base import cutoff_child_answer
+            run.answer, run.cutoff_hint = cutoff_child_answer(run.child)
+            await self._rerun_authored_check(run)
+            await self._review_result(run)
+        finally:
+            # Checks and review use the specialist that is already loaded.
+            # Restore the evicted brain only after they finish, on every exit.
+            if run.evicted and bool((run.ctx.config.get("models") or {}).get(
+                    "swap_back", True)):
+                await _progress(run.ctx, "handing the hardware back — restoring "
+                                         "the evicted models…")
+                from tools.model.catalog import restore_evicted
+                notes = await restore_evicted(run.ctx, run.evicted)
+                failed = [n for n in notes if n.startswith("FAILED")]
+                run.swap_back_note = "; ".join(notes)
+                if failed:
+                    run.swap_back_note += (" — the brain/specialist may be DOWN; "
+                                           "check Admin → Models → Servers before the "
+                                           "next prompt")
+                    await _progress(run.ctx, "restore FAILED — the brain may be "
+                                             "down, check Admin → Models → Servers",
+                                    ok=False)
         return await self._assemble_result(run)
 
     async def _route_plans(self, run: _DelegateRun) -> list[dict]:
@@ -769,6 +788,7 @@ class SpecialistDelegate(Tool):
                         wait_s = 120.0
                     deadline = time.monotonic() + max(0.0, wait_s)
                     confirmed = None
+                    poll_delay = 0.5
                     while time.monotonic() < deadline:
                         if plan.get("brain"):
                             current = await live_slot(run.ctx.config, slot="brain")
@@ -784,7 +804,8 @@ class SpecialistDelegate(Tool):
                                         and run.wanted in strengths):
                                 confirmed = current
                                 break
-                        await asyncio.sleep(2.0)
+                        await asyncio.sleep(poll_delay)
+                        poll_delay = min(2.0, poll_delay * 2)
                     ok = confirmed is not None
                 probe_error = None
                 if ok and confirmed is not None:
@@ -1009,58 +1030,36 @@ class SpecialistDelegate(Tool):
             run.worker_base = _worker_prompt.resolve(run.wanted, run.ctx.config)
 
     async def _spawn_child(self, run: _DelegateRun) -> None:
-        """Phase — spawn the specialist child, with the swap-back restore in
-        a finally so the hardware returns to the evicted models even when the
-        child raises."""
-        # Swap-back: return the hardware to whatever the swap evicted (the
-        # brain first) before the parent's next turn — opt out with
-        # models.swap_back: false. Runs even when the child raises; restore
-        # failures surface in the result, never silently.
+        """Phase — spawn the specialist child. The execute() outer finally
+        restores evicted models after authored checks and review."""
         # A scratch-only parent has work_root=None; its tmp_root IS the visible
         # workspace. Passing None here would give the child a fresh scratch dir
         # and leave the parent unable to see the specialist's deliverables.
         child_root = (run.wt["path"] if run.wt else
                       (getattr(run.ctx, "work_root", None)
                        or getattr(run.ctx, "tmp_root", None)))
-        try:
-            from runtime.tool_base import role_sampling
-            # Optional spawn sampling is omitted when empty so older custom
-            # wrappers keep working. §4b: the specialist's own preset
-            # profile.role_temperature wins for tags it pins (global as fallback).
-            _rs = dict(role_sampling(run.ctx.config, run.wanted, model=run.model)
-                       or {})
-            if run.model and run.fallback_aliases:
-                _rs["fallbacks"] = [{run.model: run.fallback_aliases}]
-            elif run.evicted:
-                # No verified target survived the swap: never retry a dead port
-                # or let an evicted brain answer through a static proxy chain.
-                _rs["disable_fallbacks"] = True
-            run.child = await run.ctx.spawn(
-                run.task, tools=run.tools, model=run.model,
-                name=_child_label(run), budget=run.budget, verify=run.verify,
-                **({"sampling": _rs} if _rs else {}),
-                **({"base_system": run.worker_base}
-                   if run.worker_base else {}),
-                work_root_path=child_root,
-                **({"tool_expansion": True,
-                    "tool_ceiling": _expandable_tools_for(run.wanted)}
-                   if "tools.load" in run.tools else {}))
-        finally:
-            if run.evicted and bool((run.ctx.config.get("models") or {}).get(
-                    "swap_back", True)):
-                await _progress(run.ctx, "handing the hardware back — restoring "
-                                         "the evicted models…")
-                from tools.model.catalog import restore_evicted
-                notes = await restore_evicted(run.ctx, run.evicted)
-                failed = [n for n in notes if n.startswith("FAILED")]
-                run.swap_back_note = "; ".join(notes)
-                if failed:
-                    run.swap_back_note += (" — the brain/specialist may be DOWN; "
-                                           "check Admin → Models → Servers before the "
-                                           "next prompt")
-                    await _progress(run.ctx, "restore FAILED — the brain may be "
-                                             "down, check Admin → Models → Servers",
-                                    ok=False)
+        from runtime.tool_base import role_sampling
+        # Optional spawn sampling is omitted when empty so older custom
+        # wrappers keep working. §4b: the specialist's own preset
+        # profile.role_temperature wins for tags it pins (global as fallback).
+        _rs = dict(role_sampling(run.ctx.config, run.wanted, model=run.model)
+                   or {})
+        if run.model and run.fallback_aliases:
+            _rs["fallbacks"] = [{run.model: run.fallback_aliases}]
+        elif run.evicted:
+            # No verified target survived the swap: never retry a dead port
+            # or let an evicted brain answer through a static proxy chain.
+            _rs["disable_fallbacks"] = True
+        run.child = await run.ctx.spawn(
+            run.task, tools=run.tools, model=run.model,
+            name=_child_label(run), budget=run.budget, verify=run.verify,
+            **({"sampling": _rs} if _rs else {}),
+            **({"base_system": run.worker_base}
+               if run.worker_base else {}),
+            work_root_path=child_root,
+            **({"tool_expansion": True,
+                "tool_ceiling": _expandable_tools_for(run.wanted)}
+               if "tools.load" in run.tools else {}))
 
     async def _rerun_authored_check(self, run: _DelegateRun) -> None:
         """Phase — mechanically re-run the specialist's authored `CHECK:

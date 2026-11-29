@@ -58,6 +58,44 @@ def test_review_attached_on_ok_child(tmp_path, monkeypatch):
     assert "review_warning" not in res.result
 
 
+def test_swapped_specialist_stays_loaded_until_after_review(tmp_path, monkeypatch):
+    """Restoring the brain before review made the review call a dead port.
+    Child, authored-check/review, then restore is the required lifecycle."""
+    order = []
+
+    async def spawn(task, **kw):
+        order.append("child")
+        return {"status": "ok", "answer": "implemented and tested",
+                "run_id": "c", "budget": {}, "verified": True,
+                "verify_command": "pytest -q", "files_changed": ["parser.py"]}
+
+    async def swapped_route(self, run):
+        run.evicted = [{"kind": "slot", "slot": "brain", "preset": "brain"}]
+        return None
+
+    async def no_route(config, wanted):
+        return None
+
+    async def restore(ctx, records):
+        order.append("restore")
+        return ["restored brain"]
+
+    async def review_call(config, alias, messages):
+        order.append("review")
+        assert order == ["child", "review"]
+        return {"status": "ok", "content": '{"verdict": "pass", "issues": []}',
+                "served_model": alias, "error": None}
+
+    monkeypatch.setattr(SpecialistDelegate, "_route_model", swapped_route)
+    monkeypatch.setattr(catalog, "route_strength", no_route)
+    monkeypatch.setattr(catalog, "restore_evicted", restore)
+    monkeypatch.setattr(V, "_default_review_call", review_call)
+    res = _delegate(_ctx(tmp_path, spawn=spawn))
+    assert res.status == "ok"
+    assert order == ["child", "review", "restore"]
+    assert res.result["swap_back"] == "restored brain"
+
+
 def test_review_fail_adds_warning(tmp_path, monkeypatch):
     async def no_route(config, wanted):
         return None

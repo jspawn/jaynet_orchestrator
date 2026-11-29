@@ -341,6 +341,27 @@ def test_live_slot_prefers_assigned_over_archived_twin(monkeypatch):
     assert r["preset"] == "new-rad"
 
 
+def test_live_slot_does_not_cache_loading_failure(monkeypatch):
+    """A model still loading during a swap must be probed again immediately,
+    not hidden behind a 120-second cached None."""
+    cat = {"models": {
+        "presets": {"new": {"port": 8079, "gpu": "1", "served_id": "new"}},
+        "slots": {"specialist": "new"}}}
+    answers = iter([[], ["new"]])
+    calls = []
+
+    async def _ids(base, api_key=None):
+        calls.append(base)
+        return next(answers)
+
+    monkeypatch.setattr(M.S, "query_model_ids", _ids)
+    M._live_slot_cache.clear()
+    assert asyncio.run(M.live_slot(cat, slot="specialist")) is None
+    hit = asyncio.run(M.live_slot(cat, slot="specialist"))
+    assert hit["preset"] == "new"
+    assert len(calls) == 2
+
+
 def test_plan_eviction_skips_remote_slots(monkeypatch):
     import copy as _copy
 

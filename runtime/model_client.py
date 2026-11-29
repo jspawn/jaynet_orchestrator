@@ -145,15 +145,29 @@ def _system_first_for(config: dict, model: str | None) -> bool:
 
 
 def _system_first_messages(messages: list[dict]) -> list[dict]:
-    """One leading system message and defined content on every turn."""
-    system = "\n\n".join(str(m.get("content") or "") for m in messages
-                         if m.get("role") == "system" and m.get("content"))
-    # Flash-Next's template tests `content is iterable` before checking for
-    # none/undefined. Tool-only assistant turns therefore need an empty string,
-    # not the null content returned by the OpenAI streaming assembly.
-    rest = [{**m, "content": "" if m.get("content") is None else m["content"]}
-            for m in messages if m.get("role") != "system"]
-    return ([{"role": "system", "content": system}] if system else []) + rest
+    """Keep the static system prefix intact on strict templates.
+
+    Later system notes stay in their original positions as explicitly marked
+    user notes. Hoisting them into messages[0] would change the rendered prefix
+    whenever the datetime, budget, or guards change, defeating the KV cache.
+    """
+    out = []
+    for i, m in enumerate(messages):
+        content = m.get("content")
+        if m.get("role") == "system":
+            if not content:
+                continue
+            if i == 0:
+                out.append({"role": "system", "content": content})
+            else:
+                out.append({**m, "role": "user",
+                            "content": "[System note]\n" + str(content)})
+            continue
+        # Flash-Next's template tests `content is iterable` before checking for
+        # none/undefined. Tool-only assistant turns therefore need an empty
+        # string, not null content from the OpenAI streaming assembly.
+        out.append({**m, "content": "" if content is None else content})
+    return out
 
 
 def _turn_body(model: str, messages: list[dict], tools_schema: list[dict],
@@ -179,7 +193,8 @@ def _turn_body(model: str, messages: list[dict], tools_schema: list[dict],
     completion cap (live: 2x8192 tokens, empty answer).
 
     `system_first` is a per-preset compatibility mode for strict chat templates:
-    all system directives are merged at index 0 instead of rejected in place.
+    the initial system directive stays at index 0; later system notes become
+    marked user notes instead of being rejected or hoisted into the prefix.
     """
     body: dict = {
         "model": model,

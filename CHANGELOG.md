@@ -5,6 +5,18 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.54.0 — 2026-11-29
+
+- **Stable model prefixes:** ordinary web runs resolve preset context correctly;
+  strict `system_first` templates keep later notes in place, while volatile runtime
+  notes no longer churn the initial system prompt.
+- **Faster routing and delegation:** probe routing slots concurrently, retry failed
+  slot lookups instead of caching them, and back off swap polling. Specialists stay
+  loaded through authored checks and independent review before brain restoration.
+- **Less redundant work:** verified delegates satisfy the final verification
+  contract, and expected-red verification skips its baseline pre-run.
+- **Verification:** 3,025 tests pass, plus all release gates.
+
 ## 1.53.1 — 2026-11-28
 
 - **Runtime regressions:** fix Playwright's synchronous WebSocket connection,

@@ -962,29 +962,46 @@ def test_display_name_whitespace_only_handle_no_crash():
 
 # ---- batch 5: cache-friendly prefix, context-pressure guard, liveness ----
 
-def test_datetime_rides_as_note_before_user_message():
-    # The datetime is the only per-run-varying fragment; it must NOT live in
-    # the system prompt (it would break the server prompt cache for everything
-    # rendered after it — the whole replayed history). It travels as its own
-    # one-line system message right before the user turn.
+def test_volatile_notes_trail_stable_system_prefix():
+    # Workspace, named-skill and datetime notes must NOT live in messages[0]:
+    # their run/chat-specific values would break the server prompt cache.
     rt, seen = _runtime(_Registry([]), [_final("ok")])
     rt.skill_catalog = "SKILLCATALOG"
     asyncio.run(rt.run("hi", extra_system="EXTRASYS",
                        work_root="/tmp/wk"))
     msgs = seen[0]
     sysmsg = msgs[0]["content"]
-    assert "Current date/time" not in sysmsg
-    for marker in ("SKILLCATALOG", "EXTRASYS", "Your workspace"):
-        assert marker in sysmsg, marker
-    # Env-manager doctrine: the model must never improvise `.venv/bin/pip`
-    # (uv-managed venvs have none) — the prompt itself teaches the uv way.
-    assert "uv pip install --python" in sysmsg
-    assert ".venv/bin/pip" in sysmsg          # named as the thing NOT to do
+    assert "SKILLCATALOG" in sysmsg
+    for marker in ("Current date/time", "EXTRASYS", "Your workspace"):
+        assert marker not in sysmsg, marker
+    tail = "\n".join(str(m.get("content") or "") for m in msgs[1:])
+    assert "EXTRASYS" in tail and "Your workspace" in tail
+    # Env-manager doctrine: the model must never improvise `.venv/bin/pip`.
+    assert "uv pip install --python" in tail
+    assert ".venv/bin/pip" in tail            # named as the thing NOT to do
     uidx = next(i for i, m in enumerate(msgs)
                 if m == {"role": "user", "content": "hi"})
     note = msgs[uidx - 1]
     assert note["role"] == "system"
     assert "Current date/time" in note["content"]
+
+
+def test_child_run_id_and_caveman_stay_out_of_static_prefix():
+    rt, seen = _runtime(_Registry([]), [_final("ok"), _final("ok")])
+    rt.config["caveman"] = {"enabled": True, "reasoning": True}
+    root = tempfile.mkdtemp()
+    for rid in ("child-one", "child-two"):
+        asyncio.run(rt.run("work", depth=1, work_root=root, run_id=rid))
+        msgs = seen[-1]
+        assert msgs[0]["content"].startswith("test\n")
+        assert rid not in msgs[0]["content"]
+        workspace = next(m for m in msgs if "Your workspace" in
+                         str(m.get("content") or ""))
+        assert rid in workspace["content"]
+        caveman = next(m for m in msgs if "Caveman reasoning" in
+                       str(m.get("content") or ""))
+        assert caveman["role"] == "system" and msgs.index(caveman) > 0
+    assert seen[0][0] == seen[1][0]
 
 
 def test_datetime_note_stresses_current_year():
@@ -3526,6 +3543,15 @@ def test_verify_delegate_disabled():
     assert not any("Verification check" in m["content"] for m in msgs)
 
 
+def test_verify_delegate_accepts_deterministic_child_verification():
+    """A sandboxed green check returned by the specialist is already proof;
+    do not spend another brain turn and redundant code.check on it."""
+    script = [_tc("specialist.delegate", "{}"), _final("verified fix")]
+    out, msgs = _verify_rt(script, probe=_VerifiedDelegateStub())
+    assert out["status"] == "ok" and out["answer"] == "verified fix"
+    assert not any("Verification check" in m["content"] for m in msgs)
+
+
 def test_delegate_gate_no_escalation_without_brain_gate():
     """Without brain_mode=verify the gate stays soft forever — six inline
     writes, directives appended, nothing rejected: single-surface installs
@@ -3753,8 +3779,8 @@ def test_stuck_delegate_disabled_with_zero(monkeypatch):
 
 
 # ---- stable per-conversation scratch dir (audit #14) ------------------------
-# The system prompt quotes the scratch path in its workspace block; a per-run
-# path there broke the server prompt cache for the whole replayed history.
+# The trailing workspace note quotes the scratch path; the static system prefix
+# stays byte-identical even when a child needs a unique per-run scratch path.
 
 def test_scratch_stable_path_system_prompt_byte_identical(tmp_path):
     """Two consecutive runs in the same chat/work_root must produce a
@@ -3776,20 +3802,24 @@ def test_scratch_stable_path_system_prompt_byte_identical(tmp_path):
     assert not stale.exists() and scratch.is_dir()
     sys1, sys2 = seen[0][0]["content"], seen[1][0]["content"]
     assert sys1 == sys2
-    assert str(scratch) in sys1
+    assert str(scratch) not in sys1
+    assert any(str(scratch) in str(m.get("content") or "") for m in seen[0][1:])
 
 
-def test_scratch_without_work_root_stays_per_run():
+def test_scratch_without_work_root_stays_per_run(monkeypatch):
     """CLI fallback (no work_root): an ephemeral per-run TemporaryDirectory,
     distinct across runs and removed when each run ends."""
+    from runtime import loop as loop_mod
     rt, _ = _runtime(_Registry(["fs.read"]), [_final("a"), _final("b")])
     captured = []
-    orig = rt._system_prompt
+    orig = loop_mod._setup_scratch
 
-    async def spy(**kw):
-        captured.append(kw["run_tmp"])
-        return await orig(**kw)
-    rt._system_prompt = spy
+    def spy(work_root, scratch_key, run_id, depth):
+        path, tmp_obj = orig(work_root, scratch_key, run_id, depth)
+        captured.append(path)
+        return path, tmp_obj
+
+    monkeypatch.setattr(loop_mod, "_setup_scratch", spy)
     assert asyncio.run(rt.run("one"))["status"] == "ok"
     assert asyncio.run(rt.run("two"))["status"] == "ok"
     assert len(captured) == 2 and captured[0] != captured[1]

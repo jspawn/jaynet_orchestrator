@@ -111,7 +111,7 @@ def test_reasoning_budget_local_only():
     assert b["reasoning_budget_tokens"] == 2048
 
 
-def test_system_first_merges_all_system_messages_at_index_zero():
+def test_system_first_preserves_prefix_and_keeps_later_notes_in_place():
     messages = [
         {"role": "system", "content": "base"},
         {"role": "system", "content": "date"},
@@ -127,9 +127,11 @@ def test_system_first_merges_all_system_messages_at_index_zero():
     b = _turn_body("local-preset-flash", messages, TOOLS, None, True, False,
                    system_first=True)
     assert b["messages"] == [
-        {"role": "system", "content": "base\n\ndate\n\nguard"},
+        {"role": "system", "content": "base"},
+        {"role": "user", "content": "[System note]\ndate"},
         {"role": "user", "content": "work"},
         {"role": "assistant", "content": "working"},
+        {"role": "user", "content": "[System note]\nguard"},
         {"role": "assistant", "content": "",
          "tool_calls": [{"id": "call-1", "type": "function",
                          "function": {"name": "code.run", "arguments": "{}"}}]},
@@ -150,5 +152,6 @@ def test_system_first_skips_empty_system_messages():
     ]
     b = _turn_body("local-preset-flash", messages, TOOLS, None, True, False,
                    system_first=True)
-    assert b["messages"][0] == {"role": "system", "content": "base\n\nguard"}
-    assert b["messages"][1] == {"role": "user", "content": "work"}
+    assert b["messages"][0] == {"role": "system", "content": "base"}
+    assert b["messages"][1] == {"role": "user", "content": "[System note]\nguard"}
+    assert b["messages"][2] == {"role": "user", "content": "work"}

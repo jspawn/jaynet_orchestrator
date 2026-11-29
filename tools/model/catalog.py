@@ -100,11 +100,15 @@ async def _live_routes(config: dict) -> list[dict]:
     presets = ((config.get("models") or {}).get("presets") or {})
     rank = {name: i for i, name in enumerate(presets)}
     found: dict[str, dict] = {}
-    for slot_name in _ROUTING_SLOTS:
+
+    async def _probe(slot_name):
         try:
-            slot = await live_slot(config, slot=slot_name)
+            return await live_slot(config, slot=slot_name)
         except Exception:
-            slot = None
+            return None
+
+    slots = await asyncio.gather(*(_probe(name) for name in _ROUTING_SLOTS))
+    for slot_name, slot in zip(_ROUTING_SLOTS, slots, strict=True):
         if not slot or not slot.get("alias"):
             continue
         name = str(slot.get("preset") or "")
@@ -390,8 +394,10 @@ async def live_slot(config: dict, gpu: str | None = None,
     `gpu`, probe the presets occupying that card instead (a preset on "0,1"
     counts as present on both). Returns {preset, serving, strengths, alias},
     or None when the port is down or the served model matches no preset.
-    TTL-cached (~120s), cheap, and never raises — a probe failure is just None.
-    An explicitly empty slot is disabled, not an invitation to probe its GPU.
+    Successful probes are TTL-cached (~120s); failures are retried so a loading
+    model cannot strand its slot behind a cached None. Never raises — a probe
+    failure is just None. An explicitly empty slot is disabled, not an invitation
+    to probe its GPU.
     """
     slots = ((config.get("models") or {}).get("slots") or {})
     if gpu is None and slot in slots and not slots[slot]:
@@ -462,7 +468,10 @@ async def live_slot(config: dict, gpu: str | None = None,
                 break
     except Exception:
         result = None
-    _live_slot_cache[key] = (now, result)
+    if result is not None:
+        _live_slot_cache[key] = (now, result)
+    else:
+        _live_slot_cache.pop(key, None)
     return result
 
 

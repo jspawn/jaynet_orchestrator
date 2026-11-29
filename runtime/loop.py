@@ -2136,7 +2136,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         rs.verify_state = {"attempts": 0, "passed": False,
                         "baseline": (self._snapshot_protected(work_root, verify_spec["protect"])
                                      if verify_spec and verify_spec["protect"] else {})}
-        if verify_spec is not None and verify_spec.get("hook") is None:
+        if verify_spec is not None and verify_spec.get("hook") is None \
+                and verify_spec.get("expected_exit", 0) == 0:
+            # Only the expected-zero contract accepts an identical pre-existing
+            # failure as "not worse". Expected-red phases need no pre-run.
             try:
                 _pre_code, _pre_out = await self._run_verify_command(
                     verify_spec["command"],
@@ -2285,7 +2288,6 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         user turn so only they need a fresh prefill on the next run.
         """
         system_content = await self._system_prompt(
-            extra_system=extra_system, work_root=work_root, run_tmp=run_tmp,
             depth=depth, eff_threshold=st.architect_threshold,
             run_overrides=st.run_overrides, base_system=base_system,
             run_config=run_config)
@@ -2313,6 +2315,28 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 if role == "assistant" and h.get("trajectory"):
                     content = f"{content}\n\n[Tools you ran that turn: {h['trajectory']}]"
                 rs.messages.append({"role": role, "content": content})
+        # Request- and workspace-specific notes trail the replayed history.
+        # Keeping them out of messages[0] makes the gate prompt reusable across
+        # chats and children; strict system-first templates translate these
+        # notes in model_client._system_first_messages.
+        if extra_system:
+            rs.messages.append({"role": "system", "content": extra_system.strip()})
+        if work_root:
+            from runtime.paths import HOME as _ORCH_HOME
+            rs.messages.append({"role": "system", "content": (
+                f"— Your workspace —\nYour files this run live under `{work_root}`. "
+                f"For throwaway scripts/temp files use the scratch dir `{run_tmp}` — NOT a "
+                "bare `/tmp/...` path (that's outside your workspace and will be rejected). "
+                "`fs.*` paths resolve relative to the workspace root — use RELATIVE paths; "
+                "absolute paths outside these two roots are rejected. If you need the "
+                "project's own source, it's in THIS workspace, not the live "
+                f"`{_ORCH_HOME}/…` install tree. `fs.list .` / `fs.find` to orient first. "
+                "Python packages: the env manager here is **uv** and venvs usually have "
+                "NO pip inside — never call `.venv/bin/pip` (it doesn't exist). For a "
+                "project's dependencies use the `code.deps` tool (it drives uv "
+                "correctly); for a one-off, `uv pip install --python <venv-python> "
+                "<pkg>`. Never install into the orchestrator's own runtime venv."
+            )})
         # The per-run datetime rides as its own one-line system message right
         # before the user's turn — NOT in the system prompt — so the volatile
         # fragment sits after the whole cacheable prefix (system + tools +
@@ -2427,27 +2451,27 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                            "type": "thinking"})
         if think:
             # Reasoning compression only earns its prompt tokens when the
-            # model will actually think (voice/trivial runs stay lean).
+            # model will actually think (voice/trivial runs stay lean). Keep it
+            # out of messages[0]: adaptive thinking must not rewrite the prefix.
             from runtime import caveman as _caveman
-            rs.messages[0]["content"] += _caveman.instruction(
-                run_config or self.config, "reasoning")
+            _instruction = _caveman.instruction(
+                run_config or self.config, "reasoning").strip()
+            if _instruction:
+                rs.messages.insert(-1, {"role": "system", "content": _instruction})
         return think
 
-    async def _system_prompt(self, *, extra_system: str | None,
-                             work_root: str | None, run_tmp: Path,
-                             depth: int, eff_threshold: int,
+    async def _system_prompt(self, *, depth: int, eff_threshold: int,
                              run_overrides: dict,
                              base_system: str | None = None,
                              run_config: dict | None = None) -> str:
         """Assemble the system prompt for a run.
 
-        Everything in here is semi-static (base prompt, skill catalog,
-        workspace, gate, specialist slot, location) so the whole system prefix
-        — and the tool schemas the chat template renders with it — stays
-        byte-identical across runs and the server prompt cache keeps hitting.
-        The one per-run-varying fragment (current datetime) is NOT in here; it
-        rides as a separate system message just before the user turn
-        (_datetime_note), so only that line plus the user message re-prefills.
+        Everything in here is reusable (base prompt, skill catalog, gate,
+        specialist slot, location) so the system prefix — and the tool schemas
+        the chat template renders with it — stays byte-identical across runs.
+        Workspace, named-skill and datetime notes are appended later by
+        _assemble_messages, just before the user turn, so they never rewrite
+        this prefix.
 
         base_system (specialist.delegate's worker mode, agent.worker_prompt):
         replace the full gate prompt with a lean worker prompt — the routing
@@ -2475,29 +2499,6 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 {k: v for k, v in self.skills.items() if k not in _ds})
         elif self.skill_catalog:
             system_content += "\n\n" + self.skill_catalog
-        if extra_system:
-            system_content += "\n\n" + extra_system
-        if work_root:
-            # Tell the model its workspace root up front, so it uses relative paths from
-            # turn one instead of guessing an absolute install path (e.g. the
-            # JAYNET_HOME tree) and bouncing off the confinement wall on the
-            # first fs.* call. work_root is stable within a project/chat, so this doesn't
-            # disturb the cacheable prefix across runs in the same conversation.
-            from runtime.paths import HOME as _ORCH_HOME
-            system_content += (
-                f"\n\n— Your workspace —\nYour files this run live under `{work_root}`. "
-                f"For throwaway scripts/temp files use the scratch dir `{run_tmp}` — NOT a "
-                "bare `/tmp/...` path (that's outside your workspace and will be rejected). "
-                "`fs.*` paths resolve relative to the workspace root — use RELATIVE paths; "
-                "absolute paths outside these two roots are rejected. If you need the "
-                "project's own source, it's in THIS workspace, not the live "
-                f"`{_ORCH_HOME}/…` install tree. `fs.list .` / `fs.find` to orient first. "
-                "Python packages: the env manager here is **uv** and venvs usually have "
-                "NO pip inside — never call `.venv/bin/pip` (it doesn't exist). For a "
-                "project's dependencies use the `code.deps` tool (it drives uv "
-                "correctly); for a one-off, `uv pip install --python <venv-python> "
-                "<pkg>`. Never install into the orchestrator's own runtime venv."
-            )
         if depth == 0 and eff_threshold and 1 <= eff_threshold <= 4:
             system_content += (
                 "\n\n— Complexity gate —\nBefore acting, rate this request's "
@@ -2540,8 +2541,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # checks. Each keeps its own failure fallback; task cancellation
                 # still propagates through gather normally.
                 _probe_results = list(await asyncio.gather(
-                    _probe(), _probe("specialist"),
-                    _probe("specialist2"), _probe("specialist3")))
+                    _probe("specialist"), _probe("specialist2"),
+                    _probe("specialist3")))
         except Exception:
             _probe_results = []
         _slot = _probe_results[0] if _probe_results else None
@@ -2560,7 +2561,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             _reg = None
         if _reg:
             _live: dict[str, str] = {}
-            for _s in _probe_results[1:]:
+            for _s in _probe_results:
                 if _s and _s.get("alias"):
                     for _tag in (_s.get("strengths") or []):
                         _live.setdefault(_tag, _s["alias"])

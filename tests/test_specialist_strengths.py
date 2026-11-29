@@ -181,7 +181,7 @@ def test_live_slot_unknown_model_returns_none(monkeypatch):
     assert run(catalog.live_slot(CFG)) is None
 
 
-def test_live_slot_never_raises_and_caches(monkeypatch):
+def test_live_slot_never_raises_and_retries_failures(monkeypatch):
     calls = {"n": 0}
 
     async def boom(base_url, api_key=None):
@@ -189,8 +189,8 @@ def test_live_slot_never_raises_and_caches(monkeypatch):
         raise RuntimeError("probe exploded")
     monkeypatch.setattr(catalog.S, "query_model_ids", boom)
     assert run(catalog.live_slot(CFG)) is None
-    assert run(catalog.live_slot(CFG)) is None   # TTL cache: no second probe
-    assert calls["n"] == 1
+    assert run(catalog.live_slot(CFG)) is None   # loading failures are not cached
+    assert calls["n"] == 2
 
 
 # ---- loop harness (copied from test_loop_regressions.py) ----------------------
@@ -507,7 +507,7 @@ def test_prompt_slot_probes_run_concurrently(monkeypatch):
     rt.config["models"] = {**CFG["models"],
                            "strengths": {"coding": "code synthesis"}}
     asyncio.run(rt.run("hi"))
-    assert max_active == 4
+    assert max_active == 3  # specialist + specialist2 + specialist3; no duplicate
 
 
 def test_prompt_strength_directory_absent_without_registry(monkeypatch):

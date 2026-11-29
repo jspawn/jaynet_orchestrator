@@ -307,7 +307,8 @@ class VerifyDelegateGuard(FinalAnswerGuard):
     delegation gets its final answer bounced once — the specialist's
     report is unverified until proven (live: tb-regex-log delegated twice
     and shipped a regex matching 1/9 dates; code-bugfix checked BEFORE the
-    fix, never after). One-shot; stating why no check applies is an
+    fix, never after). A delegation's deterministic verified=True result already
+    satisfies the contract. One-shot; stating why no check applies is an
     acceptable answer."""
     name = "verify_delegate"
 
@@ -316,7 +317,7 @@ class VerifyDelegateGuard(FinalAnswerGuard):
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
         if self.gctx.depth != 0 or rs.delegate_turn < 0 \
-                or rs.check_turn >= rs.delegate_turn:
+                or rs.check_turn >= rs.delegate_turn or rs.delegate_verified:
             return None
         return Nudge("verify_check", {"delegate_turn": rs.delegate_turn}, (
             "Verification check: you delegated implementation "
