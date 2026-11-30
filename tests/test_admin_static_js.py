@@ -52,6 +52,15 @@ def test_js_referenced_ids_exist():
     assert not missing, f"script references ids with no element: {missing}"
 
 
+def test_process_logs_copy_button():
+    src = ADMIN_JS.read_text(encoding="utf-8")
+    assert 'data-act="copy-logs"' in src
+    assert 'card.querySelector(\'[data-act="copy-logs"]\').onclick=()=>copyProcLogs(name);' in src
+    block = src.split("async function copyProcLogs(name){", 1)[1].split("\n}", 1)[0]
+    assert "navigator.clipboard.writeText(el.textContent)" in block
+    assert 'document.execCommand("copy")' in block
+
+
 def test_preset_catalog_priority_drag_drop_hooks():
     html = ADMIN_HTML.read_text(encoding="utf-8")
     js = ADMIN_JS.read_text(encoding="utf-8")

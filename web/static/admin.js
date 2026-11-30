@@ -1780,6 +1780,7 @@ function renderProcs(data){
           <button class="mini" data-act="start">start</button>
           <button class="proc-log-toggle" data-act="usage" hidden>▸ usage</button>
           <button class="proc-log-toggle" data-act="log">▸ logs</button>
+          <button class="proc-log-toggle" data-act="copy-logs" title="Copy the latest 200 log lines">copy logs</button>
           <span class="proc-stats" id="proc-stats-${name}"></span>
         </div>
         <div class="proc-usage" id="proc-usage-${name}" hidden></div>
@@ -1792,6 +1793,7 @@ function renderProcs(data){
       card.querySelector('[data-act="start"]').onclick=()=>procAction(name,"start");
       card.querySelector('[data-act="usage"]').onclick=()=>toggleProcUsage(name);
       card.querySelector('[data-act="log"]').onclick=()=>toggleProcLog(name);
+      card.querySelector('[data-act="copy-logs"]').onclick=()=>copyProcLogs(name);
       container.appendChild(card);
     }
   }
@@ -1892,6 +1894,24 @@ function toggleProcUsage(name){
   }
   const btn=document.querySelector(`#proc-card-${name} [data-act="usage"]`);
   if(btn) btn.textContent=(el.hidden?"▸":"▾")+" usage";
+}
+async function copyProcLogs(name){
+  const el = document.querySelector("#proc-log-"+name+" pre");
+  if(!el) return;
+  let ok = true;
+  try{ await navigator.clipboard.writeText(el.textContent); }
+  catch(_){
+    // Clipboard API needs a secure context on some browsers; retain the
+    // textarea fallback for LAN HTTP admin access.
+    const ta = document.createElement("textarea");
+    ta.value = el.textContent; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try{ ok = document.execCommand("copy"); }catch(e){ ok = false; }
+    ta.remove();
+  }
+  const n = $("#procNote");
+  if(n){ n.className = "note "+(ok?"ok":"err");
+    n.textContent = ok ? "copied logs for "+name : "copy failed for "+name; }
 }
 function toggleProcLog(name){
   const el = document.querySelector("#proc-log-"+name);
