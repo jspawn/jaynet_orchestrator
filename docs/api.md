@@ -69,6 +69,23 @@ Messages starting with `/` are slash commands (`/goal`, `/compact`, …) and
 also return `{"run_id"}`. `/selftest` shows help without a model;
 `/selftest all|tools|skills|<names…>` starts a scoped agent self-test.
 
+### `POST /api/chat/prewarm` — warm the reusable local prompt prefix
+
+```json
+{"project_id": null, "chat_id": null, "think": true,
+ "architect_threshold": null}
+→ {"ok": true, "status": "started"}       // also: running | cached
+→ {"ok": false, "reason": "busy"}         // also: non-local | offline
+```
+
+Best-effort one-token prefill for the static system prompt and default tool
+schemas. It sends no user/history/workspace content and creates no run, trace,
+chat or budget entry. Cloud and offline models are skipped; an active run or
+model makes it return `busy`. Sending `/api/chat` cancels an in-flight pre-warm.
+The browser debounces calls from New Chat, empty page load, project switches,
+and thinking/architect-threshold changes. `chat_id` is accepted for client
+symmetry but deliberately does not partition the shared prefix cache.
+
 ### `GET /api/stream/{run_id}` — SSE feed of a run
 
 One `event:` frame per event; the stream ends after `run_finish`. A `ping`

@@ -357,7 +357,7 @@ def test_goal_run_hydrates_matching_ledger(tmp_path):
     seed = TodoList()
     seed.apply({"action": "set", "items": [{"title": "step 1"}]})
     seed.save_ledger(str(tmp_path), "crit-1")
-    rt, _ = _todos_rt([
+    rt, seen = _todos_rt([
         _tc("todos", '{"action":"update","id":1,"status":"done"}'),
         _final("progress"),                        # DONE WHEN still open →
         _tc("todos", '{"requirements":[]}'),       # bounce, model drops it
@@ -373,6 +373,9 @@ def test_goal_run_hydrates_matching_ledger(tmp_path):
     snaps = [e["data"] for e in events if e["type"] == "todos"]
     assert snaps[0]["items"][0]["title"] == "step 1"      # hydrated
     assert "[must] DONE WHEN: crit-1" in snaps[0]["requirements"]  # ensured
+    # Compaction-only recovery must not hide the hydrated plan on Turn 1.
+    assert any("step 1" in (m.get("content") or "")
+               and "DONE WHEN: crit-1" in m["content"] for m in seen[0])
     ledger = json.loads((tmp_path / "ledger.json").read_text())
     assert ledger["goal_criterion"] == "crit-1"
 

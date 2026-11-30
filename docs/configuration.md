@@ -38,8 +38,8 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   (`0` = off; `stall_s` catches hung streams instead), plus
   `warn_fraction`, the point where the model is told to checkpoint.
 - **Agent & Verify** — `agent.spawn` nesting depth, sub-agent budgets, the
-  working anchor (`anchor.mode`), todo recovery after compaction
-  (`anchor.todos_reinject: compaction` by default) and the per-turn budget
+  working anchor (`anchor.mode`), persisted Turn-0 exactness/goal seeds and todo
+  recovery after compaction (`anchor.todos_reinject: compaction` by default) and the per-turn budget
   readout (`anchor.budget` — persisted `budget: iteration N/M` notes keep
   later prompts append-only for prefix caches, default on), the bounce cap
   (`agent.max_bounces_per_answer` — a final answer bounces at most N times,

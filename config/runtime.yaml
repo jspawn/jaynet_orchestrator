@@ -541,9 +541,10 @@ agent:
   anchor:
     mode: "off"
     # Todo recovery when the anchor above is off. Ordinary todo updates already
-    # live in the tool transcript; after compaction, append the current list as
-    # a persisted system note so later prompts stay append-only and cacheable.
-    #   "compaction" – default: re-inject only after compaction.
+    # live in the tool transcript; Turn-0 exactness/goal seeds are persisted once,
+    # and after compaction the current list is appended as a persisted system note
+    # so later prompts stay append-only and cacheable.
+    #   "compaction" – default: seed at Turn 0, then re-inject after compaction.
     #   "trailing"   – legacy: own ephemeral trailing system message each turn.
     #   "system"     – legacy: fold into the position-0 system message each turn.
     #   "off"        – no re-injection or compaction survival.

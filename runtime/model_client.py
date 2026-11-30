@@ -349,6 +349,14 @@ class ModelClientMixin:
             self._model_sems[model] = sem
         return sem
 
+    def _mark_model_call(self, model: str) -> None:
+        """Advance per-model prompt activity for pre-warm dedup invalidation."""
+        activity: dict[str, int] | None = getattr(self, "_model_activity", None)
+        if activity is None:
+            activity = {}
+            self._model_activity: dict[str, int] = activity
+        activity[model] = activity.get(model, 0) + 1
+
     def _note_served_model(self, requested: str, served: str) -> None:
         """Ledger entry when the proxy served a turn from a different model
         than requested (silent fallback — the eval bakeoff's invisible
@@ -451,6 +459,7 @@ class ModelClientMixin:
                           _retried_toolcall: bool = False) -> dict:
         """One call to a model via LiteLLM (local brain or a cloud sub-agent)."""
         model = model or self.model
+        self._mark_model_call(model)
         body = _turn_body(model, messages, tools_schema, sampling, think,
                           stream=False, extra_local=self._local_aliases,
                           think_switch=self._think_aliases,
@@ -663,6 +672,7 @@ class ModelClientMixin:
         {message, usage} shape the non-streaming path returns, and asks the proxy
         for usage via stream_options so cost still gets charged."""
         model = model or self.model
+        self._mark_model_call(model)
         body = _turn_body(model, messages, tools_schema, sampling, think,
                           stream=True, extra_local=self._local_aliases,
                           think_switch=self._think_aliases,

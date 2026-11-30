@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.56.0 — 2026-11-30
+
+- **Turn-1 cache pre-warm:** New Chat, empty page loads, project switches and
+  relevant quick-setting changes can warm the static local system/tool prefix.
+  The cache-only request is deduplicated, never uses cloud or busy/offline models,
+  creates no run/history/budget state, and is cancelled immediately on Send.
+- **Seeded requirement visibility:** compaction-mode todo recovery now persists
+  Turn-0 exactness requirements and hydrated `/goal` ledger items immediately,
+  rather than hiding them until compaction or a requirements-gate bounce.
+- **Verification:** 3,049 tests pass, plus all release gates.
+
 ## 1.55.0 — 2026-11-30
 
 - **Prefix-cache preservation:** budget readouts are persisted before each model

@@ -26,6 +26,13 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None       # stable chat id -> per-chat scratch work_root
 
 
+class PrewarmRequest(BaseModel):
+    project_id: str | None = None
+    chat_id: str | None = None
+    think: bool = True
+    architect_threshold: int | None = None
+
+
 class ApproveRequest(BaseModel):
     confirmation_id: str
     approved: bool

@@ -23,7 +23,14 @@ from web import goals as goals_mod
 from web import projects as PJ
 from web import watchdog as watchdog_mod
 from web.ctx import _BUDGET_KEYS
-from web.models import AnswerRequest, ApproveRequest, ChatRequest, VoiceRequest
+from web.models import (
+    AnswerRequest,
+    ApproveRequest,
+    ChatRequest,
+    PrewarmRequest,
+    VoiceRequest,
+)
+from web.prewarm import ChatPrewarmer
 
 
 def _sse_run_events(bus, run_id: str, request: Request, after: int):
@@ -163,6 +170,8 @@ def register(app, s):
     _sweep_outputs_into_project = s._sweep_outputs_into_project
     _promote_chat_to_project = s._promote_chat_to_project
     _sweep_state = {"last": 0.0}
+    prewarmer = ChatPrewarmer(runtime, tasks, users, projects_dir,
+                              _schedule_tool_gate)
 
     # ---- quick-reply fast-path (greetings, thanks, bye) ----
     from runtime.quick_reply import QuickReply
@@ -578,19 +587,7 @@ def register(app, s):
         is_admin = (username == "_token"
                     or bool((users.get(username) or {}).get("is_admin")))
         auto_confirm = bool(auto_confirm) and is_admin
-        disabled = set(users.get_global_disabled_tools())
-        disabled |= _schedule_tool_gate(users, username, is_admin)
-        all_names = [t.name for t in runtime.registry.all()]
-        enabled = [n for n in all_names if n not in disabled]
-        # If the caller sent an explicit tool list, intersect with enabled.
-        # If not (req_tools is None), pass None so the auto-selector can run.
-        # If there are globally disabled tools, pass enabled as the filter.
-        if req_tools is not None:
-            allow = [n for n in req_tools if n in enabled]
-        elif disabled:
-            allow = enabled  # let selector pick from enabled subset
-        else:
-            allow = None     # let selector decide freely
+        allow, disabled = prewarmer.tool_request(username, is_admin, req_tools)
 
         # One-shot impersonator notice (dead-slot auto-clear, see below). Injected
         # just after run_start with a fractional seq: the bus buffer keeps
@@ -625,15 +622,8 @@ def register(app, s):
         # selector gets to choose (req_tools None) — an explicit caller
         # allowlist stays authoritative.
         _force_tools: list[str] = []
-        if project_id and req_tools is None and _wr is not None:
-            from runtime import hooks as _hooks
-            _safe_pid = os.path.basename(project_id)
-            _meta = PJ.read_meta(projects_dir, owner, _safe_pid)
-            if _meta is not None:
-                for _extra in _hooks.fire("project_tools", owner, _safe_pid,
-                                          _meta, _wr):
-                    if isinstance(_extra, (list, tuple)):
-                        _force_tools.extend(str(n) for n in _extra)
+        if req_tools is None and _wr is not None:
+            _force_tools = prewarmer.project_forced_tools(owner, project_id)
         run_budget = _run_budget(username, req_budget)
         # ---- model impersonator (/imp): the user-bound brain override --------
         imp = {} if username == "_token" else users.get_brain_override(username)
@@ -894,8 +884,13 @@ def register(app, s):
             "latency_ms": int((_t.time() - t0) * 1000)})
 
     # ---- chat / stream ----
+    @app.post("/api/chat/prewarm")
+    async def prewarm_chat(req: PrewarmRequest, request: Request):
+        return await prewarmer.prewarm(req, _user(request))
+
     @app.post("/api/chat")
     async def chat(req: ChatRequest, request: Request):
+        prewarmer.cancel()
         run_id = uuid.uuid4().hex
         u = _user(request)
 

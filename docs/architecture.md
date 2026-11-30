@@ -116,10 +116,18 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   at most one working). Every change emits a full-snapshot `todos` SSE event;
   after compaction the loop appends a persisted current-list note
   (`agent.anchor.todos_reinject: compaction` by default), preserving the list
-  without ephemeral per-turn suffixes that break prefix caches. The architect's
+  without ephemeral per-turn suffixes that break prefix caches. Turn-0 exactness
+  requirements and hydrated goal ledgers are also persisted immediately so the
+  first model turn sees them. The architect's
   UNITS become the list
   automatically; only a `todos_sync` child (the architect's executor) drives
   the parent's panel and state — a plain sub-agent's list stays its own.
+- **Turn-1 cache pre-warm** (`runtime/prewarm.py`, `web/routes_run.py`) — New
+  Chat, an empty page load, or a project switch can warm the static system/tool
+  prefix with a one-token local completion. The endpoint never sends history,
+  workspace/user text or cloud calls, creates no chat/trace/budget state, skips
+  busy or offline models, deduplicates by exact request fingerprint and model
+  activity, and is cancelled immediately when a real chat is sent.
 - **Coding flow** (`runtime/context_pack.py`, `tools/code/delegate.py`,
   `tools/agent/architect.py`) — coding sub-agents start oriented: a
   char-budgeted repo map (one line per source file, cached on a tree

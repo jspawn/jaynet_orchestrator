@@ -304,6 +304,16 @@ def test_loop_defaults_to_no_ephemeral_todo_reinjection():
     assert all("TODO LIST" not in (m.get("content") or "") for m in seen[1])
 
 
+def test_loop_persists_turn_zero_seeded_requirements():
+    rt, seen = _todos_rt([_final("verified"), _final("verified")])
+    asyncio.run(rt.run("be exact: what is 2 + 2?", tools=["todos"]))
+    assert any("Exactness demanded" in (m.get("content") or "")
+               for m in seen[0])
+    assert seen[0][-2]["role"] == "system"
+    assert "REQUIREMENTS" in seen[0][-2]["content"]
+    assert seen[0][-1] == {"role": "system", "content": "budget: iteration 1/8"}
+
+
 def test_loop_reinjects_todos_as_trailing_system_when_anchor_off():
     # Legacy opt-in: re-inject the live todo list every model turn.
     rt, seen = _todos_rt([

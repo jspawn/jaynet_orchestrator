@@ -2224,6 +2224,14 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 await emit("todos", rs.budget.iterations,
                            {"items": [],
                             "requirements": list(rs.todo_list.requirements)})
+        if (st.todos_reinject == "compaction"
+                and (rs.todo_list.items or rs.todo_list.requirements)):
+            # Turn-0 seeds are not in any tool transcript yet. Persist them now
+            # so exactness demands and hydrated goal ledgers are visible on the
+            # first turn without reintroducing a cache-breaking ephemeral tail.
+            note = self._build_todos_anchor(rs.todo_list.render())
+            if note is not None:
+                rs.messages.append(note)
 
     def _build_guards(self, ctx, rs, st, emit, *, user_message, depth,
                       eff_model, guards_off, is_admin, admin_only_names,

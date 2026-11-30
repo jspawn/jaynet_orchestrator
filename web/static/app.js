@@ -1316,6 +1316,20 @@ async function loadChat(id){
   syncActive();
   updateSaveBtn(); refreshChats(); persistChat();
 }
+let _prewarmTimer=null;
+function prewarmChat(){
+  clearTimeout(_prewarmTimer);
+  _prewarmTimer=setTimeout(()=>{
+    if(currentRun) return;
+    const raw=$("#aThresh")?.value;
+    const threshold=raw===""||raw==null?null:Number(raw);
+    fetch("/api/chat/prewarm",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({project_id:activeProject?activeProject.id:null,
+        chat_id:chat.cid, think:$("#think")?.checked??true,
+        architect_threshold:Number.isFinite(threshold)?threshold:null})})
+      .catch(()=>{});                       // best-effort cache warming only
+  },300);
+}
 $("#newChatTop").onclick=()=>{
   if(isNarrow()) closeDrawers();
   // Explicit new chat is the ONLY thing that starts fresh. If the current chat was
@@ -1328,6 +1342,7 @@ $("#newChatTop").onclick=()=>{
   syncChatServer();                            // clears the server snapshot too
   setStatus("idle", false); updateSaveBtn(); refreshChats(); renderCtxMeter();
   if(!activeProject) FileUI.refresh();         // reset the per-chat file counter
+  prewarmChat();
 };
 $("#guidedTop").onclick=async()=>{
   if(isNarrow()) closeDrawers();
@@ -1378,7 +1393,7 @@ function syncActive(){
   }
 }
 $("#projActive").addEventListener("click", ()=>{ FileUI.open(); });
-projSelect.onchange=()=>{ syncActive(); saveSettings(); };
+projSelect.onchange=()=>{ syncActive(); saveSettings(); prewarmChat(); };
 $("#newProj").onclick=async()=>{
   const name=await dlgPrompt("New project name:", {yes:"create"}); if(!name) return;
   const p=await (await fetch("/api/projects",{method:"POST",headers:{"content-type":"application/json"},
@@ -2826,8 +2841,10 @@ async function init(){
    "bMaxIter","bWall","bCost","bTok","bSubIter",
    "cCompact","cMaxChars","cKeepLast","cParallel","aPlanMode","aThresh"].forEach(id=>{
     const el=$("#"+id);
-    if(el) el.addEventListener("change", ()=>{ _dirty.add(id); saveSettings(); });
+    if(el) el.addEventListener("change", ()=>{ _dirty.add(id); saveSettings();
+      if(id==="think" || id==="aThresh") prewarmChat(); });
   });
+  if(!chat.turns.length && !activeRun) prewarmChat();
 }
 init();
 
