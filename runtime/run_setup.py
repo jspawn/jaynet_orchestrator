@@ -213,10 +213,9 @@ class RunSettings:
     # transcript — enable once the chat template accepts the placement.
     anchor_mode: str
     todos_reinject: str
-    # Per-turn budget visibility (agent.anchor.budget, default on): the
-    # brain never saw its iteration budget, so it over-verified trivial
-    # answers and over-searched — a one-line used/limit readout rides at
-    # the prompt tail every turn. false = zero injection.
+    # Per-turn budget visibility (agent.anchor.budget, default on): a one-line
+    # used/limit note is persisted before each model turn, keeping subsequent
+    # prompts append-only for prefix caches. false = zero injection.
     anchor_budget: bool
     # Self-managed state file (agent.state_file; CLM adaptation, arxiv
     # 2609.37725): the agent keeps state.md current via fs.* tools; the
@@ -359,9 +358,9 @@ def parse_run_settings(config: dict, *, run_overrides: dict | None,
     _anchor = {**(_ag.get("anchor", {}) or {}),
                **(_profile.get("anchor") or {})}     # §4b: per-model placement
     anchor_mode = _anchor_choice(_anchor.get("mode", "off"))
-    todos_reinject = _anchor_choice(_anchor.get("todos_reinject", "trailing"))
-    if todos_reinject not in ("trailing", "system", "off"):
-        todos_reinject = "trailing"
+    todos_reinject = _anchor_choice(_anchor.get("todos_reinject", "compaction"))
+    if todos_reinject not in ("compaction", "trailing", "system", "off"):
+        todos_reinject = "compaction"
     anchor_budget = bool(_anchor.get("budget", True))
     _sf = _ag.get("state_file", {}) or {}
     state_file_enabled = bool(_sf.get("enabled", False))

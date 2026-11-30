@@ -143,7 +143,7 @@ def test_maybe_compact_emits_detailed_telemetry():
     runtime = AgentRuntime.__new__(AgentRuntime)
     rs = SimpleNamespace(messages=[*_read("r1"), *_read("r2")],
                          pinned=set(), budget=SimpleNamespace(iterations=1))
-    st = SimpleNamespace(compaction=CFG, compaction_every=1)
+    st = SimpleNamespace(compaction=CFG, compaction_every=1, todos_reinject="off")
     events = []
 
     async def emit(kind, iteration, data):

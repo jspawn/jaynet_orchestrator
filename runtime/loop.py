@@ -1451,8 +1451,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         ctx.set_note = lambda text: rs.progress.__setitem__("note", (text or "")[:4000])
         # Harness todo list (the ToDos side panel). The agent maintains it via
         # the todos tool; the loop owns the state, emits a full-snapshot `todos`
-        # event on every change, and re-injects a compact rendering each turn
-        # (see the anchor logic below) so compaction can't take the list away.
+        # event on every change, and appends a persisted rendering after
+        # compaction so the current list survives without cache-breaking tails.
         rs._last_todos_emit = [None]             # no-change → no re-emit (audit C1)
         rs._last_reqs_emit = [None]
         # ctx.todos_update is wired to dctx.todos_update below, next to the
@@ -1558,8 +1558,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                 "turn": rs.budget.iterations})
                 # ---- Model turn (streaming if a UI wants live tokens) ----
                 _turn_tools = [] if rs.wrap_up else rs.tools_schema
-                # Working anchor for THIS call only (never stored):
-                # state file + todos + budget readout, placement config-gated.
+                # Persist the budget note so the next request is a strict
+                # append-only extension of this prompt (hybrid prefix caches
+                # cannot reuse a snapshot whose ephemeral tail disappeared).
+                self._append_budget_note(rs, st.anchor_budget)
+                # Working anchor for THIS call only (never stored): state file
+                # and optional legacy todo re-injection, placement config-gated.
                 _anchor, _anchor_mode = await self._turn_anchor(
                     rs, st, work_root=work_root, goal_text=goal_text)
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
@@ -1936,15 +1940,29 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         stats = _compact_messages_detailed(rs.messages, st.compaction, rs.pinned)
         if stats["compacted"]:
             await emit("compaction", rs.budget.iterations, stats)
+            if (st.todos_reinject == "compaction"
+                    and (rs.todo_list.items or rs.todo_list.requirements)):
+                # The tool transcript already carries ordinary todo updates.
+                # Restore the current list only when compaction may have
+                # removed those updates, and persist the note so later turns
+                # remain append-only.
+                note = self._build_todos_anchor(rs.todo_list.render())
+                if note is not None:
+                    rs.messages.append(note)
+
+    def _append_budget_note(self, rs, enabled: bool) -> None:
+        """Persist this turn's budget note when enabled; later prompts then
+        extend the earlier token stream instead of replacing an ephemeral tail."""
+        if enabled:
+            rs.messages.append(self._build_budget_anchor(rs.budget))
 
     async def _turn_anchor(self, rs, st, *, work_root, goal_text):
         """Assemble this turn's volatile prompt tail (never stored in
-        rs.messages): state-file anchor, todos re-injection, budget readout —
-        placement and enablement come from the RunSettings anchor fields.
+        rs.messages): state-file anchor and optional legacy todos re-injection.
+        Placement comes from the RunSettings anchor fields.
         Returns (anchor_message | None, effective_mode)."""
         anchor_mode = st.anchor_mode
         todos_reinject = st.todos_reinject
-        anchor_budget = st.anchor_budget
         state_file_enabled = st.state_file_enabled
         state_max_chars = st.state_max_chars
         # Working anchor for THIS call only (never stored). Placement is
@@ -1956,19 +1974,23 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             *(await asyncio.to_thread(self._read_state_file,
                                       work_root, state_max_chars)))
             if state_file_enabled else None)
-        _anchor = self._build_anchor(goal_text, rs.progress["note"],
-                                     rs.todo_list.render(),
-                                     state=(_state_anchor
-                                            if anchor_mode != "off" else None))
+        _anchor = self._build_anchor(
+            goal_text, rs.progress["note"],
+            rs.todo_list.render() if todos_reinject != "compaction" else "",
+            state=(_state_anchor if anchor_mode != "off" else None))
         _anchor_mode = anchor_mode
-        if anchor_mode == "off" and (rs.todo_list.items or rs.todo_list.requirements) and todos_reinject != "off":
+        if (anchor_mode == "off"
+                and (rs.todo_list.items or rs.todo_list.requirements)
+                and todos_reinject not in ("off", "compaction")):
             # Anchor off, but a live todo list should still survive
             # compaction: re-inject it alone at the configured
             # placement (agent.anchor.todos_reinject, audit T1).
             _anchor = self._build_todos_anchor(rs.todo_list.render(),
                                                state=_state_anchor)
             _anchor_mode = todos_reinject
-        elif _anchor is None and (rs.todo_list.items or rs.todo_list.requirements) and todos_reinject != "off":
+        elif (_anchor is None
+                and (rs.todo_list.items or rs.todo_list.requirements)
+                and todos_reinject not in ("off", "compaction")):
             # Anchor ON but no goal anchor (empty goal): the list still
             # gets its re-injection, at the anchor's placement (audit T2).
             _anchor = self._build_todos_anchor(rs.todo_list.render(),
@@ -1985,20 +2007,6 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # Anchor ON but empty goal and no todos: the state file
             # rides alone at the anchor's placement.
             _anchor = _state_anchor
-        if anchor_budget:
-            # The budget readout is the most volatile line (changes
-            # every turn), so it goes LAST: inside the anchor body
-            # when one is live at a real placement, standalone at the
-            # trailing slot otherwise.
-            _budget_anchor = self._build_budget_anchor(rs.budget)
-            if _anchor is not None and _anchor_mode != "off":
-                _anchor = {**_anchor, "content":
-                           _anchor["content"] + "\n\n"
-                           + _budget_anchor["content"]}
-            else:
-                _anchor = _budget_anchor
-                if _anchor_mode == "off":
-                    _anchor_mode = "trailing"
         return _anchor, _anchor_mode
 
     async def _finish_run(self, rs, *, run_id, emit, verify_spec,
@@ -2978,10 +2986,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
     @staticmethod
     def _build_todos_anchor(todos: str, state: dict | None = None):
-        """Todos-only re-injection for when the working anchor is off (the
-        default): the live todo list rides as a trailing system message so it
-        survives compaction without folding the goal into the system prompt.
-        The agent's state.md (agent.state_file) rides alongside when present."""
+        """Todos-only note for legacy per-turn placement or persisted
+        post-compaction recovery when the working anchor is off. The agent's
+        state.md (agent.state_file) rides alongside for legacy placement."""
         if not todos and not state:
             return None
         body = ""
@@ -3043,11 +3050,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
     def _build_budget_anchor(budget):
         """Iteration-budget readout (agent.anchor.budget, default on): one
         line — "budget: iteration 3/8" (used/limit; just the used count when
-        the run is uncapped) — rebuilt each turn from the live Budget, never
-        persisted into the transcript, so it survives compaction by
-        construction. The caller places it: last inside the working anchor
-        when the anchor is on, standalone at the trailing re-injection slot
-        otherwise (the state_file/todos pattern)."""
+        the run is uncapped). The caller persists it before each model turn,
+        making the next prompt append-only and preserving cache snapshots."""
         used = int(budget.iterations)
         limit = int(budget.max_iterations or 0)
         line = (f"budget: iteration {used}/{limit}" if limit

@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.55.0 — 2026-11-30
+
+- **Prefix-cache preservation:** budget readouts are persisted before each model
+  turn, and todos default to persisted post-compaction recovery instead of
+  cache-breaking ephemeral tails. Legacy trailing/system todo modes remain available.
+- **DaisyRose retries:** the companion Saber template keeps the leading reasoning
+  header constant when thinking is disabled; only the generation suffix changes.
+- **Admin processes:** copy the latest 200 process log lines with one click,
+  including a clipboard fallback for LAN HTTP access.
+- **Verification:** 3,043 tests pass, plus all release gates.
+
 ## 1.54.4 — 2026-11-30
 
 - **Catalog freshness:** regenerate the tool catalog so `web.request` reflects

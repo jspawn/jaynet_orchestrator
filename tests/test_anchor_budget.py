@@ -1,13 +1,11 @@
-"""Per-turn budget visibility (agent.anchor.budget, default on): the brain
-never saw its iteration budget, so it over-verified trivial answers and
-over-searched — the eval-flake class this fixes. A one-line readout
-("budget: iteration 3/8", used/limit; just the used count when uncapped)
-rides at the prompt tail every turn: inside the working anchor when
-anchor.mode is on, standalone at the todos re-injection slot otherwise.
-Rebuilt per turn, never persisted, survives compaction by construction.
-Loop-level tests use the fake-model harness (convention: the scaffolding
-helpers are copied from test_loop_regressions, not shared)."""
+"""Per-turn budget visibility (agent.anchor.budget, default on): a one-line
+readout ("budget: iteration 3/8", used/limit; just the used count when
+uncapped) is persisted before every model turn. Later prompts extend earlier
+ones append-only, preserving hybrid prefix-cache snapshots. Loop-level tests
+use the fake-model harness (convention: scaffolding helpers are copied from
+test_loop_regressions, not shared)."""
 import asyncio
+import copy
 import json
 
 from runtime.loop import AgentRuntime, _compact_messages
@@ -111,7 +109,7 @@ def _runtime(registry, script):
     seen = []
 
     async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
-        seen.append(messages)
+        seen.append(copy.deepcopy(messages))
         return {"message": turns.pop(0), "usage": {}}
     rt._model_turn = fake_turn
     return rt, seen
@@ -137,7 +135,7 @@ def test_build_budget_anchor_unlimited_shows_used_only():
 
 # ---- loop-level behavior ----
 
-def test_budget_line_trailing_each_turn_with_right_counts(tmp_path):
+def test_budget_line_persisted_each_turn_with_right_counts(tmp_path):
     rt, seen = _runtime(_Registry(["fs.read"]),
                         [_tc("fs.read", "{}"), _final("done")])
     out = asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
@@ -149,13 +147,13 @@ def test_budget_line_trailing_each_turn_with_right_counts(tmp_path):
         assert last["content"].endswith(f"{MARK} {i}/8")
 
 
-def test_budget_line_never_persisted(tmp_path):
+def test_budget_line_is_append_only(tmp_path):
     rt, seen = _runtime(_Registry(["fs.read"]),
                         [_tc("fs.read", "{}"), _final("done")])
     asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
-    # Turn 2's transcript (everything before the trailing injection) carries
-    # no budget line from turn 1.
-    assert all(MARK not in (m.get("content") or "") for m in seen[1][:-1])
+    # Turn 2 starts with the exact Turn 1 prompt, including its budget note.
+    assert seen[1][:len(seen[0])] == seen[0]
+    assert sum(MARK in (m.get("content") or "") for m in seen[1][:-1]) == 1
 
 
 def test_budget_line_unlimited_config(tmp_path):
@@ -174,21 +172,20 @@ def test_budget_line_absent_when_disabled(tmp_path):
     assert all(MARK not in c for c in flat)
 
 
-def test_budget_line_rides_inside_working_anchor(tmp_path):
-    """anchor.mode on: the readout is appended inside the working-anchor
-    body at the anchor's placement — the state_file/todos pattern."""
+def test_budget_line_stays_persisted_with_working_anchor(tmp_path):
+    """anchor.mode on: the working anchor remains ephemeral; the budget note
+    stays in the persisted transcript immediately before it."""
     rt, seen = _runtime(_Registry(["fs.read"]), [_final("done")])
     rt.config["agent"] = {"anchor": {"mode": "trailing"}}
     asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
-    last = seen[0][-1]
-    assert "Working anchor" in last["content"]
-    assert last["content"].endswith(f"{MARK} 1/8")
+    assert "Working anchor" in seen[0][-1]["content"]
+    assert seen[0][-2]["content"] == f"{MARK} 1/8"
+    assert MARK not in seen[0][-1]["content"]
 
 
 def test_budget_line_survives_compaction(tmp_path):
-    """A big tool result gets stubbed by _compact_messages; the budget
-    readout rides outside the transcript, so the next turn still ends with
-    it, freshly rebuilt (survival by construction)."""
+    """A big tool result gets stubbed by _compact_messages; persisted budget
+    notes are system messages and remain untouched."""
     rt, seen = _runtime(_Registry([], real={"x.big": _BigTool()}),
                         [_tc("x.big", "{}"), _final("done")])
     rt.config["compaction"] = {"enabled": True, "max_result_chars": 100,
@@ -204,11 +201,11 @@ def test_budget_line_survives_compaction(tmp_path):
 
 def test_compact_messages_never_touches_the_readout():
     """Unit belt-and-braces: compaction only stubs role=tool messages, so a
-    trailing budget anchor in the call list is never eligible."""
+    persisted budget note is never eligible."""
     msgs = [{"role": "system", "content": "SYS"},
             {"role": "tool", "name": "t", "content": "y" * 3000}]
     anchor = AgentRuntime._build_budget_anchor(_Budget(2, 8))
-    call = AgentRuntime._apply_anchor(msgs, anchor, "trailing")
+    call = msgs + [anchor]
     assert _compact_messages(call, {"enabled": True, "max_result_chars": 100,
                                     "keep_last": 0}) == 1
     assert call[-1] is anchor and call[-1]["content"] == f"{MARK} 2/8"

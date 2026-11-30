@@ -1,12 +1,13 @@
 """Harness todo list: the TodoList state manager, the todos tool, loop wiring
-(todos SSE event + per-turn re-injection when the working anchor is off), the
-child-run snapshot forward, and the architect's UNITS parser."""
+(todos SSE event + persisted post-compaction recovery by default, with legacy
+per-turn placements), child snapshots, and the architect's UNITS parser."""
 import asyncio
+import copy
 
 from runtime.loop import AgentRuntime, _child_progress_fwd
 from runtime.selector import ToolSelector
 from runtime.todos import MAX_ITEMS, TodoList
-from runtime.tool_base import ToolContext
+from runtime.tool_base import ToolContext, ToolResult
 from tools.agent.architect import _parse_units
 from tools.agent.todos import TodosTool
 
@@ -32,6 +33,21 @@ class _StubTool:
     def to_openai_schema(self):
         return {"type": "function", "function": {"name": self.name, "description": "",
                                                  "parameters": {}}}
+
+
+class _BigTool:
+    private = False
+    name = "x.big"
+
+    def needs_confirmation(self, args, ctx):
+        return False
+
+    def to_openai_schema(self):
+        return {"type": "function", "function": {"name": self.name, "description": "",
+                                                 "parameters": {}}}
+
+    async def execute(self, args, ctx):
+        return ToolResult(status="ok", result={"blob": "z" * 5000})
 
 
 class _Registry:
@@ -91,7 +107,7 @@ def _runtime(registry, script):
     seen = []
 
     async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
-        seen.append(messages)
+        seen.append(copy.deepcopy(messages))
         return {"message": turns.pop(0), "usage": {}}
     rt._model_turn = fake_turn
     return rt, seen
@@ -279,19 +295,46 @@ def test_loop_emits_todos_snapshot_events():
     assert snaps[1][0]["status"] == "working"
 
 
-def test_loop_reinjects_todos_as_trailing_system_when_anchor_off():
-    # Default anchor.mode is off: the live todo list still rides every model
-    # turn as a trailing system message so compaction can't take it away.
+def test_loop_defaults_to_no_ephemeral_todo_reinjection():
     rt, seen = _todos_rt([
         _tc("todos", '{"action":"set","items":[{"title":"write tests"}]}'),
         _final("done")])
     asyncio.run(rt.run("do a thing", tools=["todos"]))
     assert len(seen) == 2
+    assert all("TODO LIST" not in (m.get("content") or "") for m in seen[1])
+
+
+def test_loop_reinjects_todos_as_trailing_system_when_anchor_off():
+    # Legacy opt-in: re-inject the live todo list every model turn.
+    rt, seen = _todos_rt([
+        _tc("todos", '{"action":"set","items":[{"title":"write tests"}]}'),
+        _final("done")])
+    rt.config["agent"] = {"anchor": {"mode": "off", "todos_reinject": "trailing"}}
+    asyncio.run(rt.run("do a thing", tools=["todos"]))
+    assert len(seen) == 2
     tail = seen[1][-1]
     assert tail["role"] == "system" and "TODO LIST" in tail["content"]
     assert "1 [pending] write tests" in tail["content"]
-    # The anchor is per-call only — never persisted into the transcript.
+    # The legacy anchor is per-call only — never persisted into the transcript.
     assert seen[0] is not seen[1]
+
+
+def test_loop_persists_todos_only_after_compaction():
+    rt, seen = _todos_rt([
+        _tc("todos", '{"action":"set","items":[{"title":"write tests"}]}'),
+        _tc("x.big", "{}"), _final("done")])
+    rt.registry = _Registry(["todos", "x.big"],
+                            real={"todos": TodosTool(), "x.big": _BigTool()})
+    rt.selector = ToolSelector(rt.registry, rt.config)
+    rt.config["compaction"] = {"enabled": True, "max_result_chars": 100,
+                               "keep_last": 0, "every": 1}
+    asyncio.run(rt.run("do a thing", tools=["todos", "x.big"]))
+    assert len(seen) == 3
+    assert all("TODO LIST" not in (m.get("content") or "") for m in seen[0])
+    for turn, call in enumerate(seen[1:], start=2):
+        assert "TODO LIST" in call[-2]["content"]
+        assert "1 [pending] write tests" in call[-2]["content"]
+        assert call[-1]["content"] == f"budget: iteration {turn}/8"
 
 
 def test_build_anchor_includes_todos_section():
@@ -389,7 +432,7 @@ def test_anchor_on_empty_goal_still_reinjects_todos():
     rt, seen = _todos_rt([
         _tc("todos", '{"action":"set","items":[{"title":"a"}]}'),
         _final("done")])
-    rt.config["agent"] = {"anchor": {"mode": "system"}}
+    rt.config["agent"] = {"anchor": {"mode": "system", "todos_reinject": "trailing"}}
     asyncio.run(rt.run("", tools=["todos"]))
     assert any("TODO LIST" in (m["content"] or "") for m in seen[1]
                if m["role"] == "system")

@@ -277,7 +277,7 @@ class SkillAutoloadConfig(_Section):
 
 class AnchorConfig(_Section):
     mode: str = "off"
-    todos_reinject: str = "trailing"
+    todos_reinject: str = "compaction"
     budget: bool = True
 
 

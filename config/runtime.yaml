@@ -540,24 +540,18 @@ agent:
   #                cache) but needs a template that accepts a system message last.
   anchor:
     mode: "off"
-    # Where the live todo list (todos tool) is re-injected each turn when the
-    # anchor above is off — the list is the agent's plan, so it gets compaction
-    # protection even on the plain transcript. Same placement tradeoffs:
-    #   "trailing" – default: own trailing system message, cheap, but needs a
-    #                template that accepts a system message last (the shipped
-    #                qwen3.6 template does).
-    #   "system"   – folded into the position-0 system message: safe on ANY
-    #                template, costs a re-prefill per turn.
-    #   "off"      – no re-injection: the list lives only in the transcript
-    #                and the ToDos panel (no compaction survival).
-    # When anchor.mode is on, the list always rides inside the anchor instead.
-    todos_reinject: "trailing"
-    # Show the brain its iteration budget every turn — a one-line
-    # "budget: iteration 3/8" readout at the prompt tail (inside the working
-    # anchor when anchor.mode is on, standalone at the todos re-injection
-    # slot otherwise; rebuilt per turn, never persisted, survives
-    # compaction). Fixes the over-verify/over-search flake class: the brain
-    # can't pace itself against a budget it never sees. false = no injection.
+    # Todo recovery when the anchor above is off. Ordinary todo updates already
+    # live in the tool transcript; after compaction, append the current list as
+    # a persisted system note so later prompts stay append-only and cacheable.
+    #   "compaction" – default: re-inject only after compaction.
+    #   "trailing"   – legacy: own ephemeral trailing system message each turn.
+    #   "system"     – legacy: fold into the position-0 system message each turn.
+    #   "off"        – no re-injection or compaction survival.
+    todos_reinject: "compaction"
+    # Show the brain its iteration budget every turn as a persisted one-line
+    # "budget: iteration 3/8" note. Each note remains in the transcript, so the
+    # next prompt extends the previous one without breaking prefix-cache reuse.
+    # false = no injection.
     budget: true
   # Self-managed state file (an adaptation of the CLM paper — Context Language
   # Models, arxiv 2609.37725): the agent maintains state.md in its workspace

@@ -5,6 +5,7 @@ compaction. Config-gated (default off): no file / disabled flag = zero
 injection. Loop-level tests use the fake-model harness (convention: the
 scaffolding helpers are copied from test_loop_regressions, not shared)."""
 import asyncio
+import copy
 import json
 
 from runtime.loop import _DEFAULT_STATE_FILE_INSTRUCTIONS, AgentRuntime, _compact_messages
@@ -108,7 +109,7 @@ def _runtime(registry, script):
     seen = []
 
     async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
-        seen.append(messages)
+        seen.append(copy.deepcopy(messages))
         return {"message": turns.pop(0), "usage": {}}
     rt._model_turn = fake_turn
     return rt, seen
@@ -185,8 +186,8 @@ def test_file_content_injected_at_trailing_position(tmp_path):
         last = call[-1]
         assert last["role"] == "system" and HEADER in last["content"]
         assert "GOAL: ship it" in last["content"]
-    # Trailing = after the last transcript message (the tool result).
-    assert seen[1][-2].get("role") == "tool"
+    # Trailing = after the tool result and its persisted budget note.
+    assert seen[1][-3].get("role") == "tool"
     # The injection is never persisted into the transcript…
     assert all(HEADER not in (m["content"] or "") for m in seen[1][:-1])
 
@@ -205,10 +206,11 @@ def test_injection_re_read_each_turn(tmp_path):
         return content, truncated
     rt._read_state_file = editing_read
     asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
-    # The agent.anchor.budget readout (default on) trails the state content
-    # in the same injection — assert the state tail lands just before it.
-    assert "\nv1\n\nbudget: iteration" in seen[0][-1]["content"]
-    assert "\nv2\n\nbudget: iteration" in seen[1][-1]["content"]
+    # The persisted budget note precedes the ephemeral state-file anchor.
+    assert seen[0][-1]["content"].endswith("\nv1")
+    assert seen[1][-1]["content"].endswith("\nv2")
+    assert "budget: iteration" in seen[0][-2]["content"]
+    assert "budget: iteration" in seen[1][-2]["content"]
 
 
 def test_over_max_chars_capped_and_noted(tmp_path):
@@ -217,9 +219,10 @@ def test_over_max_chars_capped_and_noted(tmp_path):
     asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
     last = seen[0][-1]
     assert HEADER in last["content"] and "TRUNCATED" in last["content"]
-    # "-NEW" is the kept tail of the state content; the agent.anchor.budget
-    # readout (default on) trails it in the same injection.
-    assert "-NEW\n\nbudget: iteration" in last["content"]
+    # "-NEW" is the kept tail of the state content; the persisted budget note
+    # immediately precedes this ephemeral anchor.
+    assert last["content"].endswith("-NEW")
+    assert "budget: iteration" in seen[0][-2]["content"]
     assert "OLD-" not in last["content"]
 
 
@@ -235,15 +238,15 @@ def test_injection_survives_compact_messages(tmp_path):
                                "keep_last": 0, "every": 1}
     asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
     assert len(seen) == 2
-    tool_msg = seen[1][-2]
+    tool_msg = seen[1][-3]
     assert tool_msg.get("role") == "tool"
     assert '"__compacted__"' in tool_msg["content"]     # the stub happened
     assert "z" * 5000 not in json.dumps(seen[1][:-1])   # transcript shrunk
     last = seen[1][-1]
-    # The agent.anchor.budget readout (default on) trails the state content
-    # in the same injection.
+    # The persisted budget note immediately precedes the state-file anchor.
     assert HEADER in last["content"]
-    assert "STATE-BODY\n\nbudget: iteration" in last["content"]
+    assert last["content"].endswith("STATE-BODY")
+    assert "budget: iteration" in seen[1][-2]["content"]
 
 
 def test_compact_messages_never_touches_the_injection():

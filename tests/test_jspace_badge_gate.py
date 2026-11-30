@@ -12,6 +12,7 @@ place latches the gate open for the rest of the run. Loop-level tests
 use the fake-model harness (convention: the scaffolding helpers are
 copied from test_loop_regressions, not shared)."""
 import asyncio
+import copy
 
 from runtime.loop import AgentRuntime, _jspace_ledger_target
 from runtime.selector import ToolSelector
@@ -129,7 +130,7 @@ def _runtime(registry, script):
     seen = []
 
     async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
-        seen.append(messages)
+        seen.append(copy.deepcopy(messages))
         return {"message": turns.pop(0), "usage": {}}
     rt._model_turn = fake_turn
     return rt, seen
