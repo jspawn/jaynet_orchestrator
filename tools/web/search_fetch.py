@@ -145,11 +145,18 @@ _THIN_HINT = ("content looks thin — if the page is JS-heavy (app, dashboard, "
 # (cf-challenge/anubis often live only in the page's scripts).
 _BOT_WALL_RE = re.compile(
     r"making sure you.?re not a bot|anubis|proof[- ]of[- ]work|"
-    r"just a moment|checking your browser|cf-challenge|attention required",
+    r"just a moment|nur einen moment|un instant|un momento|"
+    r"checking your browser|sicherheits[uü]berpr[uü]fung|"
+    r"verify you are human|enable javascript and cookies|"
+    r"cf-challenge|attention required",
     re.IGNORECASE)
 _BOT_WALL_HINT = ("looks like a bot-wall challenge page (proof-of-work / "
                   "browser check) — retry once with js=true (the headless "
                   "browser can pass JS challenges)")
+_RENDER_BOT_WALL_HINT = (
+    "site returned a bot-wall / security challenge even in the headless "
+    "browser — do not retry this URL; try another source from web.search"
+)
 
 
 def _page(text: str, cap: int, offset: int) -> tuple[str, bool, str | None]:
@@ -580,14 +587,48 @@ class WebFetch(Tool):
         return body.decode("utf-8", "replace")
 
 
+_PARA_BREAK_TOKEN = "JAYNETPARABREAK9X"
+_P_CLOSE_NEXT_BLOCK_RE = re.compile(
+    r"</p\s*>(?=\s*<(?:p|div|blockquote|pre|h[1-6]|ul|ol)\b)",
+    re.IGNORECASE,
+)
+_DOUBLE_BR_RE = re.compile(r"<br\s*/?>(?:[ \t\r\n]*<br\s*/?>)+", re.IGNORECASE)
+_SINGLE_BR_NO_NL_RE = re.compile(r"<br\s*/?>(?![ \t\r]*\n)", re.IGNORECASE)
+_PARA_TOKEN_LINE_RE = re.compile(rf"[ \t]*{_PARA_BREAK_TOKEN}[ \t]*")
+_EXCESS_BLANK_RE = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
+
+
+def _mark_paragraph_breaks(html: str) -> str:
+    """Insert a unique paragraph-break sentinel between adjacent block/stanza
+    boundaries so trafilatura does not collapse </p><p> and <br><br> into the
+    same single newline as an intra-stanza <br>."""
+    marked = _P_CLOSE_NEXT_BLOCK_RE.sub(
+        f"</p>\n<p>{_PARA_BREAK_TOKEN}</p>\n", html)
+    marked = _DOUBLE_BR_RE.sub(f"<br>\n{_PARA_BREAK_TOKEN}<br>\n", marked)
+    return _SINGLE_BR_NO_NL_RE.sub("<br>\n", marked)
+
+
+def _restore_paragraph_breaks(text: str) -> str:
+    """Turn the paragraph-break sentinel back into blank lines without
+    disturbing leading indentation (spaces/NBSPs) on real content lines."""
+    restored = _PARA_TOKEN_LINE_RE.sub("\n\n", text)
+    return _EXCESS_BLANK_RE.sub("\n\n", restored).strip()
+
+
 def extract_main_text(html: str) -> str | None:
     """trafilatura main-content extraction: the article body without nav,
-    footer, sidebars, cookie banners. favor_recall — we'd rather keep a bit
-    of noise than drop real content; None (→ caller falls back to the plain
-    tag-strip) only when no main content is found at all. Sync + CPU-bound —
-    call via asyncio.to_thread."""
+    footer, sidebars, cookie banners. Preserves paragraph/stanza blank-line
+    breaks (</p><p>, <br><br>) distinctly from single line breaks (<br>).
+    favor_recall — we'd rather keep a bit of noise than drop real content;
+    None (→ caller falls back to the plain tag-strip) only when no main
+    content is found at all. Sync + CPU-bound — call via asyncio.to_thread."""
     try:
-        return trafilatura.extract(html, include_comments=False,
+        preserve = _PARA_BREAK_TOKEN not in html
+        src = _mark_paragraph_breaks(html) if preserve else html
+        text = trafilatura.extract(src, include_comments=False,
                                    favor_recall=True) or None
+        if text and preserve:
+            text = _restore_paragraph_breaks(text) or None
+        return text
     except Exception:
         return None

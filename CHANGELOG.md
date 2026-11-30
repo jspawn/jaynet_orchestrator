@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.56.1 — 2026-11-30
+
+- **Judge recovery:** retries after empty or truncated judge output disable local
+  thinking and keep the active fallback alias, so the verdict JSON gets its budget.
+- **Computation recovery:** tool-less cap-outs and just-reply nudges now direct
+  exact work to `code.check` instead of discouraging the required tool call.
+- **Web evidence:** extraction preserves paragraph/stanza breaks and indentation;
+  localized bot walls are flagged after fetch and browser rendering.
+- **Verification:** 3,057 tests pass, plus all release gates.
+
 ## 1.56.0 — 2026-11-30
 
 - **Turn-1 cache pre-warm:** New Chat, empty page loads, project switches and

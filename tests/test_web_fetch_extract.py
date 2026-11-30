@@ -86,3 +86,80 @@ def test_execute_trafilatura_not_installed(monkeypatch, _no_ssrf):
     res = _fetch(_BOILER_HTML)
     assert res.status == "ok"
     assert res.result["via"] == "direct"
+
+
+def test_extract_main_text_preserves_stanza_breaks_and_indentation():
+    """Paragraph/stanza boundaries (</p><p> and <br><br>) stay blank lines
+    distinct from intra-stanza <br>, while keeping NBSP indentation intact."""
+    poem_p = (
+        "<html><body><nav>Home | Poems</nav><article><h1>Father Son</h1>\n"
+        "<p>I have not ever seen my father's grave.<br>\n"
+        "Not that his judgment eyes have been forgotten<br>\n"
+        "nor his great hands' print on our evening doorknobs</p>\n"
+        "<p>\u00a0\u00a0\u00a0\u00a0one half turn each night<br>\n"
+        "\u00a0\u00a0\u00a0\u00a0and he would come</p>\n"
+        "<p>Each week a different woman passes his grave<br>\n"
+        "and remembers the silence of his house.</p>\n"
+        "</article><footer>Copyright 2026</footer></body></html>"
+    )
+    text = sf.extract_main_text(poem_p)
+    assert text is not None
+    assert "evening doorknobs\n\n\u00a0\u00a0\u00a0\u00a0one half turn each night\n" in text
+    assert "\u00a0\u00a0\u00a0\u00a0and he would come\n\nEach week a different woman" in text
+    assert "Copyright" not in text
+
+    poem_br = (
+        "<html><body><article><h1>Father Son and Holy Ghost</h1>\n"
+        "<p>I have not ever seen my father's grave.<br>\n"
+        "Not that his judgment eyes have been forgotten<br>\n"
+        "nor his great hands' print on our evening doorknobs<br><br>\n"
+        "\u00a0\u00a0\u00a0\u00a0one half turn each night<br>\n"
+        "\u00a0\u00a0\u00a0\u00a0and he would come<br><br>\n"
+        "Each week a different woman passes his grave<br>\n"
+        "and remembers the silence of his house.</p>\n"
+        "</article></body></html>"
+    )
+    text_br = sf.extract_main_text(poem_br)
+    assert text_br is not None
+    assert "evening doorknobs\n\n\u00a0\u00a0\u00a0\u00a0one half turn each night\n" in text_br
+    assert "\u00a0\u00a0\u00a0\u00a0and he would come\n\nEach week a different woman" in text_br
+
+
+def test_web_fetch_detects_localized_bot_wall(monkeypatch, _no_ssrf):
+    """Non-English Cloudflare interstitials (German 'Nur einen Moment') must
+    still trip the bot-wall detector instead of returning silent status=ok."""
+    cf_de = (
+        "<html><head><title>Nur einen Moment…</title></head><body>"
+        "<article><p>Nur einen Moment… www.example.org "
+        "Sicherheitsüberprüfung wird durchgeführt. " + ("x" * 600) +
+        "</p></article></body></html>"
+    )
+    _serve(monkeypatch, cf_de)
+    res = _fetch(cf_de)
+    assert res.status == "ok"
+    assert res.result.get("thin") is True
+    assert "js=true" in (res.result.get("hint") or "")
+
+
+def test_web_render_detects_bot_wall(monkeypatch):
+    """When headless rendering (web.fetch js=true) still lands on a bot wall,
+    flag it as thin and direct the model to another source instead of retrying."""
+    from tools.browser import session
+    from tools.web import render as wr
+
+    async def ok_ssrf(host):
+        return None
+
+    async def fake_render(bcfg, url, **kw):
+        html = ("<html><title>Nur einen Moment…</title><body>"
+                "Sicherheitsüberprüfung wird durchgeführt. " + ("x" * 600) +
+                "</body></html>")
+        return html, "Nur einen Moment…"
+
+    monkeypatch.setattr(wr, "ssrf_refusal", ok_ssrf)
+    monkeypatch.setattr(session, "render_html", fake_render)
+    res = asyncio.run(wr.WebRender().execute(
+        {"url": "https://www.poetryfoundation.org/poems/46462"}, _Ctx()))
+    assert res.status == "ok"
+    assert res.result.get("thin") is True
+    assert "another source" in (res.result.get("hint") or "")

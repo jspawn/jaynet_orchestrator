@@ -661,6 +661,100 @@ def test_judge_reports_truncation_distinctly(monkeypatch):
     assert "content head:" in out["notes"]   # the cut-off blob is recorded
 
 
+def test_judge_retries_empty_cap_with_thinking_off(monkeypatch):
+    """When a local thinking judge burns the entire token cap with empty
+    content, the retry passes think=False and drops the blank assistant turn
+    so it emits the compact JSON verdict directly (live: gaia-e142056d)."""
+    calls = []
+
+    async def cap_then_ok(cfg, alias, messages, **kw):
+        calls.append((alias, len(messages), kw.get("think")))
+        if len(calls) == 1:
+            return {"status": "ok", "model_name": "local-specialist",
+                    "cost_usd": 0.0, "tokens": 12000, "error": None,
+                    "finish_reason": "length", "content": ""}
+        return {"status": "ok", "model_name": "local-specialist",
+                "cost_usd": 0.0, "tokens": 200, "error": None,
+                "finish_reason": "stop",
+                "content": '{"pass": false, "score": 2, "notes": "wrong math",'
+                           ' "classification": "model"}'}
+
+    monkeypatch.setattr(eval_runner, "_model_text", cap_then_ok)
+    cfg = eval_runner.config({"eval": {"judge_model": eval_runner._FALLBACK_ALIAS}})
+    out = run(eval_runner._judge({}, cfg, _case(), [_turn()], [], None))
+    assert out["error"] is None and out["notes"] == "wrong math"
+    assert calls == [
+        (eval_runner._FALLBACK_ALIAS, 2, None),
+        (eval_runner._FALLBACK_ALIAS, 2, False),
+    ]
+
+
+def test_judge_fallback_after_truncation_disables_thinking(monkeypatch):
+    """When a primary cloud judge truncates on both attempts, the fallback call
+    to local-specialist runs with think=False so it does not re-burn the cap."""
+    calls = []
+
+    async def cloud_cut_local_ok(cfg, alias, messages, **kw):
+        calls.append((alias, kw.get("think")))
+        if alias == eval_runner._FALLBACK_ALIAS:
+            return {"status": "ok", "model_name": "local-27b", "cost_usd": 0.0,
+                    "tokens": 150, "error": None, "finish_reason": "stop",
+                    "content": '{"pass": false, "score": 1, "notes": "ok",'
+                               ' "classification": "model"}'}
+        return {"status": "ok", "model_name": "glm-5.2", "cost_usd": 0.0,
+                "tokens": 12000, "error": None, "finish_reason": "length",
+                "content": ""}
+
+    monkeypatch.setattr(eval_runner, "_model_text", cloud_cut_local_ok)
+    cfg = eval_runner.config({"eval": {"judge_model": "glm-5.2"}})
+    out = run(eval_runner._judge({}, cfg, _case(), [_turn()], [], None))
+    assert out["error"] is None and out["score"] == 1
+    assert calls == [
+        ("glm-5.2", None),
+        ("glm-5.2", False),
+        (eval_runner._FALLBACK_ALIAS, False),
+    ]
+
+
+def test_model_text_sends_think_kwarg_only_for_local(monkeypatch):
+    """_model_text forwards chat_template_kwargs only for local-* aliases,
+    never for cloud models (which reject unknown params)."""
+    sent = []
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    "choices": [{"finish_reason": "stop",
+                                 "message": {"content": "{}"}}]}
+
+    class _Client:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            sent.append(json)
+            return _Resp()
+
+    monkeypatch.setattr(eval_runner.httpx, "AsyncClient", _Client)
+    run(eval_runner._model_text(
+        {}, "local-specialist", [{"role": "user", "content": "hi"}],
+        temperature=0.0, want_json=True, think=False))
+    run(eval_runner._model_text(
+        {}, "glm-5.2", [{"role": "user", "content": "hi"}],
+        temperature=0.0, want_json=True, think=False))
+    assert sent[0].get("chat_template_kwargs") == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in sent[1]
+
+
 def test_judge_falls_back_on_garbage(monkeypatch):
     """HTTP-200 garbage never raises, so _model_text's alias fallback can't
     fire: after the retry fails, the judge tries the fallback alias

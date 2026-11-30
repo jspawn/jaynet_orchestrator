@@ -1248,6 +1248,62 @@ def test_cap_nudge_replays_reasoning_tail():
     assert "Do not restart" in nudge[0]["content"]
 
 
+def test_cap_nudge_on_compute_without_tools_requests_code_check():
+    """On a compute/puzzle prompt (just_reply_armed) with zero tools called,
+    a Turn-1 reasoning cap-out must steer the model to code.check instead of
+    forbidding tool calls (live: gaia-e142056d burned 16k tokens before coding)."""
+    rt, seen = _runtime(_Registry([]), [])
+    thinks = []
+    turns = [({"role": "assistant", "content": None}, "length",
+              "trying to enumerate placements in my head"),
+             ({"role": "assistant", "content": "still guessing 12000"}, "stop", ""),
+             ({"role": "assistant", "content": "no tool applies — 16000"}, "stop", "")]
+
+    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
+        seen.append(messages)
+        thinks.append(think)
+        m, fr, tail = turns.pop(0)
+        out = {"message": m, "usage": {"completion_tokens": 8192},
+               "finish_reason": fr}
+        if tail:
+            out["reasoning_tail"] = tail
+        return out
+
+    rt._model_turn = fake
+    out = asyncio.run(rt.run("How many ways can 30 coins be placed in 3 boxes?"))
+    assert out["status"] == "ok"
+    assert thinks[:2] == [True, False]
+    nudge = [m for m in seen[1]
+             if "cut off at the completion-token cap" in (m.get("content") or "")]
+    assert len(nudge) == 1
+    assert "code.check" in nudge[0]["content"]
+    assert "no tool calls" not in nudge[0]["content"]
+    assert "Do not re-derive in prose" in nudge[0]["content"]
+
+
+def test_just_reply_nudge_names_code_check_and_exact_assertion():
+    """JustReplyGuard points the brain at code.check (its open code lane, not
+    closed code.run) and asks to assert the exact final answer."""
+    rt, seen = _runtime(_Registry([]), [])
+    turns = [({"role": "assistant", "content": "probably 42"}, "stop"),
+             ({"role": "assistant", "content": "stable common knowledge: 42"}, "stop")]
+
+    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
+        seen.append(messages)
+        m, fr = turns.pop(0)
+        return {"message": m, "usage": {}, "finish_reason": fr}
+
+    rt._model_turn = fake
+    out = asyncio.run(rt.run("How many letters are in this block?"))
+    assert out["status"] == "ok"
+    nudge = [m for m in seen[1]
+             if "Just-reply check:" in (m.get("content") or "")]
+    assert len(nudge) == 1
+    assert "code.check" in nudge[0]["content"]
+    assert "code.run" not in nudge[0]["content"]
+    assert "exact final answer" in nudge[0]["content"]
+
+
 def test_truncated_nonempty_answer_gets_one_restate_nudge():
     """A NON-empty answer cut mid-sentence at the completion cap (the new
     signature with reasoning_budget_tokens on: visible rambling instead of

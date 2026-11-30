@@ -694,10 +694,12 @@ def _model_budget_error(alias: str) -> dict:
 async def _model_text(cfg: dict, alias_in: str, messages: list[dict], *,
                       temperature: float, want_json: bool,
                       max_tokens: int = 2000, timeout_s: float = 180,
-                      cost_budget: dict | None = None) -> dict:
+                      cost_budget: dict | None = None,
+                      think: bool | None = None) -> dict:
     """One-shot completion through the LiteLLM proxy with alias resolution and
     fallback to the local specialist. Returns {status, content, model_name,
     cost_usd, tokens, error}. An optional cost budget bounds every alias attempt."""
+    from runtime.model_client import _is_local_model
     from runtime.paths import LITELLM_BASE
     base = (cfg.get("orchestrator", {}) or {}).get("litellm_base", LITELLM_BASE)
     # Mirror model_client._auth_headers: no header at all when the key is
@@ -715,10 +717,14 @@ async def _model_text(cfg: dict, alias_in: str, messages: list[dict], *,
         if call_max_tokens <= 0:
             last_err = _model_budget_error(model_name)["error"]
             continue
-        body = {"model": model_name, "messages": messages,
-                "temperature": temperature, "max_tokens": call_max_tokens}
+        body: dict[str, Any] = {
+            "model": model_name, "messages": messages,
+            "temperature": temperature, "max_tokens": call_max_tokens,
+        }
         if want_json:
             body["response_format"] = {"type": "json_object"}
+        if think is not None and _is_local_model(model_name):
+            body["chat_template_kwargs"] = {"enable_thinking": think}
         try:
             async with httpx.AsyncClient(timeout=timeout_s) as client:
                 r = await client.post(f"{base}/v1/chat/completions",
@@ -758,7 +764,8 @@ async def _model_text(cfg: dict, alias_in: str, messages: list[dict], *,
 async def _guarded_model_text(cfg: dict, alias_in: str, messages: list[dict], *,
                               temperature: float, want_json: bool,
                               max_tokens: int = 2000, timeout_s: float = 180,
-                              cost_budget: dict | None = None) -> dict:
+                              cost_budget: dict | None = None,
+                              think: bool | None = None) -> dict:
     """Preflight the primary alias and charge actual usage to a shared budget."""
     if cost_budget is not None:
         model_name = resolve_model_alias(alias_in, cfg) or alias_in
@@ -766,9 +773,14 @@ async def _guarded_model_text(cfg: dict, alias_in: str, messages: list[dict], *,
             cfg, model_name, messages, max_tokens, cost_budget)
         if max_tokens <= 0:
             return _model_budget_error(model_name)
-    result = await _model_text(
-        cfg, alias_in, messages, temperature=temperature, want_json=want_json,
-        max_tokens=max_tokens, timeout_s=timeout_s, cost_budget=cost_budget)
+    kw: dict[str, Any] = {
+        "temperature": temperature, "want_json": want_json,
+        "max_tokens": max_tokens, "timeout_s": timeout_s,
+        "cost_budget": cost_budget,
+    }
+    if think is not None:
+        kw["think"] = think
+    result = await _model_text(cfg, alias_in, messages, **kw)
     if cost_budget is not None:
         remaining = float(cost_budget.get("remaining") or 0)
         cost = float(result.get("cost_usd") or 0)
@@ -1520,6 +1532,34 @@ Rules for the context block (when provided):
 Grade ONLY against the rubric and checks. Be strict but fair; do not invent facts beyond the transcript."""
 
 
+def _judge_retry_plan(base_user: str, r: dict) -> tuple[list[dict], bool | None]:
+    """Build retry messages and optional thinking override after a failed judge
+    JSON parse. When the first attempt hit the completion token cap (thinking
+    ate the budget, e.g. local-specialist on a long transcript), disable
+    thinking on local models so the retry emits the compact JSON directly."""
+    hit_cap = r.get("finish_reason") == "length"
+    content = r.get("content") or ""
+    if hit_cap and not content.strip():
+        return (
+            [{"role": "system", "content": _JUDGE_SYSTEM},
+             {"role": "user", "content": (
+                 base_user + "\n\nYour previous attempt hit the token cap "
+                 "before emitting JSON. Reply immediately with ONLY the "
+                 "compact JSON verdict object — no prose, no markdown fences."
+             )}],
+            False,
+        )
+    return (
+        [{"role": "system", "content": _JUDGE_SYSTEM},
+         {"role": "user", "content": base_user},
+         {"role": "assistant", "content": content},
+         {"role": "user", "content": "Your reply was not valid JSON. "
+                                     "Reply with ONLY the JSON object — "
+                                     "no prose, no markdown fences."}],
+        False if hit_cap else None,
+    )
+
+
 async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
                  turns: list[dict], check_failures: list[str],
                  state: dict | None = None,
@@ -1585,11 +1625,13 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
     # case within the TTL must not replay the earlier verdict. Same trick as
     # bench_litellm_hop.py.
     lines.append(f"[grade {uuid.uuid4().hex[:12]}]")
+    base_user = "\n".join(lines)
     judge_timeout = float(ecfg.get("judge_timeout_s", 600) or 600)
+    active_alias = str(ecfg["judge_model"])
     r = await _guarded_model_text(
-        cfg, str(ecfg["judge_model"]),
+        cfg, active_alias,
         [{"role": "system", "content": _JUDGE_SYSTEM},
-         {"role": "user", "content": "\n".join(lines)}],
+         {"role": "user", "content": base_user}],
         temperature=float(ecfg["judge_temperature"]), want_json=True,
         max_tokens=_JUDGE_MAX_TOKENS, timeout_s=judge_timeout,
         cost_budget=cost_budget)
@@ -1597,18 +1639,19 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
            "target": "", "proposed_content": "",
            "what": "", "cause": "", "fix": "", "judge_model": r["model_name"],
            "cost_usd": r["cost_usd"], "tokens": r["tokens"], "error": r["error"]}
-    if r["status"] != "ok" and str(ecfg["judge_model"]) != _FALLBACK_ALIAS:
+    if r["status"] != "ok" and active_alias != _FALLBACK_ALIAS:
         # A hard error (ReadTimeout on a long transcript) is as recoverable
         # as garbage JSON — try the local judge once before declaring the
         # case unmeasured. "judge unavailable" twice in a row on
         # gaia-65afbc8a was this path missing.
+        active_alias = _FALLBACK_ALIAS
         r = await _guarded_model_text(
-            cfg, _FALLBACK_ALIAS,
+            cfg, active_alias,
             [{"role": "system", "content": _JUDGE_SYSTEM},
-             {"role": "user", "content": "\n".join(lines)}],
+             {"role": "user", "content": base_user}],
             temperature=float(ecfg["judge_temperature"]), want_json=True,
             max_tokens=_JUDGE_MAX_TOKENS, timeout_s=judge_timeout,
-        cost_budget=cost_budget)
+            cost_budget=cost_budget)
         out["cost_usd"] += r["cost_usd"]
         out["tokens"] += r["tokens"]
         out["judge_model"] = r["model_name"]
@@ -1621,24 +1664,19 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
     if not parsed:
         # One retry: unparseable verdicts were a real failure mode (prose
         # around the JSON, truncation). Costs an extra call only when hit.
+        retry_msgs, retry_think = _judge_retry_plan(base_user, r)
         r = await _guarded_model_text(
-            cfg, str(ecfg["judge_model"]),
-            [{"role": "system", "content": _JUDGE_SYSTEM},
-             {"role": "user", "content": "\n".join(lines)},
-             {"role": "assistant", "content": r["content"]},
-             {"role": "user", "content": "Your reply was not valid JSON. "
-                                         "Reply with ONLY the JSON object — "
-                                         "no prose, no markdown fences."}],
+            cfg, active_alias, retry_msgs,
             temperature=float(ecfg["judge_temperature"]), want_json=True,
             max_tokens=_JUDGE_MAX_TOKENS, timeout_s=judge_timeout,
-        cost_budget=cost_budget)
+            cost_budget=cost_budget, think=retry_think)
         out["cost_usd"] += r["cost_usd"]
         out["tokens"] += r["tokens"]
         out["judge_model"] = r["model_name"]
         truncated = truncated or r.get("finish_reason") == "length"
         parsed = _parse_json(r["content"])
     used_fallback = False
-    if not parsed and str(ecfg["judge_model"]) != _FALLBACK_ALIAS:
+    if not parsed and active_alias != _FALLBACK_ALIAS:
         # Garbage content (HTTP 200, no JSON) never raises, so the alias
         # fallback inside _model_text doesn't fire — try the local judge
         # explicitly before giving up. Found live: OpenRouter autoroutes
@@ -1648,10 +1686,10 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
         r = await _guarded_model_text(
             cfg, _FALLBACK_ALIAS,
             [{"role": "system", "content": _JUDGE_SYSTEM},
-             {"role": "user", "content": "\n".join(lines)}],
+             {"role": "user", "content": base_user}],
             temperature=float(ecfg["judge_temperature"]), want_json=True,
             max_tokens=_JUDGE_MAX_TOKENS, timeout_s=judge_timeout,
-        cost_budget=cost_budget)
+            cost_budget=cost_budget, think=False if truncated else None)
         out["cost_usd"] += r["cost_usd"]
         out["tokens"] += r["tokens"]
         out["judge_model"] = r["model_name"]

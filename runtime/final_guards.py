@@ -161,18 +161,29 @@ class CompletionCapGuard(FinalAnswerGuard):
             model, rt._local_aliases) and (
             getattr(rt, "_think_switch_aliases", None) is None
             or model in rt._think_switch_aliases)
-        message = ("Your previous reply was cut off at the completion-"
-                   "token cap during reasoning and contained no "
-                   "answer. Reply now — briefly and directly, no "
-                   "tool calls.")
+        compute_no_tools = rs.just_reply_armed and rs.any_tool_turn < 0
+        if compute_no_tools:
+            message = ("Your previous reply was cut off at the completion-"
+                       "token cap during reasoning before calling any tool. "
+                       "Do not keep solving this in your head — run code.check "
+                       "(language=python) to compute and verify it, or "
+                       "web.search for fresh facts, then give your final "
+                       "answer.")
+        else:
+            message = ("Your previous reply was cut off at the completion-"
+                       "token cap during reasoning and contained no "
+                       "answer. Reply now — briefly and directly, no "
+                       "tool calls.")
         # Replay the tail of the cut chain-of-thought so the model CONTINUES
         # from where it broke off instead of re-deriving the same chain
         # (and capping again).
         tail = (self.gctx.turn.get("reasoning_tail") or "").strip()
         if tail:
+            closing = ("\nDo not re-derive in prose — run a short tool call now."
+                       if compute_no_tools
+                       else "\nDo not restart — conclude now.")
             message += ("\n\nYour reasoning was cut off; it "
-                        "ended with:\n…" + tail[-900:] +
-                        "\nDo not restart — conclude now.")
+                        "ended with:\n…" + tail[-900:] + closing)
         return Nudge("model_turn_capped",
                      {"model": model, "think_off": switchable,
                       "completion_tokens": (self.gctx.turn.get("usage") or {})
@@ -353,11 +364,14 @@ class JustReplyGuard(FinalAnswerGuard):
             "Just-reply check: you are about to answer without "
             "having used a single tool, and the request asks "
             "for a computation, exact count, decode, or current "
-            "data. Do the work first — code.run the "
-            "calculation/string operation, web.search the "
-            "fresh fact — then give your final answer. If the "
-            "question genuinely needs no tool (stable common "
-            "knowledge), state that briefly and answer."))
+            "data. Do the work first — use code.check "
+            "(language=python) to compute and assert your exact "
+            "final answer against the raw input (character/letter "
+            "equality, verbatim item spelling, requested scale/"
+            "units), or web.search for fresh facts — then give "
+            "your final answer. If the question genuinely needs "
+            "no tool (stable common knowledge), state that "
+            "briefly and answer."))
 
 
 class ProcedureGuard(FinalAnswerGuard):

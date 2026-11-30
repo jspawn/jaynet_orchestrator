@@ -21,7 +21,14 @@ from urllib.parse import urlparse
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.browser import session
 
-from .search_fetch import _page, html_to_text, refusal_text, ssrf_refusal
+from .search_fetch import (
+    _BOT_WALL_RE,
+    _RENDER_BOT_WALL_HINT,
+    _page,
+    html_to_text,
+    refusal_text,
+    ssrf_refusal,
+)
 
 
 class WebRender(Tool):
@@ -121,4 +128,8 @@ class WebRender(Tool):
             result["offset"] = offset
         if page_hint:
             result["hint"] = page_hint
+        elif (_BOT_WALL_RE.search(text[:20000])
+              or _BOT_WALL_RE.search(html[:20000])):
+            result["hint"] = _RENDER_BOT_WALL_HINT
+            result["thin"] = True
         return ToolResult(status="ok", result=result, tool_name=self.name)
