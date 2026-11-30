@@ -5,6 +5,13 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.54.4 — 2026-11-30
+
+- **Catalog freshness:** regenerate the tool catalog so `web.request` reflects
+  its dynamic response privacy taint rather than a stale static private flag.
+  No runtime behavior changes.
+- **Verification:** 3,040 tests pass, plus all release gates.
+
 ## 1.54.3 — 2026-11-29
 
 - **Tool-less turns:** omit `tools` and `tool_choice` when no tools are available,
