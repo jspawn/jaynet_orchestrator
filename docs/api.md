@@ -46,8 +46,8 @@ Errors: `401` missing/invalid token · `404` unknown run · `422` invalid body.
 {"ok": true, "version": "<__version__>", "tools": <registry size>}
 ```
 
-(`version` is `runtime.__version__`; `tools` counts the core registry —
-121 on a core-only boot. The example shows shapes, not pinned values:
+(`version` is `runtime.__version__`; `tools` counts the registered core tools —
+128 on a core-only boot: 122 advertised + 6 hidden legacy aliases. The example shows shapes, not pinned values:
 two release cuts shipped this block one version behind — audit #24/#25 D1.)
 
 ### `POST /api/chat` — start an agent run (web-UI style, client-managed history)
@@ -159,7 +159,7 @@ the typed contract is guaranteed.
 
 Every run event — on `/api/stream/{run_id}` and
 `/api/v1/runs/{id}/events` alike — travels in one envelope, built only by
-`runtime/protocol.build_envelope`:
+`build_envelope()` in `runtime/protocol.py`:
 
 ```json
 {"v": 1, "run_id": "…", "seq": 7, "ts": 1792400000.0,

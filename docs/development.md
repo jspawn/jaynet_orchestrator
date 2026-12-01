@@ -17,7 +17,8 @@ CI runs the same suite on GitHub (`.github/workflows/ci.yml`, per-push on
 Python 3.14 with `-n 2`; the 3.11 floor arm runs weekly + on manual
 dispatch — the support promise stays tested without paying dual-matrix on
 every push; ruff first — RUF006 and the ASYNC rules are enabled, scope
-includes plugins/). Generated
+includes plugins/, plus `scripts/check_ruff_hygiene.sh` for coverage-gated
+security rules and `shellcheck -S error scripts/*.sh` for shell scripts). Generated
 docs have freshness gates: `scripts/gen_catalog.py` + `git diff` for
 docs/catalog.md, `scripts/gen_rails.py --check` for docs/rails.md (the rail
 registry — regenerate after adding/renaming/reordering a guard or editing
@@ -131,13 +132,15 @@ without — the trim/develop candidates list behind docs/playbook.md §6.
 SemVer. Single source of truth: `runtime/__init__.py` (`__version__`),
 surfaced in `GET /api/health` and the admin Status page. Tests pin the version,
 CHANGELOG top entry and current release-record heading together. Cut **one
-version per release commit**: commit the three metadata surfaces, then run
+version per release commit**: commit the metadata surfaces (`runtime/__init__.py`,
+`CHANGELOG.md`, `docs/releases/vX.Y.Z.md`, and the prose version markers in
+`README.md`, `LEARNING_GUIDE.md`, `docs/development.md`), then run
 `.venv/bin/python scripts/tag_release.py vX.Y.Z` instead of bare `git tag`.
 The wrapper reads the committed HEAD, refuses mismatches and existing tags,
 and only then creates the lightweight tag; `--check` validates without tagging.
-Current: **1.57.x**.
+Current: **1.58.x**.
 
-**1.0 = "I found most of the quirks by using it."** It means a stranger can
+**1.0+ posture = "I found most of the quirks by using it."** It means a stranger can
 install, run and rely on JayNet:
 
 - **Stable API contract** ✅ — `docs/api.md` defines the native-client
@@ -154,5 +157,3 @@ install, run and rely on JayNet:
 - **Repo hygiene** — git history swept for secrets ✅ (2026-08: no keys or
   tokens ever committed; early history holds only harmless personal files),
   license ✅ (MIT).
-
-Until then the 0.9.x line is contract-hardening and polish, not new features.

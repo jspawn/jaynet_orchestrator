@@ -32,38 +32,16 @@ Notes:
 If the checkout has local edits you want to keep, `git stash` before the
 pull and `git stash pop` after.
 
-## Renamed in 0.9.x: orchestrator → jaynet
+## Legacy 0.9.x rename: orchestrator → jaynet
 
-The deployment-facing names were rebranded so a JayNet install is
-recognizable next to other software:
-
-| old | new |
-|---|---|
-| `~/.config/orchestrator.env` | `~/.config/jaynet.env` |
-| `orchestrator-web.service` | `jaynet-web.service` |
-| `ORCH_*` env vars | `JAYNET_*` (ORCH_* still read as a fallback, with a one-line deprecation warning per name) |
-
-The ORCH_* fallback is slated for removal in the **first release on/after
-2026-12-01** (v1.25.0 shipped earlier without it, so the date clause
-wins) — rename your keys when you next touch the env file; the
-deprecation warning in the log names each key that still needs it.
-
-The **Python code dual-reads** both prefixes, so an old env file keeps
-working with new code — but the **systemd units don't**: they substitute
-`${JAYNET_*}` from the env file directly. To migrate an existing install:
-
-```bash
-cd "$JAYNET_HOME" && git pull   # the live checkout (old installs: /srv/orchestrator)
-# 1. env file: new name, JAYNET_* keys (keeps every value)
-sed -e 's/^ORCH_/JAYNET_/' -e 's/^#ORCH_/#JAYNET_/' -e 's/^# ORCH_/# JAYNET_/' \
-    ~/.config/orchestrator.env > ~/.config/jaynet.env && chmod 600 ~/.config/jaynet.env
-# 2. units: swap the web unit, refresh the proxy unit
-cp systemd/jaynet-web.service systemd/litellm-proxy.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user disable --now orchestrator-web
-systemctl --user enable --now jaynet-web litellm-proxy
-# 3. when everything runs: rm ~/.config/orchestrator.env
-```
+Early pre-1.0 installs used `~/.config/orchestrator.env`,
+`orchestrator-web.service`, and `ORCH_*` env vars. Modern installs use
+`~/.config/jaynet.env`, `jaynet-web.service`, and `JAYNET_*`. Python code
+still dual-reads `ORCH_*` as a deprecated fallback (logging a one-time
+warning per name; planned for removal in a future major/cleanup release),
+while the systemd units read `${JAYNET_*}` directly — rename any remaining
+`ORCH_*` keys in `~/.config/jaynet.env` and re-copy `systemd/*.service` if
+upgrading from a very old checkout.
 
 ## What migrates automatically
 
@@ -88,7 +66,7 @@ systemctl --user enable --now jaynet-web litellm-proxy
   pull and reinstall into the venv(s) if they moved:
   `uv pip install --python .venv/bin/python -r requirements.txt …`
 - **Breaking changes** are listed in `CHANGELOG.md` under the version —
-  read it before upgrading across a minor bump (0.9 → 0.10), not just
+  read it before upgrading across a minor bump (e.g. `1.56 → 1.57`), not just
   patches.
 
 ## Data safety

@@ -10,7 +10,9 @@ own one-line audience header under the title.*
 - [catalog.md](catalog.md) — generated list of all tools, skills, chains
   and slash commands.
 - [studio.md](studio.md) — extending JayNet from the browser (custom
-  tools, skills, chains) without touching the repo.
+  tools, skills, chains) without touching the repo;
+  [studio-packs.md](studio-packs.md) — ready-to-import `.jaypack` skill
+  collections.
 - [glossary.md](glossary.md) — the house terms (brain, specialist,
   dispatch, j-space, …) in one place.
 
@@ -44,7 +46,9 @@ own one-line audience header under the title.*
 - [turn.md](turn.md) — the exact execution order of one loop iteration;
   [rails.md](rails.md) — the generated registry of every guard/gate.
 - [work-items.md](work-items.md) — durable scheduled work, crash recovery,
-  and idempotent delivery: design and phase-1 implementation record.
+  and idempotent delivery (Phases 1–2 implementation record).
+- [harness-lessons.md](harness-lessons.md) — completed architecture brief
+  for protocol v1, turn-state, and harness invariants.
 - [development.md](development.md) — running the suite, CI gates,
   conventions; [testing.md](testing.md) — what every test file covers;
   [testing-harness.md](testing-harness.md) — the `test.run` harness.

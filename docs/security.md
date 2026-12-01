@@ -152,7 +152,8 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   is likewise confirmation-gated — and the gate is decided by the backend
   that ACTUALLY runs: with the devbox enabled but the host sandbox
   disabled, a failed container start no longer waives the prompt.
-  This box has `/usr/bin/firejail`; other deployments should install it.
+  Install `/usr/bin/firejail` on Linux hosts to keep code execution sandboxed
+  by default.
 - **Sandbox scope.** The `code.run` and verifier default firejail prefixes
   cut network (`--net=none`), confine writes to the run workspace, and
   blacklist the

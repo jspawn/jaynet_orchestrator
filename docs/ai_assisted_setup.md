@@ -112,7 +112,7 @@ all ship disabled and toggle in Admin → Studio → Plugins)
 - h5i — fast red-team-capable browser (external binary from h5i.dev;
   installs to ~/.local/bin with no sudo, JayNet finds it there).
 - graphify — per-project knowledge graphs (pip install graphifyy).
-- benchlab — import Terminal-Bench/GAIA eval tasks (podman for full mode).
+- benchlab — import Terminal-Bench, GAIA, and BFCL v4 eval tasks (podman for full mode).
 - jev / clm — decision-classifier experiments; ship off on measured
   verdicts, skip unless I'm curious.
 - Voice input (STT): whisper.cpp via build_tools.sh whisper cpu + the

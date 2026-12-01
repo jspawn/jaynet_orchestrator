@@ -72,6 +72,29 @@ def preferred_brain(config: dict) -> dict:
     return {}
 
 
+def chat_presets(config: dict) -> list[dict]:
+    """Non-archived, allowed `local-chat` presets in catalog priority order."""
+    from runtime.preset_store import preset_allowed
+    presets = ((config or {}).get("models") or {}).get("presets") or {}
+    out: list[dict] = []
+    for name, p in presets.items():
+        if (isinstance(p, dict) and not p.get("archived")
+                and p.get("alias") == "local-chat"
+                and preset_allowed(config, name)):
+            out.append({
+                "preset": name,
+                "alias": "local-chat",
+                "target": route_target(presets, name),
+            })
+    return out
+
+
+def preferred_chat(config: dict) -> dict:
+    """Top-priority non-archived `local-chat` preset, or {} when none exists."""
+    cands = chat_presets(config)
+    return cands[0] if cands else {}
+
+
 def tagged_presets(config: dict, wanted: str) -> list[dict]:
     """Presets carrying a strength tag (exact or 'allround'): [{preset, alias,
     strengths}] — live or not. The honest-error companion to route_strength:
@@ -124,7 +147,7 @@ async def _live_routes(config: dict) -> list[dict]:
         if not _route_slot_allowed(config, slot):
             continue
         p = presets.get(name) or {}
-        if p.get("archived") or p.get("alias") == "local-orchestrator":
+        if p.get("archived") or p.get("alias") in ("local-orchestrator", "local-chat"):
             continue
         found.setdefault(name, slot)
     return sorted(found.values(), key=lambda s: rank.get(s.get("preset"), len(rank)))
@@ -172,7 +195,7 @@ async def strength_plans(config: dict, wanted: str) -> list[dict]:
             if p.get("archived") or not preset_allowed(config, name):
                 continue
             alias = (current or {}).get("alias") or p.get("alias")
-            if not alias or p.get("alias") == "local-orchestrator":
+            if not alias or p.get("alias") in ("local-orchestrator", "local-chat"):
                 continue
             strengths = ((current or {}).get("strengths")
                          if current else p.get("strengths")) or []

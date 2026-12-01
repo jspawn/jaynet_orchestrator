@@ -64,9 +64,9 @@ nothing servable today:
   to download or serve.
 
 Watch instead (could arrive as a serving feature we'd get for a preset
-flag): **DFlash**-style diffusion drafters for speculative decoding, and
-production diffusion LMs (**Mercury**, **DiffusionGemma**) reaching
-llama.cpp/vllm support.
+flag): production diffusion LMs (**Mercury**, **DiffusionGemma**) reaching
+llama.cpp/vllm support. *(DFlash2 companion drafters are now live in both
+llama.cpp and Saber presets.)*
 
 ## Open intent-routing checkpoint for Jev
 

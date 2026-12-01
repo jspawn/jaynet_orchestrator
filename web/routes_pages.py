@@ -43,6 +43,25 @@ async def _verify_current_password(users, throttle, username: str,
     throttle.record_success(key)
 
 
+async def _attach_chat_card(out: dict, config: dict, card_fn,
+                            underlying: dict) -> None:
+    """Include a `chat` model card when a `local-chat` preset is configured."""
+    from runtime.chat_mode import live_chat_preset, resolve_chat_target
+    top = resolve_chat_target(config)
+    if not top:
+        return
+    presets = ((config or {}).get("models") or {}).get("presets") or {}
+    name = top["preset"]
+    p = presets.get(name) or {}
+    cc = card_fn("local-chat", p.get("preset"), name)
+    live = await live_chat_preset(config)
+    cc["online"] = bool(live)
+    cc["preset"] = (live or {}).get("preset") or name
+    if cc["model"] == "local-chat" and underlying.get("local-chat"):
+        cc["model"] = underlying["local-chat"]
+    out["chat"] = cc
+
+
 def register(app, s):
     runtime = s.runtime
     users = s.users
@@ -253,6 +272,7 @@ def register(app, s):
             if cc["model"] == specialist_alias and underlying.get(specialist_alias):
                 cc["model"] = underlying[specialist_alias]   # at least the real backend model
             out["specialist"] = cc
+        await _attach_chat_card(out, runtime.config, card, underlying)
         return out
 
     # ---- two-factor (self-service) ----

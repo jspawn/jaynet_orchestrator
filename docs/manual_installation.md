@@ -15,7 +15,7 @@ and the data dir to `~/jaynet-data`, so set `JAYNET_DATA` for any
 other layout — `JAYNET_HOME` / `JAYNET_DATA` / `JAYNET_MODELS` in the env
 file drive everything (see `runtime/paths.py`, the single source of truth
 for paths; the installers always write them, the author's own setup uses
-`/srv/orchestrator` + `JAYNET_DATA=/srv/data`).
+`/srv/jaynet-orchestrator` + `JAYNET_DATA=/srv/data`).
 
 Everything under `config/`, `presets/`, `prompts/`, `systemd/` and
 `example_configs/` is a **working example deployment** — adapt it to your
@@ -120,9 +120,10 @@ Reference build script: `scripts/build_tools.sh`, shipped in this repo
 (model downloads use `scripts/pull-model`). It builds llama.cpp,
 whisper.cpp (STT), stable-diffusion.cpp (imagegen plugin), piper (TTS)
 and omnivoice.cpp (OmniVoice TTS) per backend, plus the patched llama.cpp
-forks k2horizon, spark and bonsai, and three opt-in ROCm-only engines:
-`vllm rocm` (vLLM from source — heavy, ~20-40 min), `radiance rocm`
-(C++/HIP server for RDNA4) and `strata rocm` (Strata HIP engine). The
+forks k2horizon, spark and bonsai, and four opt-in ROCm-only engines:
+`saber rocm` (native Rust/HIP engine for RDNA4), `vllm rocm` (vLLM from
+source — heavy, ~20-40 min), `radiance rocm` (C++/HIP server for RDNA4) and
+`strata rocm` (Strata HIP engine). The
 forks and opt-in engines are NOT part of `all`. One hard failure mode to
 know: the `vllm rocm` preflight refuses the build when ROCm's hipsparselt
 cmake config is missing (the ROCm torch wheel's link interface requires

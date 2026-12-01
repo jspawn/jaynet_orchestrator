@@ -2,7 +2,8 @@
 
 *Contributors — the test-suite layout: what every file covers.*
 
-The pytest suite (~1100 tests, no network, ~60 s). For the in-agent `test.run`
+The pytest suite (~3,080 tests across 236 test files, no network, ~35 s with
+`-n 2`). For the in-agent `test.run`
 harness (the tool the model uses to run tests inside a project), see
 [testing-harness.md](testing-harness.md) — this page is about JayNet's own
 suite.
@@ -10,8 +11,8 @@ suite.
 ## Running it
 
 ```bash
-cd /srv/orch-dev        # the dev checkout
-.venv/bin/python -m pytest tests/ -q                 # full suite
+cd <checkout>
+.venv/bin/python -m pytest tests/ -q -n 2            # full suite (CI mode)
 .venv/bin/python -m pytest tests/test_verify.py -q   # one file
 .venv/bin/python -m pytest tests/ -k voice -x        # by keyword, stop on first failure
 ```
@@ -37,6 +38,9 @@ Fixtures (`tests/conftest.py`):
 | `record_run(app)` | captures the kwargs `runtime.run` is called with |
 
 ## What the files cover
+
+The tables below highlight the anchor suites by subsystem (not every single
+`test_*.py` file — run `ls tests/test_*.py` for the full 236-file inventory).
 
 ### Agent loop & budgets
 
@@ -118,7 +122,7 @@ Fixtures (`tests/conftest.py`):
 | `test_llm_call_coverage.py` · `test_spawn_model_resolution.py` | llm.call shaping; agent.spawn model resolution |
 | `test_serve_lifecycle.py` · `test_boot_posture.py` · `test_process_manager_stats.py` | serve.start/stop; boot posture; MTP stats parsing |
 | `test_pid_reuse_guards.py` | job.cancel/serve.stop verify process identity |
-| `test_start_model_sh.py` | the launcher's two modes (incl. injection guards) |
+| `test_start_model_sh.py` · `test_launch_argv.py` · `test_saber_serve.py` · `test_saber_occamy_native.py` | multi-backend launcher (`llama`, `vllm`, `radiance`, `saber`), Occamy W4A8/W4A8-MTP and native Saber dispatch |
 | `test_verify.py` · `test_verify_gate.py` · `test_verify_env.py` | verify.* scoring; verifier-gated termination; check-command env |
 | `test_council.py` · `test_eval_compare_coverage.py` | council.debate flow; eval.compare |
 | `test_ops.py` | ops.run allowlist + metachar rejection |
@@ -148,11 +152,19 @@ Fixtures (`tests/conftest.py`):
 | `test_caveman.py` | Caveman scope switches and prompt boundaries; subcall/council/review integration; exact output is never post-processed |
 | `test_skills_catalog.py` | every skill has a non-empty description |
 | `test_privacy_source_of_truth.py` | privacy flags live on the tools, not config copies |
-| `test_plugins.py` | plugin loader: manifest, layer precedence, dep/version gates, hook isolation |
+| `test_plugins.py` · `test_plugin_hotreload.py` | plugin loader: manifest, layer precedence, dep/version gates, hook isolation, live enable/disable |
 | `test_plugin_hooks_web.py` | hook firing on project file/delete + prompt prefix hook text |
-| `test_graphify_plugin.py` | graphify plugin: status lifecycle, graph.* tools, owner-scoped routes, admin toggle |
-| `test_benchlab_plugin.py` | benchlab plugin: TB/GAIA import, fixture/checker embedding, case-id ownership, no network |
+| `test_graphify_plugin.py` · `test_benchlab_plugin.py` · `test_plugin_h5i.py` · `test_imagegen_plugin.py` · `test_omnivoice_plugin.py` · `test_pageindex_plugin.py` · `test_jev_plugin.py` · `test_clm_plugin.py` | bundled plugin lifecycles, tools, hooks, routes and security bounds |
 | `test_benchlab_podman_integration.py` | benchlab full mode on real rootless podman: container exec, state persistence, artifact out, cleanup |
+
+### Protocol, security, rails & CI gates
+
+| File | What it pins |
+|---|---|
+| `test_protocol_v1.py` | Protocol v1 envelope and all 47 event kinds |
+| `test_tool_tiers.py` | `Tool.admin_only` intrinsic capability tier and process-spawning completeness sweep |
+| `test_guard_ablation.py` · `test_bash_control_variant.py` · `test_cache_telemetry.py` | `guards_off` rail ablation, bash-only benchmark control arm, prefix-cache telemetry |
+| `test_static_cache_buster.py` · `test_config_help.py` · `test_config_schema.py` | `?v=` cache busters on web static assets, config-help coverage, pydantic schema validation |
 
 ### Install & config
 

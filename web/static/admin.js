@@ -741,7 +741,8 @@ let _presetDragName=null, _presetOrderSaving=false;
 function presetStrengthRank(p,tag){
   if(p.archived) return `${tag} — archived, not routed`;
   if(p.alias==="local-orchestrator") return `${tag} — brain, not a specialist candidate`;
-  const holders=_presets.presets.filter(q=>!q.archived&&q.alias!=="local-orchestrator"&&(q.strengths||[]).includes(tag));
+  if(p.alias==="local-chat") return `${tag} — chat mode preset, not a specialist candidate`;
+  const holders=_presets.presets.filter(q=>!q.archived&&q.alias!=="local-orchestrator"&&q.alias!=="local-chat"&&(q.strengths||[]).includes(tag));
   return `${tag} rank ${holders.findIndex(q=>q.name===p.name)+1} of ${holders.length}`;
 }
 function clearPresetDropMarkers(){
@@ -780,11 +781,12 @@ function presetDrop(e,targetName){
 }
 function renderPresetRows(){
   const fallback=_presets.presets.find(p=>!p.archived&&p.alias==="local-orchestrator");
+  const chatTop=_presets.presets.find(p=>!p.archived&&p.alias==="local-chat");
   $("#presetRows").innerHTML=_presets.presets.map((p,i)=>{
     const slots=slotOf(p.name).map(s=>`<span class="pill up">${esc(s)}</span>`).join(" ");
     const ranks=(p.strengths||[]).map(t=>presetStrengthRank(p,t));
     const priorityTip=`Global priority ${i+1}: matching strength routing and failover try this order. Boot model slots stay independent.${ranks.length?"\n"+ranks.join("\n"):""}`;
-    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
+    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}${chatTop&&chatTop.name===p.name?' <span class="pill up" title="First non-archived local-chat preset in catalog priority order">chat mode</span>':""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
       <td class="muted">${esc(p.alias||"")}</td><td>${vramCell(p)}</td>
       <td>${(p.strengths||[]).map(t=>`<span class="pill" title="${esc(presetStrengthRank(p,t)+" — exact-tag holders in catalog order")}">${esc(t)}</span>`).join(" ")}</td>
       <td class="muted" style="font-size:12px">${esc(p.role||"")}</td>

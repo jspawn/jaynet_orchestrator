@@ -4,11 +4,13 @@
 
 A plain-language map of what JayNet actually has, what each part is good at,
 how the pieces play together — and where they get in each other's way.
-Written against the v1.1.0 code (plugin system + graphify) and updated
-through v1.8.0 (devbox containers, strength routing with real swaps, the
-loop's enforcement machinery — routing nudge, stall ladder, deliverable
-check, procedure checkpoints — the merged `code.run`, `/loop` + `| check:`,
-guided start, connector packages, judge calibration, benchmark skill A/Bs);
+Written against the v1.1.0 code and maintained through v1.57.0 (devbox
+containers, strength routing with real swaps, backend-typed presets including
+Saber, brain overlays, Turn-1 pre-warm, smart recall + reranker gate,
+output-spec `[must]` seeding, the loop's enforcement machinery — routing
+nudge, stall ladder, deliverable check, procedure checkpoints — the merged
+`code.run`, `/loop` + `| check:`, guided start, connector packages, judge
+calibration, benchmark skill/guard A/Bs);
 every claim here was checked against the implementations, not just the
 descriptions.
 
@@ -89,10 +91,10 @@ the rest of the field landed on (see `docs/brain-bakeoff.md`, lesson 6).
 
 ### 2.1 Tools — the agent's hands
 
-119 shipped tools advertised to the model, plus 6 hidden
+122 shipped tools advertised to the model, plus 6 hidden
 legacy aliases that stay callable but out of the schema (`docs/catalog.md`
 has the full list), plus 22 plugin tools when the bundled plugins are
-enabled (catalogued separately, tagged with their plugin). Every tool
+enabled (144 advertised / 150 total; catalogued separately, tagged with their plugin). Every tool
 declares flags: `private` (its
 results may not leave the box), `confirm` (asks the human first),
 `read_only`, `poll_safe`. The flags are enforced by the loop, not by the
@@ -190,7 +192,7 @@ such a run must keep reachable (`project_tools`), and react to file changes
 and project deletion — and a plugin crash inside a hook is isolated, never
 takes the loop down. Eight plugins ship: `graphify` (project graphs, with
 hooks, a skill and its own admin pane), `benchlab` (imports public
-agent benchmarks — Terminal-Bench, GAIA — as eval cases; tools only, no
+agent benchmarks — Terminal-Bench, GAIA, BFCL v4 — as eval cases; tools only, no
 hooks, disabled by default like every builtin), `h5i` (a policy-controlled
 browser lane — `browser.browse` — as an alternative to the Chrome/Playwright
 path), `jev` (decision-model request routing — measured verdict: stay
@@ -418,7 +420,7 @@ Six ways to spend model cycles, each with a distinct job:
   lane while the harness gates carry routing (docs/decisions has the
   history).
 - The **strength tags** tie this family together: registered in Admin →
-  Models → Strengths (name → one-line meaning + optional child
+  Models → Presets → Strengths (name → one-line meaning + optional child
   temperature), carried by presets, rendered into the brain's system
   prompt per run, routed on mechanically — and measured by the eval
   strength matrix, so a tag's value is a number, not a hope.
@@ -629,7 +631,7 @@ These pairings are designed as systems, and it shows:
    `j-space-floor`) guard the doctrine: plan-before-edit and run-the-tests
    on the long pass, honest escalation on the "quick" one.
 8. **The strengths loop is closed.** A tag is registered in Admin → Models →
-   Strengths (meaning + child temperature), carried by presets, rendered
+   Presets → Strengths (meaning + child temperature), carried by presets, rendered
    into the brain's prompt per run, routed on by `specialist.delegate`/
    `agent.spawn` — and MEASURED by the eval strength matrix. Registering a
    new specialist capability is a click, and its value comes back as a
@@ -731,8 +733,8 @@ with every brain swap.
   that teaches the loop, beats either alone.
 - **Descriptions that tell the truth.** Checking them against the code, they
   hold up — including the warnings (what *not* to use a tool for, what costs
-  money, what leaves the box). That honesty is what makes a 119-tool
-  surface (141 with the bundled plugins enabled) steerable at all.
+  money, what leaves the box). That honesty is what makes a 122-tool
+  surface (144 advertised with the bundled plugins enabled) steerable at all.
 - **The measurement culture.** Eval deltas with McNemar discipline, guard
   telemetry (`eval-peek`), per-tool value telemetry (`tool_value.py`),
   measured VRAM scheduling, the strength matrix — design arguments end in

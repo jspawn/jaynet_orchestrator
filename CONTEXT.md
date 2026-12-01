@@ -43,9 +43,9 @@ sync when a term changes meaning; do not duplicate prose.
 ## Models & serving
 
 - **Preset** — a model description in the DB catalog
-  (`runtime/preset_store.py`): alias, port, GPU, `.conf` (GGUF + llama-server
-  flags) or a **remote_host** (an adopted LAN server — probe only, never
-  launched).
+  (`runtime/preset_store.py`): alias, port, GPU, `.conf` (backend-typed:
+  llama.cpp, Saber, vLLM, or radiance via `runtime/launch_argv.py`) or a
+  **remote_host** (an adopted LAN server — probe only, never launched).
 - **Boot slot** — `config.models.slots`: `brain`, `specialist`,
   `specialist2`, `specialist3`, `embed`, `rerank`; empty string = slot
   disabled. Process names mirror slot names.
@@ -127,10 +127,13 @@ sync when a term changes meaning; do not duplicate prose.
   builtins, default disabled) or `$JAYNET_DATA/plugins/` (installed, default
   enabled; same name shadows builtin). Loaded at startup by
   `runtime/plugins.py`; disabled or missing-dep plugins are never imported.
-  Toggle via Admin → Harness → Plugins (persisted as a config override, needs restart).
+  Toggle via Admin → Studio → Plugins (persisted as a config override and
+  applied live via `enable_live`/`disable_live`; only new pip dependencies
+  need a restart).
 - **Hook** — `runtime/hooks.py`: the ONLY core↔plugin seam. Plugins provide
   functions named after `HOOK_NAMES` (`augment_project_context`,
-  `on_project_delete`, `on_project_file_changed`); core fires them wrapped in
+  `project_tools`, `on_project_delete`, `on_project_file_changed`,
+  `on_run_end`, `rag_excerpt`, `route_request`); core fires them wrapped in
   try/except. A plugin never imports `web/*`.
 - **Graph (per project)** — the graphify plugin (`plugins/graphify/`):
   wraps the graphify CLI over a project's `files/`, output at

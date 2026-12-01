@@ -18,8 +18,8 @@ with a `verify=` check).
 
 ```mermaid
 flowchart TB
-    START(["turn start — budget.tick + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → wrap_up"]
-    PRE --> MT["MODEL TURN<br/>anchor built for this call only,<br/>usage/cost accounted"]
+    START(["turn start — budget.tick + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → diagnosing_skill → wrap_up"]
+    PRE --> MT["MODEL TURN<br/>persisted budget/compaction notes +<br/>ephemeral turn anchor; usage/cost accounted"]
     MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure"]
     FA -->|"a guard nudges"| BC{"bounce cap<br/>agent.max_bounces_per_answer<br/>default 3"}
     BC -->|"under cap: nudge appended"| MT
@@ -27,16 +27,16 @@ flowchart TB
     FA -->|"no guard fires"| VER["VERIFIER — verify= runs only<br/>sandboxed check + tamper compare,<br/>max_checks + stall_after bounds"]
     VER -->|"pass / no verify"| DONE(["run ends"])
     VER -->|"fail: report fed back"| MT
-    MT -->|"tool calls"| GATES["TOOL-CALL GATES — pre-exec, sequential<br/>malformed → admin-only → allowlist →<br/>stall hard-stop → repeat-error block →<br/>j-space badge → strength → dispatch →<br/>delegate-enforce → JSON parse → fresh-retry<br/>→ duplicate → near-duplicate → privacy →<br/>confirmation"]
+    MT -->|"tool calls"| GATES["TOOL-CALL GATES — DISPATCH_GATES, sequential<br/>malformed → admin-only → allowlist →<br/>phantom_tool → stall hard-stop →<br/>repeat-error block → j-space badge → strength →<br/>dispatch → delegate-enforce → JSON parse →<br/>fresh-retry → strength_assist → duplicate →<br/>near-duplicate → privacy → confirmation"]
     GATES -->|"rejected: error result,<br/>never executed"| POST
     GATES --> EXEC["EXECUTE<br/>sequential, or parallel opt-in<br/>(runtime.parallel_tools)"]
-    EXEC --> POST["POST-TOOL GUARDS<br/>failure_streak → host_give_up →<br/>verify_arm → delegate_nudge → badge_watch<br/>(hints reassemble fail → delegate → badge → host)"]
+    EXEC --> POST["POST-TOOL GUARDS<br/>failure_streak → host_give_up →<br/>verify_arm → research_synthesis →<br/>delegate_nudge → badge_watch<br/>(hints reassemble fail → research → delegate → badge → host)"]
     POST -->|"results + hints appended"| MT
 ```
 
 Notes that don't fit the diagram:
 
-- **Registry order is load-bearing** in all three guard registries — it is
+- **Registry order is load-bearing** in all four registries — it is
   the historical order of the inline blocks, kept so traces, hint
   concatenation and the UI are unchanged. Append new guards; never reorder
   silently (the module docstrings say the same).
@@ -47,12 +47,11 @@ Notes that don't fit the diagram:
   (`{"name", "phase", "turn"}`) in addition to its legacy events — the
   rails' fire-rate telemetry. Dispatch-gate rejections emit it too
   (`phase: "dispatch"`).
-- The **tool-call gates are NOT registry guards** — they are per-call
-  rejections with `continue` semantics, chained as the `DISPATCH_GATES`
-  pipeline in `runtime/dispatch_guards.py` (extracted from `run()` in the
-  audit #1 refactor, exact historical order kept). Their names are still
-  legal `guards_off` values where telemetry exists
-  (`DISPATCH_GATE_NAMES` in `runtime/turn_guards.py`).
+- The **tool-call gates** are registered in the `DISPATCH_GATES` pipeline
+  (`runtime/dispatch_guards.py`), where each gate carries an `ablatable` flag
+  and per-call `continue` rejection semantics (exact historical order kept).
+  Legal `guards_off` names across all four registries are derived by
+  `eval_runner.known_guard_names()` (and listed in [rails.md](rails.md)).
 - The **bounce cap counts per answer, not per run**: a turn with tool calls
   resets the counter (`rs.answer_bounces = 0` before the gates).
 - The **verifier** is deliberately not a guard: it is a bounded retry loop

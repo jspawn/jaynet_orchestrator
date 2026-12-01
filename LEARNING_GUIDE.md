@@ -121,8 +121,9 @@ Try it: index a private note, then ask the brain to have a cloud model
 summarize it without opting in, and read the refusal in the trace.
 
 **Roles → a second boundary, same shape.** Admin-grade tools (`ops.run`,
-`job.*`, `serve.*`, `model.use`, `git.push`, `mcp.call`, `studio.python` —
-`security.admin_only_tools`) are hidden from tool selection
+`job.*`, `serve.*`, `model.use`, `model.measure`, `git.push`, `mcp.call`,
+`test.run`, `code.deps` — `security.admin_only_tools`, plus the code-side
+`Tool.admin_only` tier) are hidden from tool selection
 AND refused at dispatch for non-admin accounts. Hiding alone would fail the
 day a model guessed the name; refusal alone would waste turns on refusals —
 you need both, enforced in the dispatcher, not the prompt. `auto_confirm`
@@ -133,7 +134,9 @@ decision, not a user convenience. Scheduling is the one tier with a per-user
 dial: `schedule.add`/`schedule.remove` are normal tools, but the web layer
 disables them per run unless the account is admin or has the
 `schedules_allowed` flag (Admin → Users) — a scheduled run fires with the
-owner's role, so an admin's schedule auto-confirms, a user's doesn't.
+owner's role, and since v1.52.1 even admin schedules only auto-approve tools
+explicitly listed in that schedule's `auto_approve_tools` allowlist (empty or
+legacy entries deny every gated call).
 
 **Local brain, cloud as tools.** The orchestrator is a small local model;
 cloud models (Claude, Gemini, …) exist as `llm.*` tools it may call (plus
@@ -247,11 +250,12 @@ of the prompt stable.
 **Reasoning tokens are completion tokens.** A thinking model's `<think>`
 block counts against the same `max_tokens` cap as the answer, so uncapped
 thinking can eat the whole budget and return *nothing*. JayNet's answer is
-mechanical, not hopeful: `REASONING_BUDGET` (→ `--reasoning-budget`) makes
-llama.cpp force-close the think block at a set size, reserving the rest of
-the cap for the actual reply — and when a turn still gets cut mid-reasoning,
-the loop says so once instead of letting the model wonder why its turn
-vanished.
+mechanical, not hopeful: `REASONING_BUDGET` (→ `--reasoning-budget`) and
+per-model `orchestrator.reasoning_budget_tokens` /
+`profile.reasoning_budget_tokens` cap the think block at a set size, reserving
+the rest of the cap for the actual reply — and when a turn still gets cut
+mid-reasoning, the loop says so once instead of letting the model wonder why
+its turn vanished.
 
 ### 3.3 Why small local models orchestrate fine
 
@@ -392,7 +396,7 @@ hard tasks; watch for its workspace ledger when a run gets long.
 Skills teach and tools act — but some extensions need both, plus hooks
 into the loop and their own admin UI. That's a plugin: a directory with a
 `plugin.yaml` manifest, tools, optional hooks, routes and skills — toggled
-in Admin → Harness → Plugins, default-off, no core changes. Toggles apply live:
+in Admin → Studio → Plugins, default-off, no core changes. Toggles apply live:
 enable registers the plugin into the running process, disable removes
 exactly what it added, so iterating on a plugin is a toggle cycle rather
 than a restart (fresh pip dependencies excepted); a plugin may even ship
@@ -488,15 +492,17 @@ request" as a privacy decision, not just a latency one.
 
 Every chapter above kept saying "the loop enforces it" — this section is the
 *how*. A **guard** (rail) is a registered class the loop consults at a fixed
-phase, over per-run state kept in one place (`RunState`). Three phases,
-three registries: **pre-turn** guards fire at turn start (budget warnings,
-the stall ladder), **post-tool** guards fire after each tool result
-(failure streaks, the delegate nudge), and **final-answer** guards decide
-whether a candidate answer is accepted or *bounced* back with a
-reason (truncation, missing deliverable, verify-the-delegate). Some rails
-live one layer down, at the dispatch gate itself — the role policy above,
-and the repeat hard block (`loop_guard.hard_block_repeat_errors`: the 4th
-identical (tool, args, error) failure is refused without executing).
+phase, over per-run state kept in one place (`RunState`). Four phases,
+four registries: **pre-turn** guards fire at turn start (budget warnings,
+the stall ladder), **dispatch** gates (`DISPATCH_GATES` in
+`runtime/dispatch_guards.py`) check each tool call before execution (role
+policy, allowlist, repeat-error hard block, badge/strength/dispatch gates,
+privacy/confirmation), **post-tool** guards fire after each tool result
+(failure streaks, research synthesis, the delegate nudge), and **final-answer**
+guards decide whether a candidate answer is accepted or *bounced* back with a
+reason (truncation, open `[must]` requirements including Turn-0
+`agent.output_spec_gate` format checks, missing deliverable,
+verify-the-delegate).
 
 Two mechanisms make this more than a tidy refactor. First, telemetry: every
 guard application emits a uniform `guard_fired` event
@@ -858,11 +864,17 @@ Memory tools are useful only when retrieval happens at the right moment.
 Prefetching every memory and document into every turn would tax the prompt and
 invite irrelevant private context; waiting for a small model to choose
 `memory.search` means natural questions often never retrieve anything. JayNet's
-compromise is **intent-gated recall**: an explicit memory question can prefetch
-a few owner-scoped hits before the first brain turn, while RAG additionally
-requires a configured or explicitly named collection. The evidence is capped,
-traced and privacy-tainted like an ordinary tool result. Storage requests do
-not trigger reads, and child runs do not inherit the prefetch.
+compromise is **scoped, quality-gated recall**: substantive requests can
+prefetch bounded, owner-scoped memory (`auto_memory`) and explicit
+"remember/store …" requests persist once (`capture_explicit`), while RAG
+additionally requires a configured or explicitly named collection. To avoid
+wide `OR` noise flooding prompts or triggering false `private_taint`,
+`memory.search` extracts distinctiveness-ranked terms, runs Porter-stemmed
+tiered `AND`→`OR` FTS5 with a tag boost, enforces a multi-term `min_overlap`
+quorum on unsolicited `auto_memory`, and optionally runs hits through a local
+Layer 3a reranker gate (`tool_selection.recall.rerank` / `min_rerank_score`).
+The evidence is capped, traced and privacy-tainted like an ordinary tool
+result, and child runs do not inherit the prefetch.
 
 Retrieval quality still needs an abstention path. RAG's `min_score` is applied
 **before** reranking: a stronger second stage may order good candidates, but it
@@ -906,8 +918,9 @@ Start here, in this order:
 
 - **Anthropic — "Building effective agents"** — short, foundational blog post
   on agent design patterns.
-- **`runtime/loop.py`** in this repo — the 200 lines everything above points
-  at; [docs/architecture.md](docs/architecture.md) is the guided map.
+- **`runtime/loop.py`** in this repo — the core loop everything above points
+  at; [docs/architecture.md](docs/architecture.md) and
+  [docs/code-map.md](docs/code-map.md) are the guided maps.
 - **llama.cpp `tools/server/README.md`** — the local inference stack's real
   documentation; [docs/llama-ops.md](docs/llama-ops.md) translates it.
 
@@ -965,7 +978,7 @@ When you want to go deeper:
 | Subcall | budgeted, traced one-shot model call inside a run; the RLM primitive |
 | RLM | "context as a variable": bulk stays in files, subcalls map over slices, the model reduces |
 | Chain | declarative pipeline with fixed steps; choreography instead of a re-decided loop |
-| Plugin | optional extension bundle (tools + hooks + routes + skills), toggled in Admin → Harness → Plugins |
+| Plugin | optional extension bundle (tools + hooks + routes + skills), toggled live in Admin → Studio → Plugins |
 | Eval harness | flagged sessions → regression cases → judge proposals → measured fixes |
 | Procedure | a skill with a task-shape tag + checklist; auto-loaded on match, its steps enforced by the loop's stall/final-answer checks |
 | Decision model | typed probabilities over fixed choices in one forward pass (Jev-type) — classification without generation |
@@ -977,6 +990,9 @@ When you want to go deeper:
 | Harness experiment | matched baseline/candidate arms with run-scoped overlays; evidence first, proposals only by explicit admin action |
 | Brain overlay | append-only per-preset snapshots of accepted lessons; active-slot scoped, hot-applied, reversible without deleting history |
 | Caveman Compression | scoped generation-time compact style for internal reasoning and handoffs; exact artifacts and user-facing prose are never post-processed |
+| Turn-1 pre-warm | one-token static prefix warmup on New Chat / project switch so the first real turn hits warm KV cache (`runtime/prewarm.py`) |
+| Output-spec gate | `agent.output_spec_gate`: seeds a Turn-0 `[must]` requirement on explicit format constraints, asking for two synthetic `OK / NOT` examples before dropping |
+| Saber | native Rust/HIP RDNA4 inference backend (`type: saber` preset, `scripts/saber-serve.sh`) alongside llama.cpp, vLLM and radiance |
 
 ---
 
@@ -1122,7 +1138,9 @@ The cap existed only as an invisible hard stop at the end. The fix was not
 a rule ("don't over-verify" — advice like that lives in the prompt already
 and gets ignored); it was **visibility**: a `budget: iteration 3/8` line
 re-injected at the prompt tail every turn, rebuilt per turn, never stored
-in the transcript. Overnight the over-verification and over-search flakes
+in the transcript *(later evolution, v1.55.0: persisted before each model
+turn instead of rebuilt ephemerally so later turns stay append-only for
+prefix caches)*. Overnight the over-verification and over-search flakes
 disappeared (5/5 on the targeted set). The 3× repeat then separated two
 things the 5/5 had blurred: *pacing* was fixed everywhere, but *protocol
 compliance* was not — j-space runs did all the work right and still
@@ -1150,5 +1168,5 @@ ablation says prove it.
 
 ---
 
-*Theory companion for JayNet v1.57.x. Operations live in [docs/](docs/);
+*Theory companion for JayNet v1.58.x. Operations live in [docs/](docs/);
 the product story in [README.md](README.md).*

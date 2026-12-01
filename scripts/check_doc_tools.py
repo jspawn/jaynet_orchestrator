@@ -56,10 +56,9 @@ SKIP = {
     "agent.stall_check.aftr", "tools.code.container",
     # Config keys named in prose (admin.md sidecar-probe note) — not tools.
     "tools.web.search_endpoint", "web.services",
-    # tools.test.sandbox_prefix is a real config key but commented out in
-    # runtime.yaml (the firejail default lives in tools/test/runner.py), so
-    # the runtime.yaml parser never sees it.
-    "tools.test.sandbox_prefix",
+    # Optional config overrides read in code without a default entry in
+    # config/runtime.yaml, so the runtime.yaml parser never sees them.
+    "tools.test.sandbox_prefix", "tools.memory.rerank_url",
 }
 
 _EXT = {

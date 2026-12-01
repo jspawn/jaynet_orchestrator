@@ -20,7 +20,7 @@ Where a model runs is data, not code. Two levels, both managed under
 - **Binaries** — the *Binaries* editor names the available server
   builds (`name → path + device_env + type`). Each preset picks one; empty
   means the launcher default (`LLAMA_BIN` env or the built-in path). The
-  **type** (`llama` default, `vllm`, `radiance`) picks the launch backend;
+  **type** (`llama` default, `vllm`, `radiance`, `saber`) picks the launch backend;
   non-llama types launch GPU-only — there is no CPU device for them (a
   preset with an empty device is refused). This matters
   for mixed vendors: one process = one backend, so a preset pinned to a
@@ -92,7 +92,12 @@ process then stays down (shown as *disabled (slot empty)* in Models →
 Servers, and `start-model.sh <slot>` explains why). This is how you run without
 a specialist or without the RAG servers. An empty **specialist** keeps its
 LiteLLM alias alive by pointing it at the brain (same as the down-server
-fallback), so `agent.spawn(model="local-specialist")` keeps working.
+fallback), so `agent.spawn(model="local-specialist")` keeps working. Leaving
+`specialist` empty does **not** disable on-demand strength swaps: when
+`specialist.delegate` selects a stopped tagged preset, it still evicts
+conflicting residents (including a 1-GPU or 2-GPU brain), confirms the
+swapped-in specialist via a generation probe, runs the child, and restores
+the evicted brain afterwards.
 
 **specialist2 / specialist3** are optional extra specialist slots, empty by
 default. Assign a preset and (re)start the process to bring up a second or
@@ -134,13 +139,14 @@ Setup on the remote box:
   or out explicitly.
 - Firewall it to your LAN — traffic is **plain HTTP** unless you put TLS in
   front. "Local-first" here means "your homelab": requests leave the JayNet
-  box, so the same trust considerations as any LAN service apply. The
-  endpoint must be **keyless** (the rendered proxy config sends
-  `not-needed`, same as loopback; per-preset keys are parked for the
-  managed-backend layer).
+  box, so the same trust considerations as any LAN service apply. Keyless
+  endpoints send `not-needed` (same as loopback); for keyed servers set
+  `api_key_env` to the env-var name in `~/.config/jaynet.env` (never stored
+  directly in the DB or rendered `litellm.yaml`).
 - Remote presets occupy no local GPU/VRAM; device/binary/conf fields are
   ignored (hidden in the editor).
 
 Because remote presets live in the preset catalog — not in *Cloud models* —
-the cloud gate keeps classifying them as local, they carry no cost, and they
-never need an API key. Use cloud models only for actual hosted providers.
+the cloud gate keeps classifying them as local and they carry no billed cost
+(API keys are optional via `api_key_env`). Use cloud models only for actual
+hosted providers.

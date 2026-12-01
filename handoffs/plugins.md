@@ -1,72 +1,56 @@
 # Handoff: writing a JayNet plugin
 
-Paste this into a fresh AI session when you want to build a new plugin
-(an optional, toggleable capability bundle). Read [docs/plugins.md](../docs/plugins.md)
-for the user-facing side; this file is the builder's map.
+Paste this into a fresh AI session when building a new plugin (an optional,
+toggleable capability bundle). The complete manifest/hook/route contract lives
+in **[docs/plugins.md](../docs/plugins.md)** — treat that as the source of
+truth rather than duplicating it here.
 
-## What a plugin is
-
-A directory with a `plugin.yaml` manifest, living in `$JAYNET_HOME/plugins/`
-(repo builtins, ship disabled) or `$JAYNET_DATA/plugins/` (installed, ship
-enabled; same name overrides the builtin). **Disabled = never imported**, so
-plugins can never take JayNet down. The reference implementation is
-`plugins/graphify/` — copy its shape.
+## Quick shape (copy `plugins/graphify/`)
 
 ```
 myplugin/
-  plugin.yaml     # name, version, description, requires_jaynet: ">=1.1.0", dependencies[]
+  plugin.yaml     # name, version, description, requires_jaynet, dependencies[], requires_bins[]
+  README.md       # optional; rendered in Admin → Studio → Plugins
   tools/          # <ns>/<verb>.py — runtime.tool_base.Tool subclasses
-  skills/         # <name>/SKILL.md — merged into the skill catalog
+  skills/         # <name>/SKILL.md — merged into skill catalog as plugin:<name>
   hooks.py        # functions named after runtime.hooks.HOOK_NAMES
   routes.py       # register(app, s) — FastAPI routes, registered AFTER core
+  ui/             # optional static admin UI pane served by the Plugins subtab
 ```
 
-## The rules that matter
+- Builtins live in `$JAYNET_HOME/plugins/` (default disabled); installed
+  plugins live in `$JAYNET_DATA/plugins/` (default enabled; same name wins).
+  **Disabled = never imported.**
 
-- **Plugin modules are imported by file path, not as a package.** Import
-  sibling files relative to `__file__` — copy the `_load_runner()` pattern
-  from `plugins/graphify/tools/graph.py`, and note it caches the module in
-  `sys.modules` under one fixed name. That cache is not optional: each
-  `spec_from_file_location` + `exec_module` builds a fresh module with fresh
-  module-level state, so per-entry-point loads silently split any shared
-  globals (job registries, locks, caches).
-- **Core touchpoints are only:** `runtime.hooks` (register nothing yourself —
-  `runtime/plugins.py` does it from your hooks.py), the Tool contract, the
-  `register(app, s)` route contract, and `ctx.config["plugins"]["<name>"]`
-  for your config. Never import `web/*` from tools/hooks.
-- **Tools:** set `private = True` if output derives from user/project data
-  (keeps it out of cloud models via the taint system). If the tool spawns
-  host processes or drives serve/model/job lifecycle, declare
-  `admin_only = True` — otherwise `tests/test_tool_tiers.py` fails CI
-  unless you add a justified `_SPAWN_OK` exception there. `ToolResult` needs
-  `status` + `result` (pass `result=None` on errors). Read
-  `tools/kg/graph.py` for the canonical style.
-- **Hooks must be fast and never raise through** — they're wrapped in
-  try/except, but a slow hook slows every request. Mark state, don't work.
-- **Routes:** scope user data with `s._owner(request)` (None → `"_token"`),
-  validate path params with `os.path.basename`, reuse `s.projects_dir` /
-  `s.runtime.config` off the state namespace. Core routes win over yours.
-- **Manifest `dependencies`** are import names checked via
-  `importlib.util.find_spec` before loading; missing → admin sees
-  "unavailable: missing dependencies …". Nothing is auto-installed.
-- **Versioning:** `requires_jaynet` supports only `>=` comparisons.
+## Rules that bite if missed
 
-## Enable + test loop
+- **File-path imports, not package imports:** plugins load via
+  `spec_from_file_location`. Import sibling helpers relative to `__file__` and
+  cache them in `sys.modules` under one fixed name (copy `_load_runner()` in
+  `plugins/graphify/tools/graph.py`) so module globals aren't duplicated across
+  entry points.
+- **Core boundary:** never import `web/*` from tools or hooks. Only touch
+  `runtime.hooks`, `runtime.tool_base`, `register(app, s)`, and
+  `ctx.config["plugins"]["<name>"]`.
+- **Tool tiers & privacy:** set `private = True` when output derives from
+  user/project data; set `admin_only = True` on any tool spawning host
+  processes or managing serve/model/job lifecycle (`tests/test_tool_tiers.py`
+  enforces this in CI).
+- **Hooks:** keep them fast and exception-safe (`route_request` and
+  `on_run_end` run via `asyncio.to_thread`; all others run synchronously on
+  the caller's thread). See `runtime/hooks.py` and
+  [docs/plugins.md](../docs/plugins.md#writing-a-plugin) for all 7 hooks.
+- **Routes:** put admin APIs under `/api/admin/plugins/<name>/api/` so the
+  admin auth middleware covers them automatically; scope user data by
+  `s._owner(request)` and validate path params with `os.path.basename`.
 
-1. Drop the dir into `$JAYNET_DATA/plugins/myplugin/` (installed layer →
-   enabled by default; builtin layer needs `plugins.myplugin.enabled: true`
-   in runtime.yaml or admin → Studio → Plugins).
-2. Restart `jaynet-web` (plugins load at startup; hot-reload is a non-goal).
-3. Verify: admin → Studio → Plugins shows it "loaded"; tools appear in the tool
-   catalog; skills appear with origin `plugin:myplugin`.
+## Enable & verify
 
-## Tests to add
-
-- Loader behavior goes in `tests/test_plugins.py` style (tmp manifest dirs,
-  monkeypatched `paths.PLUGINS_*` layers).
-- Routes/tools: see `tests/test_graphify_plugin.py` — it forces the plugin
-  "loaded" by monkeypatching `runtime.plugins.load` to return a `PluginInfo`
-  with `state="loaded"`, then drives the endpoints through the `web_app` /
-  `web_client` fixtures (no real external deps).
-- Run: `.venv/bin/python -m pytest tests/ -q` and
-  `.venv/bin/python -m ruff check runtime web tools scripts tests plugins`.
+1. Drop into `$JAYNET_DATA/plugins/myplugin/` (or add under `plugins/`).
+2. Toggle live in **Admin → Studio → Plugins** — enable/disable applies **live**
+   (`enable_live`/`disable_live`, no restart needed unless you installed new
+   pip dependencies).
+3. Add tests modeled on `tests/test_plugins.py`, `tests/test_plugin_hotreload.py`,
+   and `tests/test_graphify_plugin.py`.
+4. Run `.venv/bin/python -m pytest tests/ -q -n 2` and
+   `.venv/bin/python -m ruff check runtime web tools scripts tests plugins`.

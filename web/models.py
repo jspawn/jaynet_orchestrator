@@ -24,6 +24,7 @@ class ChatRequest(BaseModel):
     attachments: list[str] | None = None   # uploaded file ids (owner-scoped)
     project_id: str | None = None           # work inside this project's files
     conversation_id: str | None = None       # stable chat id -> per-chat scratch work_root
+    mode: str = "orch"                       # orch | chat (local-chat conversational mode)
 
 
 class PrewarmRequest(BaseModel):
@@ -31,6 +32,11 @@ class PrewarmRequest(BaseModel):
     chat_id: str | None = None
     think: bool = True
     architect_threshold: int | None = None
+    mode: str = "orch"
+
+
+class ChatModeRequest(BaseModel):
+    mode: str                                # orch | chat
 
 
 class ApproveRequest(BaseModel):

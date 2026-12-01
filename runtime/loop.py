@@ -429,8 +429,8 @@ def _coding_specialist_present(config: dict) -> bool:
     return False
 
 
-def _brain_gate_active(config: dict, depth: int) -> bool:
-    if depth != 0:
+def _brain_gate_active(config: dict, depth: int, *, chat_mode: bool = False) -> bool:
+    if depth != 0 or chat_mode:
         return False
     code_cfg = (config.get("tools") or {}).get("code") or {}
     return (str(code_cfg.get("brain_mode") or "full") in ("verify", "dispatch")
@@ -489,14 +489,14 @@ def _admin_only_patterns(config: dict) -> list[str]:
     return patterns
 
 
-def _brain_dispatch_active(config: dict, depth: int) -> bool:
+def _brain_dispatch_active(config: dict, depth: int, *, chat_mode: bool = False) -> bool:
     """dispatch mode = verify PLUS the hard dispatcher profile: the brain's
     own fs.write/fs.edit calls into source files are rejected pre-exec (no
     threshold) — it plans, delegates and verifies, it never authors code.
     The field's consensus fix for 'orchestrator does the work itself'
     (hermes kanban-orchestrator, icdev dispatcher mode): don't persuade,
     remove the capability."""
-    if depth != 0:
+    if depth != 0 or chat_mode:
         return False
     code_cfg = (config.get("tools") or {}).get("code") or {}
     return (str(code_cfg.get("brain_mode") or "full") == "dispatch"
@@ -600,11 +600,12 @@ def _maybe_brain_gate_schema_notes(tools_schema: list[dict], active: bool,
 
 
 def _brain_code_gate(config: dict, registry, allowed: list[str] | None,
-                     depth: int, disabled: set[str] | None) -> list[str] | None:
+                     depth: int, disabled: set[str] | None,
+                     *, chat_mode: bool = False) -> list[str] | None:
     """Swap the brain's coding tools for code.check under brain_mode: verify.
-    Sub-agents (depth>0), full mode, and no-coding-specialist installs pass
-    through untouched; force_tools/goal appends later may re-add on top."""
-    if not _brain_gate_active(config, depth):
+    Sub-agents (depth>0), full mode, chat mode, and no-coding-specialist
+    installs pass through untouched; force_tools/goal appends later may re-add on top."""
+    if not _brain_gate_active(config, depth, chat_mode=chat_mode):
         return allowed
     disabled = disabled or frozenset()
     known = {t.name for t in registry.all()}
@@ -797,6 +798,14 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # full/verify installs — the per-run pick falls back to the
             # gate prompt.
             self.dispatch_prompt = None
+        self.chat_prompt: str | None
+        try:
+            self.chat_prompt, _ = gate_prompt.load_named(
+                self.config, self.config_path,
+                str((self.config.get("orchestrator") or {}).get(
+                    "chat_prompt") or "prompts/chat-mode.md"))
+        except OSError:
+            self.chat_prompt = None
 
         # Runtime-loadable skills: discover once (builtin + custom layers,
         # custom wins on clashes), inject the lightweight catalog into the
@@ -1283,10 +1292,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # specialist present, swap code.run/execute/patch for code.check —
         # implementation routes through specialist.delegate mechanically. The same
         # predicate also bars tools.load from re-adding them mid-run.
-        brain_gate = _brain_gate_active(run_config, depth)
-        dispatch_gate = _brain_dispatch_active(run_config, depth)
+        from runtime.chat_mode import is_chat_mode as _is_chat_mode
+        _chat_mode = _is_chat_mode(_ro)
+        brain_gate = _brain_gate_active(run_config, depth, chat_mode=_chat_mode)
+        dispatch_gate = _brain_dispatch_active(run_config, depth, chat_mode=_chat_mode)
         rs.allowed = _brain_code_gate(run_config, self.registry, rs.allowed,
-                                   depth, disabled_tools)
+                                   depth, disabled_tools, chat_mode=_chat_mode)
         # /goal: a supervised run carries a declaration sink in run_overrides
         # (web/goals.py). The two verdict tools must be reachable even when the
         # auto-selector's keywords wouldn't pick them — append them to the
@@ -1315,7 +1326,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         plan_decision = prepare_architect(
             self, rs, user_message, depth=depth, mode=st.architect_mode,
             threshold=st.architect_threshold, disabled_tools=disabled_tools,
-            explicit_tools=tools is not None)
+            explicit_tools=tools is not None, chat_mode=_chat_mode)
         from runtime.tool_overrides import apply_schema as _apply_schema
         rs.tools_schema = _apply_schema(
             self.registry.openai_schemas(rs.allowed),
@@ -1510,7 +1521,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # checks): _arm_delegate_gates; thresholds parsed in run_setup.
         _delegate_available = await self._arm_delegate_gates(
             rs, user_message=user_message, depth=depth, emit=emit,
-            config=run_config)
+            config=run_config, chat_mode=_chat_mode)
 
         # Stall ladder / badge watch / overthinking markers / window fill:
         # thresholds parsed in run_setup, state via RunState defaults
@@ -2153,7 +2164,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
 
     async def _arm_delegate_gates(self, rs, *, user_message, depth,
-                                  emit, config) -> bool:
+                                  emit, config,
+                                  chat_mode: bool = False) -> bool:
         """Arm the delegate/stuck/strength gates; returns whether the
         delegate route exists at all (allowlist + registration check —
         NOT a live-route check; single-model installs stay ungated).
@@ -2165,6 +2177,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         a real route the gate stays silent, so single-model installs are
         never forced into pointless same-model child spawns.
         """
+        if chat_mode:
+            return False
         if ((rs.allowed is None or not _DELEGATE_TOOLS.isdisjoint(rs.allowed))
                 and any(self.registry.get(t) is not None
                         for t in _DELEGATE_TOOLS)):
@@ -2271,6 +2285,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         the requirements bounce then forces a verification pass before the
         final answer instead of a single-sample guess — D021.
         """
+        from runtime.chat_mode import is_chat_mode as _is_chat_mode
+        if _is_chat_mode(st.run_overrides):
+            return
         _goal_criterion = (st.run_overrides.get("goal") or {}).get("criterion")
         if _goal_criterion:
             rs.ledger_goal = str(_goal_criterion)
@@ -2492,6 +2509,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # rs.proc_name/proc_checkpoints record the autoloaded procedure (None
         # when none or sub-agent): its checkpoints feed the stall ladder and
         # the final-answer check below.
+        from runtime.chat_mode import is_chat_mode as _is_chat_mode
+        if _is_chat_mode(run_overrides):
+            return think
         if depth == 0:
             if brain_gate:
                 # The standing prompt still names code.run in its verification
@@ -2598,9 +2618,14 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         dispatcher prompt — picked PER RUN via the gate's own predicate, so
         live slot moves / config edits can't split the two (audit 2026-10-12).
         """
+        from runtime.chat_mode import is_chat_mode as _is_chat_mode
+        chat_mode = _is_chat_mode(run_overrides)
         config = run_config or self.config
         if base_system is not None:
             system_content = base_system
+        elif depth == 0 and chat_mode:
+            _cp: str | None = getattr(self, "chat_prompt", None)
+            system_content = _cp if _cp is not None else self.system_prompt
         elif depth == 0 and _brain_dispatch_active(config, depth):
             # getattr: the test harness builds AgentRuntime via __new__ and
             # never runs the init that sets dispatch_prompt.
@@ -2608,6 +2633,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             system_content = _dsp if _dsp is not None else self.system_prompt
         else:
             system_content = self.system_prompt
+        custom_base = base_system is not None or (depth == 0 and chat_mode)
         # Per-run skill exclusion (eval A/B benchmark variants): the catalog
         # is re-rendered without the excluded skills; skill.load also refuses
         # them (ctx.disabled_skills). The cached full catalog is untouched.
@@ -2617,7 +2643,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 {k: v for k, v in self.skills.items() if k not in _ds})
         elif self.skill_catalog:
             system_content += "\n\n" + self.skill_catalog
-        if depth == 0 and eff_threshold and 1 <= eff_threshold <= 4:
+        if depth == 0 and not chat_mode and eff_threshold and 1 <= eff_threshold <= 4:
             system_content += (
                 "\n\n— Complexity gate —\nBefore acting, rate this request's "
                 "complexity 1-4 (1 = trivial, one obvious step · 2 = simple, a few "
@@ -2654,7 +2680,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 except Exception:
                     return None
 
-            if base_system is None:
+            if not custom_base:
                 # Cold probes used to serialize run startup behind four health
                 # checks. Each keeps its own failure fallback; task cancellation
                 # still propagates through gather normally.
@@ -2674,7 +2700,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Same TTL-cached probes as the slot line: semi-static, cacheable.
         try:
             from tools.model.catalog import strength_registry as _sreg
-            _reg = _sreg(config) if base_system is None else None
+            _reg = _sreg(config) if not custom_base else None
         except Exception:
             _reg = None
         if _reg:
@@ -2709,9 +2735,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Caveman handoffs are scoped to model-internal text. Depth-0 gets
         # the outgoing delegation style; children get the incoming report
         # style. Reasoning is added later only when thinking is actually on.
-        from runtime import caveman as _caveman
-        system_content += _caveman.instruction(
-            self.config, "handoff_in" if depth > 0 else "handoff_out")
+        if not chat_mode:
+            from runtime import caveman as _caveman
+            system_content += _caveman.instruction(
+                self.config, "handoff_in" if depth > 0 else "handoff_out")
         # NOTE: the current datetime is deliberately NOT part of the system
         # message. It changes every run (minute resolution), which would break
         # the server prompt cache for everything rendered after it (the whole

@@ -71,15 +71,23 @@ class ChatPrewarmer:
         username = user["username"]
         is_admin = username == "_token" or bool(user.get("is_admin"))
         owner = None if username == "_token" else username
+        chat_mode = str(getattr(req, "mode", "orch") or "orch").lower() == "chat"
         model = self.runtime.model
-        imp = {} if username == "_token" else self.users.get_brain_override(username)
-        if imp.get("alias"):
-            from web import server as _srv
-            if imp.get("kind") == "local" and not await _srv._imp_local_alive(
-                    self.runtime, imp):
-                self.users.set_brain_override(username, None)
-            else:
-                model = imp["alias"]
+        if chat_mode:
+            from runtime.chat_mode import live_chat_preset
+            live = await live_chat_preset(self.runtime.config)
+            if not live:
+                return {"ok": False, "reason": "offline"}
+            model = live["target"]
+        else:
+            imp = {} if username == "_token" else self.users.get_brain_override(username)
+            if imp.get("alias"):
+                from web import server as _srv
+                if imp.get("kind") == "local" and not await _srv._imp_local_alive(
+                        self.runtime, imp):
+                    self.users.set_brain_override(username, None)
+                else:
+                    model = imp["alias"]
         if not cloud_gate.is_local_alias(model, self.runtime.config):
             return {"ok": False, "reason": "non-local"}
         from web import server as _srv
@@ -94,7 +102,7 @@ class ChatPrewarmer:
         messages, schema = await prewarm_mod.prepare_turn(
             self.runtime, model=model, think=req.think, requested=allow,
             is_admin=is_admin, disabled=disabled, force_tools=forced,
-            architect_threshold=req.architect_threshold)
+            architect_threshold=req.architect_threshold, chat_mode=chat_mode)
         fp = prewarm_mod.fingerprint(self.runtime, model=model, messages=messages,
                                      tools_schema=schema, think=req.think)
         current = self._state.get("task")

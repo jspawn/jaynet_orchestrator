@@ -76,10 +76,11 @@ def test_preset_catalog_priority_drag_drop_hooks():
     assert "body:JSON.stringify({names})" in js
     save = js.split("async function savePresetOrder(){", 1)[1].split("\n}", 1)[0]
     assert "await loadPresets();" in save
-    assert 'filter(q=>!q.archived&&q.alias!=="local-orchestrator"&&(q.strengths||[]).includes(tag))' in js
+    assert 'filter(q=>!q.archived&&q.alias!=="local-orchestrator"&&q.alias!=="local-chat"&&(q.strengths||[]).includes(tag))' in js
     assert "archived, not routed" in js
     assert "not a specialist candidate" in js
     assert "last fallback" in js and 'p.alias==="local-orchestrator"' in js
+    assert "chat mode" in js and 'p.alias==="local-chat"' in js
     assert ".preset-drag-handle" in css and ".preset-drop-after" in css
     # Asset references need a numeric buster, not one specific release's value.
     assert re.search(r"/static/admin\.js\?v=\d+", html)

@@ -204,7 +204,7 @@
      row right after the response block; in nerd mode its left edge sits where
      the prompt's ❯ sits (the ❯ hangs 37px left of the 4px content padding) */
   .turnacts{display:flex;gap:6px;align-self:stretch;margin:2px 0 4px}
-  body.nerd .turnacts{margin-left:-33px}
+  body.nerd .turnacts{margin-left:0}
   .turnbtn{background:var(--panel2);color:var(--muted);border:1px solid var(--border);
     border-radius:var(--r-sm);padding:4px 12px;font:inherit;font-size:12px;
     cursor:pointer;transition:var(--tr)}
@@ -249,7 +249,7 @@
   .callrow .priv{color:var(--priv);margin-left:6px}
   .callrow .ahint{color:var(--muted);font-weight:400;margin-left:8px;min-width:0;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46%}
-  .callrow .atask{margin:2px 0 2px 22px;color:var(--muted);font-size:11px;
+  .callrow .atask{margin:2px 0 2px 22px;color:#9aa7b8;font-size:11px;
     white-space:pre-wrap;word-break:break-word;display:-webkit-box;
     -webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
   .callrow .atask.open{display:block}
@@ -298,8 +298,8 @@
     scrollbar-width:thin;scrollbar-color:var(--border) transparent}
   .callrow:not(.run) .cractivity{border-left-color:var(--border);max-height:0;overflow:hidden;
     transition:max-height .25s ease-out,opacity .2s;opacity:.4}
-  .callrow:not(.run).show-act .cractivity{max-height:160px;overflow-y:auto;opacity:.7}
-  .act-line{padding:1px 0;white-space:pre-wrap;word-break:break-word;color:#8b98a9}
+  .callrow:not(.run).show-act .cractivity{max-height:160px;overflow-y:auto;opacity:.9}
+  .act-line{padding:1px 0;white-space:pre-wrap;word-break:break-word;color:#a3b1c2}
   .act-line::before{display:inline-block;width:13px;text-align:center;margin-right:3px;opacity:.55;font-size:9px}
   .act-line[data-t="tool"]::before{content:"⊢"} .act-line[data-t="tool"].ok::before{color:var(--ok)}
   .act-line[data-t="tool"].err::before{color:var(--err)}
@@ -701,7 +701,7 @@
     /* mobile: header stays on one line — title, status, username and the
        less-used action buttons move into the ⋮ popover (#morePop);
        new-chat, guided start and save stay beside the compass */
-    header #status,header b,header .who,header #nerdWrap,
+    header #status,header b,header .who,
     header #flagBtn,header #adminLink,header #accountLink,header #logout{display:none}
     .more-wrap{display:block}
     /* chips stay, but compact so they don't crowd the bar */
@@ -982,16 +982,45 @@
 #qsPop .qs-advtoggle:hover{color:var(--accent)}
 #qsPop .qs-hint{font-size:10px;opacity:.5;margin:4px 0 0}
 
-/* ---------- nerd mode: CLI vibe (header switch, gated on body.nerd) ----------
+/* ---------- session mode toggle: orch vs. chat (local-chat model) ---------- */
+.mode-toggle{display:inline-flex;align-items:center;padding:2px;gap:2px;
+  border:1px solid var(--border);border-radius:var(--r-sm);background:var(--panel2)}
+.mode-toggle.switching{opacity:.65;pointer-events:none}
+.mode-btn{border:0;background:transparent;color:var(--muted);font-family:var(--mono);
+  font-size:11px;font-weight:700;letter-spacing:.03em;padding:3px 9px;border-radius:var(--r-xs);
+  cursor:pointer;line-height:1.2;transition:background .12s,color .12s}
+.mode-btn:hover{color:var(--fg)}
+.mode-btn.active{background:var(--accent);color:var(--on-accent)}
+.mode-btn[data-mode="chat"].active{background:#2d9d78;color:#fff}
+.mode-btn:disabled{opacity:.45;cursor:not-allowed}
+body.chat-mode form::before{color:#2d9d78}
+body.light .mode-btn[data-mode="chat"].active{background:#1e8e5a;color:#fff}
+body.light.chat-mode form::before{color:#1e8e5a}
+
+/* ---------- nerd mode: CLI vibe (configured in Account → Appearance, gated on body.nerd) ----------
    Monospace everywhere, sharp corners, bubbles flattened into log lines with
    ❯ prompt glyphs; composer becomes a bare prompt line. Pure overlay — no DOM
-   changes, toggles instantly, replayed chats get it too. The header control
-   is a labeled .sw switch (desktop only); its position IS the state. */
+   changes, toggles via Account settings, replayed chats get it too. */
 body.nerd{font-family:var(--mono);--r-xs:3px;--r-sm:4px;--r-md:4px;--r-lg:5px}
-#nerdWrap{display:inline-flex;align-items:center;gap:6px}
-#nerdWrap .nerd-lbl{font-family:var(--mono);font-size:13px;font-weight:700;
-  color:var(--muted);user-select:none;cursor:default}
-body.nerd #nerdWrap .nerd-lbl{color:var(--accent)}
+body.nerd .seg.answer p,body.nerd .seg.answer li,body.nerd .seg.answer blockquote,
+body.nerd .seg.comment,body.nerd .msg.user{max-width:96ch}
+body.nerd .calls + .seg.answer,body.nerd .proc-toggle + .seg.answer{
+  margin-top:6px;padding-top:6px;border-top:1px solid var(--border-soft)}
+/* collapsible process trace toggle on finished multi-tool turns */
+.proc-toggle{align-self:flex-start;background:none;border:0;padding:2px 0;margin:2px 0;
+  color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer}
+.proc-toggle:hover{color:var(--accent)}
+.resp.proc-collapsed .flow > .calls,
+.resp.proc-collapsed .flow > .seg.comment,
+.resp.proc-collapsed .flow > details.thinking,
+.resp.proc-collapsed .flow > .confirm{display:none}
+/* sidebar saved-chat filter */
+.chat-filter-wrap{padding:6px 10px 4px}
+.chat-filter{width:100%;box-sizing:border-box;background:var(--panel2);color:var(--fg);
+  border:1px solid var(--border);border-radius:var(--r-sm);padding:5px 8px;
+  font-family:var(--mono);font-size:11.5px;outline:0;transition:border-color var(--tr)}
+.chat-filter:focus{border-color:var(--accent)}
+.chat-filter::placeholder{color:var(--muted);opacity:.75}
 body.nerd form .attach{order:-1}                /* + sits left of the ❯ prompt glyph */
 body.nerd #chatcol{max-width:none}             /* full-width terminal, 25px side padding */
 body.nerd #log{gap:10px;font-size:13px;line-height:1.6;padding-left:25px;padding-right:25px;
@@ -1046,6 +1075,7 @@ body.light .ask-text,body.light .ablock.code .ab-hl,body.light .ablock.code .ab-
 body.light .diffbox{background:#f1f3f7}
 body.light .callrow pre{color:#3c4656}
 body.light .tk pre{color:#4a5464}
+body.light .callrow .atask{color:#4a5568}
 body.light .act-line{color:#566173}
 body.light .dbg-data{color:#5b6675}
 body.light .dbg-label{color:#6d4fc2}

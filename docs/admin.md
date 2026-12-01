@@ -51,7 +51,8 @@ trace.
 ### Servers
 
 The managed model servers as cards: live state, VRAM, start / stop /
-restart, and an auto-refreshing log tail per server. Model crashes show up
+restart, an auto-refreshing log tail per server, and a one-click **copy logs**
+button (latest 200 lines, with a plain-HTTP LAN clipboard fallback). Model crashes show up
 here in red with their last lines. While a local preset is running, **usage**
 opens an on-demand detail panel for the actual boot or strength-swapped
 preset: host RAM (proportional set size across the server process tree),
@@ -63,7 +64,7 @@ shown as unknown rather than zero. Opening or refreshing this panel probes
 The **binaries** panel registers the
 server builds presets launch from (path, device env such as
 `HIP_VISIBLE_DEVICES` — may be empty for CPU builds, a **type** dropdown
-(`llama` default, `vllm`, `radiance` — picks the launch backend, see
+(`llama` default, `vllm`, `radiance`, `saber` — picks the launch backend, see
 [models.md](models.md#backend-typed-presets)), a **default** toggle,
 per-binary **help** showing its `--help`); the launcher's implicit fallback
 (`$LLAMA_BIN` → `$JAYNET_HOME/bin/llama-server`) shows as a read-only row
@@ -141,8 +142,9 @@ overrides (vision/thinking) for everything the probes can't see.
 to "+ new preset" installs it (existing name → confirm overwrite). The pack
 carries the DB record including the `.conf` launch text — model paths,
 GPU ids and binary names are machine-specific, so check them after import
-(`api_key_env` travels as the env-var *name*, never a key). Slots are not
-part of the pack; assign one after import.
+(`api_key_env` travels as the env-var *name*, never a key). Slots,
+`preset_order`, and per-preset brain overlays are not part of the pack; assign
+a slot after import.
 **Duplicate** per row copies a preset into the editor as a new draft (name
 pre-filled `<name>-copy`) — the fast path for "A/B one flag against the
 current config" variants.
@@ -201,7 +203,7 @@ Two sections:
   keys (`models.presets/gpus/binaries`, `models.boot`, `default_posture`,
   `processes.*`) are deliberately NOT shown: an override would silently
   dead-end, so they stay YAML-only. Strengths live in Admin → Models →
-  Strengths. The section-by-section map:
+  Presets (the Strengths card). The section-by-section map:
   [configuration.md](configuration.md).
 
 ### Prompts
@@ -311,8 +313,10 @@ hand: [../handoffs/connectors.md](../handoffs/connectors.md).
 Lists every discovered plugin (repo builtins + installed ones under
 `<data>/plugins/`) with state (loaded / disabled / unavailable incl. the
 missing pip packages), what it provides (tools, skills, hooks, routes), and
-an enable/disable toggle. Toggles persist but load at startup — **restart
-the service** afterwards. Details and the plugin-writing guide:
+an enable/disable toggle. Toggles persist and **apply live** — enabling
+registers the plugin's tools, hooks, routes, skills and UI immediately, and
+disabling removes them (only newly installed pip dependencies require a
+service restart). Details and the plugin-writing guide:
 [plugins.md](plugins.md).
 
 ![Admin → Studio → Plugins: discovered plugins with state, provided tools/skills/hooks and enable toggles](../screenshots/admin-studio-plugins.png)
@@ -537,6 +541,8 @@ brain-overlay proposal to the ordinary inbox; accepting it versions the whole
 composed edit together. Adaptive-driver cases are not supported because
 independent follow-up generation would break the matched condition.
 
+![Admin → Eval → Experiments: contrastive Propose–Probe–Compose experiment controls and history](../screenshots/admin-eval-experiments.png)
+
 ### Benchmark
 
 Head-to-head model/parameter shootouts. A **variant** is a
@@ -569,7 +575,11 @@ toolset, skills and routing actually add. Cases that require a stripped
 tool skip rather than fail, and the deterministic checks distinguish "tool
 not available" from "attempted and failed", so the comparison stays honest.
 Unknown tool or prompt names fail the variant with a 400, never silently
-run with the full harness.
+run with the full harness. A variant can also set **Allowed presets**
+(`allowed_presets`, comma-separated preset names; blank = all presets) to
+restrict strength routing, swaps, spawned children and explicit LLM calls
+locally for that run without editing the live catalog (e.g. naming only the
+current brain preset for a brain-only comparison).
 Run plays the chosen case/tag under every variant × reps sequentially and
 records each result under the variant's label. Compare aggregates the
 recorded results per label into a per-case matrix (pass rate, avg score,
@@ -613,7 +623,7 @@ benchmark reps both feed it. This is the *measured* counterpart of the
 preset `strengths:` tags — those, and the benchmark priors pre-filled on HF
 preset suggestions (`tools/model/priors.py`), are cold-start claims;
 the matrix is what the models actually do on your box through the real
-harness. Every DEFINED strength (Models → Strengths) gets a column, measured
+harness. Every DEFINED strength (Models → Presets → Strengths) gets a column, measured
 or not — empty columns are the coverage gaps. To fill a cell: run a
 benchmark variant with the model's alias over a tag that maps to the
 strength.

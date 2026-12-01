@@ -21,11 +21,11 @@ preset conf (TOOLS_TEMPLATE=/path/to/template.jinja, JINJA=yes)
 ## The one thing that bites: the preset DB owns the conf
 
 Presets are edited in **Admin → Models → Presets** (or `PUT /api/admin/presets/
-{name}`) and stored in `presets.db` with the conf text **inline** — that
-inline copy is what `start-model.sh` serves from. The `.conf` files under
-`$JAYNET_DATA/presets/` are stale mirrors for reference; editing them by
-hand changes nothing. Always edit through the admin UI or the API, then
-restart the slot (Admin → Models → Servers → restart) to apply.
+{name}`) and stored in `presets.db` with the conf text **inline** — `PresetStore`
+materializes that DB copy to `$JAYNET_DATA/presets/<name>.conf` on `get()`/`load()`
+so `--preset` launches read it, overwriting any manual file edits. Always edit
+through the admin UI, API, or `PresetStore`, then restart the slot
+(Admin → Models → Servers → restart) to apply.
 
 ## Hard requirement: tolerate mid-conversation system messages
 
@@ -98,6 +98,9 @@ tool-capable one of the same chat family (probe below).
 |---|---|
 | `qwen3.6_tools.jinja` | the workhorse: ChatML/im_start family (Qwen, Dolphin, most fine-tunes), full tool support, no position raise |
 | `qwen3.8-heretic_tools.jinja` | a heretic-family template WITH the strict raise patched — the diff pattern to copy for other strict templates |
+| `qwen3.8-efficientthink_tools.jinja` | Qwen3.8 EfficientThink tool-calling variant |
+| `gemma4_tools.jinja` | Gemma 4 tool-calling template |
+| `zdtaichu5_tools.jinja` | ZDTaichu 5 tool-calling template |
 
 Reference them from a preset conf as an absolute path
 (`TOOLS_TEMPLATE=/path/to/qwen3.6_tools.jinja`), then restart the slot.

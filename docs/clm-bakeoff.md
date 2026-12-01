@@ -1,6 +1,7 @@
 # Route bench — decision models vs keyword router
 
-*Operators tuning models — measured decision-model routing benchmarks (CLM / Jev / jevify).*
+*Historical snapshot (Sept–Oct 2026) — measured decision-model routing
+benchmarks (CLM / Jev / jevify) and the `agent.state_file` A/B.*
 
 - date: 2026-09-27 18:49, jevify columns 2026-09-28
 - scorers: kw, clm, jev, jevify (Qwen3.8-27B-Turbo, Bonsai PQ2_0+MTP, Bonsai PTQ1_0), julia-1 · threshold 0.6
@@ -173,17 +174,11 @@ Consequences:
 
 - `plugins.clm.route` stays **false**; `clm.decide`/`clm.rank` remain as
   tools (council scoring, best-of-N) where latency is irrelevant.
-- `plugins.jev.route` stays **false** too — not because it doesn't work
-  (it does, decisively) but because every request's text would leave the
-  box. That is the standing local-first verdict from lesson 5, unchanged.
-  (Verdict scoped to the CLOUD backend it was measured against: the live
-  box has since flipped `plugins.jev.route` to **true** against the LOCAL
-  jevify sidecar — the leave-the-box objection doesn't apply there, so
-  don't read this line as current config guidance.)
-- The fourth column — **jevify** (local specialist as the decision backend)
-  — is the open question that matters: if a local 27B with the jevify
-  recipe lands anywhere near Jev's 73%, local learned routing becomes real.
-  Queued for when the specialist slot is free (post-delta).
+- `plugins.jev.route` stays **false** by default — hosted Jev worked
+  decisively, but routing every request's text off-box conflicts with the
+  local-first posture. (A local `jevify` sidecar avoids leaving the box if an
+  operator chooses to opt in; see the 2026-09-28 jevify columns above, which
+  landed at 55–64% raw / 51–57% @ 0.6.)
 - Routing mechanism unchanged: keywords + loop-guard auto-delegate.
 
 ## state_file A/B — CLM-paper continuity memory (2026-10-04)

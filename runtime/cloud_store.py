@@ -41,7 +41,8 @@ except ImportError:  # run as a plain script (litellm-proxy ExecStartPre)
 from runtime.env import env
 
 _LOCAL = ("local-orchestrator", "local-specialist",
-          "local-specialist2", "local-specialist3", "local-vision")
+          "local-specialist2", "local-specialist3", "local-vision",
+          "local-chat")
 _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _THINKING = ("on", "off")
@@ -344,6 +345,31 @@ def render(config: dict) -> str:
                 "max_tokens": 8192,
                 "cache": {"no-cache": True, "no-store": True},  # see above
             }})
+
+    # Chat-mode public alias (`local-chat`): resolves top-first among active
+    # (non-archived) presets with alias == "local-chat" in catalog priority
+    # order, matching the strength-routing priority rule.
+    chat_p = next(
+        (p for p in presets.values()
+         if isinstance(p, dict) and not p.get("archived")
+         and p.get("alias") == "local-chat"),
+        None,
+    )
+    if chat_p:
+        host = (chat_p.get("remote_host") or "").strip()
+        if host or chat_p.get("port"):
+            api_base = (remote_base(chat_p) if host
+                        else f"http://127.0.0.1:{chat_p.get('port')}") + "/v1"
+            key_env = (chat_p.get("api_key_env") or "").strip() if host else ""
+            model_list.append({
+                "model_name": "local-chat",
+                "litellm_params": {
+                    "model": f"openai/{chat_p.get('served_id') or 'local-chat'}",
+                    "api_base": api_base,
+                    "api_key": f"os.environ/{key_env}" if key_env else "not-needed",
+                    "max_tokens": 8192,
+                    "cache": {"no-cache": True, "no-store": True},
+                }})
 
     # Exact-preset deployments used only by request-scoped strength fallback
     # chains. Public slot aliases stay stable while the catalog order controls

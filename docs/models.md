@@ -57,8 +57,10 @@ Harness profile (per-model overrides): a preset can carry a JSON `profile`
 otherwise global or hardcoded — `think_strip` (`qwen3` | `gemma4` | `both` |
 `none`: which chain-of-thought markup the harness strips/splits),
 `reasoning_budget_tokens` (per-model thinking cap, `0` disables),
-`compaction`, `anchor`, `sampling` (the preset's own sampler pins), and
-`role_temperature` (per-tag, for children delegated to this model).
+`compaction`, `anchor`, `sampling` (the preset's own sampler pins),
+`role_temperature` (per-tag, for children delegated to this model),
+`system_first` (strict leading-system template ordering), and
+`tool_selection` (per-model tool selection overrides).
 Precedence is always *run overrides > preset profile > global config >
 built-in default* — an empty profile changes nothing, and edits hot-apply
 without a restart.
@@ -179,10 +181,9 @@ proxy, and never launches or stops anything off-box.
 Ollama quick example: preset `remote_host: http://ollama-box:11434`,
 `backend: ollama`, `served_id: qwen3:4b`, assign it to a slot — done.
 
-vLLM is the same story with a build path and an evaluation behind it:
-`scripts/build_tools.sh vllm rocm` builds it for AMD RDNA4, and
-`docs/vllm-evaluation.md` explains when a vLLM-backed preset beats the
-llama.cpp swapper (overlap-heavy brain serving) and when it doesn't.
+vLLM is the same story with a built-in source build path:
+`scripts/build_tools.sh vllm rocm` builds it for AMD RDNA4 (best suited for
+overlap-heavy continuous batching rather than single-stream hot-swapping).
 
 radiance (codeberg.org/StillDeadcode/radiance, C++/HIP for RDNA4) likewise:
 `scripts/build_tools.sh radiance rocm` builds it, its `.rad` containers
@@ -235,17 +236,19 @@ keys keep their values both ways, keys the new engine doesn't understand
 stay in the conf, inert (the launcher warns about each at start), and the
 editor shows an inert-keys note until you switch back.
 
-| conf key | llama | vllm | radiance | Saber 27B |
+| conf key | llama | vllm | radiance | Saber |
 |---|---|---|---|---|
-| `MODEL_PATH` | `--model` | `serve <model>` | `--model` | target pack directory |
-| `MTP_MODEL` | separate draft GGUF | dropped | dropped | DFlash2 pack directory |
+| `MODEL_PATH` | `--model` | `serve <model>` | `--model` | target pack directory (`OCCAMY_W4A8_PACK` for Occamy W4A8) |
+| `MTP_MODEL` | separate draft GGUF | dropped | dropped | DFlash2 pack dir, Occamy BF16 `.safetensors`, or W4A8 MTP pack dir |
+| `SPEC_DRAFT_N_MAX` | `--spec-draft-n-max` | dropped | dropped | `SPEC_DEPTH` (Occamy MTP) |
 | `CTX_SIZE` | `--ctx-size` | `--max-model-len` | `--max-model-len` | `MAX_CTX` |
 | device `0,1` | env + `--split-mode` | env + `--tensor-parallel-size N` | env + `--tp N` | `HIP_DEVICES` + TP=2 |
 | device `0` | one card | one card | one card | `DEVICE` + TP=1 |
 | `KV_CACHE_DTYPE` | — (uses `CACHE_TYPE_K/V`) | `--kv-cache-dtype` | `--kv-cache-dtype` | dropped |
 | `GPU_MEM_UTIL` | — | `--gpu-memory-utilization` | dropped | dropped |
-| `MAX_NUM_SEQS` | — | `--max-num-seqs` | `--max-num-seqs` | `MAX_SEQS` |
-| `TOOLS_TEMPLATE` | `--chat-template-file` | `--chat-template` | dropped | dropped (pack owns it) |
+| `MAX_NUM_SEQS` | — | `--max-num-seqs` | `--max-num-seqs` | `MAX_SEQS` (27B/Inkling/DaisyRose) or `MAX_REQUESTS` (Occamy) |
+| `TOOLS_TEMPLATE` | `--chat-template-file` | `--chat-template` | dropped | dropped (launcher/pack owns it) |
+| `SABER_MODEL` / `SABER_REPO` / `SABER_BIN` | — | — | — | family dispatch, checkout path, binary override |
 | `EXTRA_ARGS` | appended | appended | appended | appended |
 | other llama-only keys | honored | dropped + warned | dropped + warned | dropped + warned |
 
@@ -259,19 +262,21 @@ set with the binary dropdown; nothing is rewritten or lost.
 The unified development checkout is `/srv/saber-jaynet-dev` (branch
 `jaynet-integration`). Every Saber preset sets `SABER_REPO` there; model packs
 and checkpoints stay under `/srv/models/saber-models` or their documented
-legacy paths. `scripts/saber-serve.sh` dispatches each `SABER_MODEL` to that
-checkout's own native foreground launcher and translates JayNet's stop SIGTERM
-into a process-group SIGINT. All native servers bind loopback by default.
+legacy paths. `scripts/saber-serve.sh` raises `ulimit -Sn 65536` (needed by
+multi-shard checkpoints such as Flash-Next's 131-shard pack), dispatches each
+`SABER_MODEL` to that checkout's own native foreground launcher, and translates
+JayNet's stop SIGTERM into a process-group SIGINT. All native servers bind
+loopback by default.
 
 | Family | `SABER_MODEL` | Unified launcher | Notes |
 |---|---|---|---|
 | Qwen3.8 27B | unset/`27b` | `tools/serve_27b_native.sh` | TP1 and TP2 pack layouts are separate |
 | Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, trunk8 pack, no separate DFlash2 |
 | Inkling 2 Mini | `inkling` | `tools/serve_inkling_native.sh` | TP2, text-only with reasoning/tool parsers; 256K/one sequence |
-| DaisyRose | `daisyrose` | `tools/serve_daisyrose_native.sh` | TP2; target-only default, DFlash experimental |
+| DaisyRose | `daisyrose` | `tools/serve_daisyrose_native.sh` | TP2 MACaQ W4A8 + DFlash2, 262K context |
 | Ripple-65B | `ripple` | `tools/ripple_serve_native.sh` | TP2 with its FP8 DFlash2 pack |
 | Kolibri-1 | `kolibri` | `tools/kolibri_serve_native.sh` | TP2, one request at a time |
-| Occamy | `occamy` | `tools/serve_occamy_native.sh` | Experimental compatibility path only |
+| Occamy | `occamy` | `tools/serve_occamy_native.sh` | TP2 MXFP4 W4A8 + W4A8-MTP drafter (HIP Graph, 262K ctx); legacy FP8 path kept for compatibility |
 
 The `scripts/saber-*-native.sh` files are compatibility wrappers to these
 launchers. Register `scripts/saber-serve.sh` as binary type `saber` with an
@@ -311,15 +316,21 @@ reasoning and clean shutdown passed. Cached prompt tokens appear under
 tokens with exact output parity. Its advertised 1M model context is not a
 validated serving limit.
 
-Occamy uses `brain-occamy-fp8-saber-tp2.conf`, two consecutive GPUs, official
-FP8 routed experts, BF16 dense/shared packs, and a strict leading-system
-template. It remains experimental and slower than llama.cpp; smoke-test
-compatibility only.
+Occamy's primary preset is `brain-occamy-w4a8-saber-tp2.conf`: a self-contained
+MXFP4 W4A8 TP2 pack (`OCCAMY_W4A8_PACK`, ~18 GiB across two consecutive GPUs)
+paired with a directory-based W4A8 MTP drafter (`MTP_MODEL` +
+`SPEC_DRAFT_N_MAX=2`), HIP-Graph capture for verify and draft passes, 262K
+context, and a strict leading-system template (~252–260 tok/s greedy code,
+~199 tok/s sampled chat, 3,396 tok/s prefill on dual R9700s). The older
+`brain-occamy-fp8-saber-tp2.conf` (official FP8 routed experts + BF16
+dense/shared packs) remains as a compatibility reference.
 
 ## External embed / rerank endpoints
 
 The RAG tools talk to plain URLs (`tools.rag.embed_url` /
-`tools.rag.rerank_url` in `config/runtime.yaml`) — they don't have to be the
+`tools.rag.rerank_url` in `config/runtime.yaml`) — and `memory.search` Layer 3a
+reranking reads `tools.memory.rerank_url` first, falling back to
+`tools.rag.rerank_url` — they don't have to be the
 local llama-servers. Point them at any compatible service:
 
 - **embed_url**: anything OpenAI-`/v1/embeddings`-compatible (vLLM, TEI,

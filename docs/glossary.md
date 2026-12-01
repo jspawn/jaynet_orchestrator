@@ -43,8 +43,8 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   vLLM, Ollama, radiance) on another LAN box, treated like a local preset but
   never launched/stopped by JayNet — probe only.
 - **Backend-typed preset** — a local preset whose registered binary has type
-  `vllm` or `radiance` (default `llama`); JayNet launches it itself, with
-  `runtime/launch_argv.py` translating the shared conf keys. GPU-only
+  `vllm`, `radiance` or `saber` (default `llama`); JayNet launches it itself,
+  with `runtime/launch_argv.py` translating the shared conf keys. GPU-only
   ([models.md](models.md#backend-typed-presets)).
 - **llama-server** — the inference binary (llama.cpp) serving one GGUF per
   process; JayNet launches and swaps these.
@@ -73,7 +73,9 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   `bounce_cap` event naming the suppressed guard.
 - **Iteration** — one model turn inside a run (model call + its tool calls).
 - **Tool** — a namespaced action the model may call (`fs.read`, `web.search`,
-  …). ~115, plugin-discovered from `tools/` ([catalog.md](catalog.md)).
+  …). 122 advertised core tools (+6 hidden legacy aliases, +22 bundled plugin
+  tools = 150 total), discovered from `tools/` and `plugins/`
+  ([catalog.md](catalog.md)).
 - **Slash command** — `/<something>` typed by the user. Most bypass the model
   entirely (`/help`, `/goal`, `/imp`, `/<tool>` runs one tool directly);
   `/compact` and scoped `/selftest` runs are exceptions.
@@ -220,9 +222,11 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
 - **Judge** — the model that scores eval answers (config:
   `eval.judge_model`).
 - **Driver** — the model that turns failures into concrete fix proposals.
-- **Proposal** — a suggested fix (prompt, skill, tool description, config)
-  applied to the custom layer with one admin click; the next suite measures
-  the effect.
+- **Proposal** — a suggested fix (prompt, skill, tool description, config);
+  accepting one with one admin click appends a reversible version to the
+  source brain's per-preset overlay in `presets.db` (`preset_overlay_versions`;
+  legacy proposals without a brain identity fall back to the global custom
+  layer), and the next suite measures the effect.
 - **Harness experiment** — an admin-run baseline → two scoped candidates →
   composed comparison over one scripted case. Overlays stay run-scoped; only an
   explicit action turns the result into ordinary gated proposals.

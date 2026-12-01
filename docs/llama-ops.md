@@ -15,7 +15,7 @@ See the resolved launch command for any preset without starting anything:
 
 ```bash
 scripts/start-model.sh brain --dry-run        # catalog preset by name
-scripts/start-model.sh --preset presets/tess-4-27b-q6_k.conf --dry-run
+scripts/start-model.sh --preset presets/brain.conf --dry-run
 ```
 
 ## The knobs that matter
@@ -105,12 +105,13 @@ Three fields are contracts, not labels:
   JayNet detects a wrong model on a slot.
 - **strengths** are machine-readable tags surfaced to the brain, which uses
   them to pick a specialist mid-chat (`model.use`). The tag registry
-  (meaning + child temperature) is managed in Admin → Models → Strengths.
+  (meaning + child temperature) is managed in Admin → Models → Presets
+  (the Strengths card).
 
 Device decides placement: one GPU, all GPUs (layer-split), or CPU — two
 models may share a card if their combined VRAM fits (the math below).
 
-The same tab edits **cloud models** — the `llm.call` escalation path. A row
+**Admin → Models → Cloud** edits **cloud models** — the `llm.call` escalation path. A row
 stores the key's env-var *name* (the pill shows whether it's set in
 `~/.config/jaynet.env`; secrets never enter the catalog), $/1M tokens
 in/out (drives cost accounting), a thinking default, fallbacks, and the role
@@ -247,10 +248,11 @@ loads whichever the current task needs in place of the previous one.
   verified-live, allowlisted, payload-compatible targets; evicted models are excluded, with
   `disable_fallbacks: true` as the fail-closed default when no safe target
   remains. Errors and restores stay visible in the result and log.
-- **Two brains at once:** register two brain servers under the same
-  `local-orchestrator` alias in `config/litellm.yaml` with
-  `routing_strategy: simple-shuffle` — the proxy round-robins, and with
-  `local_concurrency` raised, fan-out sub-agents genuinely overlap.
+- **Two brains at once:** register two presets under the same
+  `local-orchestrator` alias in **Admin → Models → Presets** (which re-renders
+  `$JAYNET_DATA/litellm.yaml` — never hand-edit the generated proxy file) and
+  set `routing_strategy: simple-shuffle` in `config/litellm.yaml` (seed) with
+  `local_concurrency` raised so fan-out sub-agents genuinely overlap.
 - The old "one systemd unit per model on its own port" pattern still works
   for anything outside the catalog; [llama-swap](https://github.com/mostlygeek/llama-swap)
   is the external option once you juggle many models JayNet doesn't own.

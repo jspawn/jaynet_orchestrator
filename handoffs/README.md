@@ -35,4 +35,5 @@ architecture (that's [docs/architecture.md](../docs/architecture.md)).
 - **Version + changelog.** Version is `runtime/__init__.py` only; notable
   changes get a `CHANGELOG.md` entry under *Unreleased*.
 - **Docs are part of the change.** If you change behavior, update the
-  matching file in `docs/` — the README links every one of them.
+  matching file in `docs/` (see [docs/README.md](../docs/README.md) for the
+  full index).

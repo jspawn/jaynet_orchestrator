@@ -16,9 +16,10 @@ on your box unless you say otherwise.
 *This orchestrator started as a personal learning project and became my daily driver —
 built for the fun of testing new ideas and understanding how agents really
 work, and opinionated about privacy because it handles my family's data.
-I run it with occamy 1.0 (Qwen3.6-35B-A3B with an MTP draft head) as the
-brain and a 27B dense turbo coder on the second GPU
-for coding / specialised tasks, vision included via its mmproj (the exact setup:
+I run it on a dual-R9700 box with Occamy 1.0 (Qwen3.6-35B-A3B MXFP4 W4A8 +
+W4A8-MTP drafter) as the Saber TP2 brain, and on-demand Saber/llama.cpp
+specialists (Qwen3.8 Flash-Next, Kolibri-1 78B-A3.5B, DaisyRose 27B, plus
+security/OSINT/bugtrace models; exact setup:
 [docs/my-setup.md](docs/my-setup.md)) — the brain was picked by a fifteen-odd-candidate
 eval bakeoff, not by vibes (see below; occamy took the crown from the
 reigning 35B MoE by solving flip-set cases the MoE never passed). It has grown with so many
@@ -31,7 +32,7 @@ on my side made it impossible not to use the power of several large LLMs to deve
 ideas further. Everything is regularly bug and security audited and I run it on my local hardware
 and fix things as they roll — it has been my daily driver for months.
 
-Status: **v1.57.0** (semver, [changelog](CHANGELOG.md)) — daily-driven and
+Status: **v1.58.0** (semver, [changelog](CHANGELOG.md)) — daily-driven and
 feature-rich; most quirks were found by using it.
 License: MIT ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covers the two
 vendored JS libraries and the adapted skills).
@@ -65,7 +66,7 @@ flowchart TB
     LOOP -->|"stable aliases:<br/>local-orchestrator · local-specialist"| LL["LiteLLM proxy :4000"]
     subgraph GPUs["your GPUs — VRAM is the budget"]
         BRAIN["model server :8090 — BRAIN<br/>small, fast, routing-tuned<br/>resident, hibernates + restores"]
-        SPEC["model server :8080 — SPECIALIST<br/>llama.cpp / vLLM / radiance<br/>swapped in for the task, back after"]
+        SPEC["model server :8080 — SPECIALIST<br/>llama.cpp / Saber / vLLM / radiance<br/>swapped in for the task, back after"]
         AUX[":8095 embed · :8096 rerank · :8099 whisper"]
     end
     PM ==>|"swap in / out"| GPUs
@@ -78,7 +79,7 @@ flowchart TB
 The brain stays loaded and runs every conversation. When a task needs more
 muscle, the strength gate routes it to `specialist.delegate`, the preset
 store decides which model occupies the slot, and the process manager swaps
-the llama.cpp, vLLM or radiance server underneath the alias — then swaps back
+the llama.cpp, Saber, vLLM or radiance server underneath the alias — then swaps back
 when the work is done. Swaps are scheduled by **measured fit, not guesses**: `model.measure`
 records each preset's real per-GPU VRAM + RAM footprint (hibernate the box,
 load, probe, write it into the preset), and the loader then lets models
@@ -102,8 +103,10 @@ Things to play with when you try it:
   scheduler knows what fits: each preset carries its measured per-GPU
   footprint (`model.measure` writes it), so models co-load on a card whenever
   the real numbers allow — eviction is the fallback, not the default. For me
-  it's the Qwen3.8-27B Turbo coder for `specialist.delegate` (vision included
-  via its mmproj — no separate vision slot) and Dolphin-3.0-8B for security.
+  it's Saber TP2 specialists (Qwen3.8 Flash-Next and Kolibri-1 78B-A3.5B) for
+  `specialist.delegate` plus single-GPU llama.cpp specialists for security,
+  OSINT, bugtrace and creative writing, while a CPU Qwen3-VL helper covers
+  everyday vision without evicting a GPU resident.
 - **The brain is swappable, too.** The harness can swap it as well, or you can
   use the `/imp` (impersonate) command to temporarily switch the brain to a
   running local model or any cloud model you have configured. `/impstop`
@@ -271,10 +274,10 @@ in the same clone: `scripts/build_tools.sh llama` (Vulkan default;
 builds upstream source trees, downloads pinned+checksummed patches where
 forks need them, and — only for the opt-in `vllm rocm` target without a
 system Rust — pipes rustup (`curl … | sh -s -- -y`) into `$HOME`; every
-step echoes what it runs. JayNet can also launch vLLM/radiance presets
+step echoes what it runs. JayNet can also launch Saber, vLLM and radiance presets
 directly (backend-typed presets — [docs/models.md](docs/models.md)), and
-`build_tools.sh` has opt-in `vllm rocm`, `radiance rocm` and `strata rocm`
-targets for those ROCm engines.
+`build_tools.sh` has opt-in `saber rocm`, `vllm rocm`, `radiance rocm` and
+`strata rocm` targets for those ROCm engines.
 
 Prefer to let an AI assistant drive the whole thing? Hand
 **[docs/ai_assisted_setup.md](docs/ai_assisted_setup.md)** to your coding
@@ -292,7 +295,7 @@ asking before anything that costs disk or sudo.
 |---|---|---|
 | **Minimal** | x86_64 Linux, 8 GB RAM, 10 GB disk, no GPU | Full agent chat with the default brain (Qwen3-1.7B), CPU inference |
 | **Full setup** | 16 GB RAM, 100 GB disk, GPU sized to your brain (8 GB VRAM for 4–8B … 24–32 GB for 30B-class MoE) | GPU brain, RAG, model switcher |
-| **My Homelab setup** | 64 GB RAM, 2× 32 GB GPU | occamy 1.0 brain + 27B specialist side by side ([example](docs/my-setup.md)) |
+| **My Homelab setup** | 64 GB RAM, 2× 32 GB GPU | Occamy 1.0 Saber TP2 brain + on-demand Saber/llama.cpp specialists ([example](docs/my-setup.md)) |
 
 Permanent install with the guided installer:
 **[docs/setup_installation.md](docs/setup_installation.md)** — everything by
@@ -368,8 +371,9 @@ For the technically curious, the whole surface at a glance:
   inline edits until it happens, and with a coding specialist present the
   brain's own coding tools are swapped for a verify-only `code.check`),
   explicit output requirements (`[must]` items, `/goal`'s done-criterion, an
-  accuracy demand like "be exact") bounce premature final answers until
-  verified, a stall ladder escalates on frozen
+  accuracy demand like "be exact", or explicit format constraints seeded at
+  Turn 0 by `agent.output_spec_gate` with synthetic `OK / NOT` examples) bounce
+  premature final answers until verified, a stall ladder escalates on frozen
   turns, a brain that ignores even the hard rejections gets the task
   **delegated for it** (`loop_guard.auto_delegate_after` — enforcement
   beats entreaty, measured), finished delegations are **reviewed
@@ -409,7 +413,7 @@ For the technically curious, the whole surface at a glance:
   OmniVoice on omnivoice.cpp; pair it with the `read-aloud` chain for
   expressive, voice-tagged readings). LiteLLM
   proxy unifies local
-  and cloud. JayNet launches and places llama.cpp, vLLM and radiance servers
+  and cloud. JayNet launches and places llama.cpp, Saber, vLLM and radiance servers
   through backend-typed presets; an existing vLLM, Ollama or llama.cpp server
   on the LAN can instead be adopted as a *remote preset* and used like a local
   model ([placement](docs/model-placement.md),
@@ -420,9 +424,11 @@ For the technically curious, the whole surface at a glance:
   **Studio** ([guide](docs/studio.md)) builds new skills/connectors/tools
   in the browser — `/wgs` does it as a guided chat session — and shares them
   as `.jaypack`.
-- **Memory & knowledge** — explicit recall questions can prefetch bounded,
-  owner-scoped memory and optional collection-scoped RAG evidence; KG aliases
-  keep entity names canonical. Salience-weighted compaction, RAG collections,
+- **Memory & knowledge** — recall prefetches bounded, owner-scoped memory
+  using distinctiveness-ranked terms, Porter-stemmed tiered `AND`→`OR` FTS5
+  with tag boost, a multi-term overlap quorum on unsolicited `auto_memory`,
+  and an optional Layer 3a local reranker gate (plus optional collection-scoped
+  RAG evidence); KG aliases keep entity names canonical. Salience-weighted compaction, RAG collections,
   an LLM-maintained wiki (`/llmwiki`), and a `/charter` interview that seeds
   a new project's wiki cover the longer-lived surfaces. Graphify turns wiki
   pages into project-graph nodes, `graph.seed_kg` seeds a project graph into
@@ -470,12 +476,12 @@ And three engineering choices worth naming:
   dispatch and slash even when no config pattern names it; a CI sweep fails
   any process-spawning tool that ships without the tier or a written
   exception ([security.md](docs/security.md)).
-- **Config is typed, but soft-failing.** Eleven `runtime.yaml` sections are
+- **Config is typed, but soft-failing.** Twelve `runtime.yaml` sections are
   pydantic models: values coerce once at load (`"40"` → 40), unknown keys
   warn with a did-you-mean hint, nothing is rejected
   ([configuration.md](docs/configuration.md)).
 - **Dispatch mode gets its own lean prompt.** `brain_mode: dispatch` runs a
-  505-word variant instead of the 1,855-word gate prompt — the harness
+  501-word variant instead of the 1,834-word gate prompt — the harness
   rejects inline code authoring anyway, so that doctrine was pure cost
   ([admin.md](docs/admin.md), [release notes](docs/releases/v1.24.0.md)).
 
@@ -517,6 +523,7 @@ idea is visible in the running product.
 
 | | |
 |---|---|
+| [docs/README.md](docs/README.md) | full documentation index routed by reader |
 | [glossary.md](docs/glossary.md) | the canonical naming — harness, brain, preset, slot, taint, eval, … |
 | [setup_installation.md](docs/setup_installation.md) | the guided installer (`setup.sh`): what it does, what's left manual, first run |
 | [manual_installation.md](docs/manual_installation.md) | by-hand install, multi-GPU builds, reverse proxy, uninstall |
@@ -529,9 +536,11 @@ idea is visible in the running product.
 | [catalog.md](docs/catalog.md) | every tool, skill, chain and slash command, one line each (generated) |
 | [playbook.md](docs/playbook.md) | the landscape in prose: what every piece does, how they harmonize and compete, verdict |
 | [studio.md](docs/studio.md) | building skills/chains/connectors/tools in the browser, `.jaypack` sharing |
-| [plugins.md](docs/plugins.md) | optional capability bundles: using, installing and writing plugins (graphify, benchlab, h5i, imagegen, omnivoice, pageindex and jev ship as ones) |
+| [plugins.md](docs/plugins.md) | optional capability bundles: using, installing and writing plugins (graphify, benchlab, h5i, imagegen, omnivoice, pageindex, jev and clm ship as ones) |
 | [architecture.md](docs/architecture.md) | subsystems and code layout |
 | [code-map.md](docs/code-map.md) | developer map — which mechanism lives in which file, with entry points |
+| [turn.md](docs/turn.md) / [rails.md](docs/rails.md) | exact loop-turn execution order and generated guard/gate registry |
+| [work-items.md](docs/work-items.md) | durable scheduled work, crash recovery and idempotent delivery |
 | [api.md](docs/api.md) | HTTP API and bearer tokens |
 | [security.md](docs/security.md) | threat model and guardrails |
 | [upgrading.md](docs/upgrading.md) | upgrade procedure and migrations |

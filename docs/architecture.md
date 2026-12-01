@@ -14,13 +14,14 @@ browser / voice client
   tools/ (auto-discovered)  skills/ (prompt playbooks, loaded on demand)
         │
   LiteLLM proxy (:4000) ── local model servers (brain :8090, specialist :8080,
-        │                  embed :8095, rerank :8096 — llama.cpp, vLLM or
-        │                  radiance, launched from the preset catalog)
+        │                  embed :8095, rerank :8096 — llama.cpp, Saber, vLLM
+        │                  or radiance, launched from the preset catalog)
         └─ cloud: Kimi, Qwen, Gemini, GLM (via llm.call, approval-gated)
 ```
 
-A run: `POST /api/chat` → slash commands routed (`/goal`, `/compact`, `/imp`,
-`/wgs`, `/selftest`) or the agent loop starts. Tool selection ships ~16 core tools and adds
+A run: `POST /api/chat` → slash commands routed (`/help`, `/goal`, `/compact`,
+`/imp`, `/impstop`, `/wgs`, `/selftest`, `/llmwiki`, `/charter`) or the agent
+loop starts. Tool selection ships 13 core tools and adds
 namespaces by keyword (`tool_selection` in runtime.yaml); the set is frozen
 per run. State-changing and cloud calls pause for human approval. Every step
 is traced to `trace.db` and streamed to the UI over SSE.
@@ -38,12 +39,12 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
 | `chains/` | named multi-step pipelines the model runs via `chain.run` |
 | `prompts/` | `orchestrator-gate.md` — the shipped system prompt (~1.4k tok); live edits write an overlay in `$JAYNET_DATA/custom/` that wins while present. `orchestrator-dispatch.md` — the leaner variant used instead when `tools.code.brain_mode: dispatch` (same overlay layering). `worker[-<tag>].md` — the lean specialist-child prompts used when `agent.worker_prompt` is on (same overlay layering) |
 | `config/` | `runtime.yaml` (main config), `litellm.yaml` (proxy config SEED — rendered to `$JAYNET_DATA/litellm.yaml`), `quick-replies.yaml`, chat templates |
-| `presets/` | factory model presets (seed the DB catalog; llama.cpp, vLLM or radiance via the selected binary; edit via admin UI afterwards) |
-| `scripts/` | `orch` CLI, `start-model.sh` (preset launcher), installers, dev benchmarks |
+| `presets/` | factory model presets (seed the DB catalog; llama.cpp, Saber, vLLM or radiance via the selected binary; edit via admin UI afterwards) |
+| `scripts/` | `orch` CLI, `start-model.sh` (preset launcher), `saber-serve.sh` (Saber dispatcher), installers, dev benchmarks |
 | `systemd/` | user units (installed verbatim via `cp`) |
 | `example_configs/` | adapt-and-install templates: `jaynet.env.example` (secrets/paths/ports), `nginx.conf.example` (reverse proxy) |
 | `docs/` | everything you're reading |
-| `tests/` | pytest suite (~1100 tests, no network) |
+| `tests/` | pytest suite (~3,080 tests, no network) |
 
 ## Notable subsystems
 
@@ -74,9 +75,17 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   the supervisor in `web/goals.py`, with ceilings and a completion judge.
 - **Watchdog** (`web/watchdog.py`) — postmortem on stuck/failed runs; writes a
   capped, deduped report visible in the admin Flagged Chats page.
-- **Process manager** (`runtime/process_manager.py`) — launches/stops
-  llama-servers from the preset catalog inside the web unit's cgroup; replaces
+- **Process manager** (`runtime/process_manager.py`, `runtime/launch_argv.py`) —
+  launches/stops local model servers (llama.cpp, Saber, vLLM, radiance,
+  whisper) from the preset catalog inside the web unit's cgroup; replaces
   systemd units for models.
+- **Brain overlays** (`runtime/brain_overlays.py`) — versioned per-preset
+  eval-lesson snapshots stored in `presets.db` (`preset_overlay_versions`),
+  resolved by active slot with append-only history and copy-on-rollback.
+- **Scoped recall & memory** (`runtime/recall.py`, `tools/memory/store.py`) —
+  distinctiveness-ranked term extraction, Porter-stemmed tiered `AND`→`OR`
+  FTS5 with tag boost, a multi-term `min_overlap` quorum on unsolicited
+  `auto_memory`, and an optional Layer 3a local reranker gate (`rerank_url`).
 - **RAG** (`tools/rag/`) — embed (:8095) + optional rerank (:8096), direct
   HTTP, not via LiteLLM.
 - **Scheduler** (`runtime/scheduler.py`, `runtime/work_store.py`,
@@ -117,18 +126,20 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   after compaction the loop appends a persisted current-list note
   (`agent.anchor.todos_reinject: compaction` by default), preserving the list
   without ephemeral per-turn suffixes that break prefix caches. Turn-0 exactness
-  requirements and hydrated goal ledgers are also persisted immediately so the
-  first model turn sees them. The architect's
+  requirements, explicit format constraints (`agent.output_spec_gate` with two
+  synthetic `OK / NOT` examples), and hydrated goal ledgers are also persisted
+  immediately so the first model turn sees them. The architect's
   UNITS become the list
   automatically; only a `todos_sync` child (the architect's executor) drives
   the parent's panel and state — a plain sub-agent's list stays its own.
-- **Turn-1 cache pre-warm** (`runtime/prewarm.py`, `web/routes_run.py`) — New
+- **Turn-1 cache pre-warm** (`runtime/prewarm.py`, `web/prewarm.py`,
+  `web/routes_run.py`) — New
   Chat, an empty page load, or a project switch can warm the static system/tool
   prefix with a one-token local completion. The endpoint never sends history,
   workspace/user text or cloud calls, creates no chat/trace/budget state, skips
   busy or offline models, deduplicates by exact request fingerprint and model
   activity, and is cancelled immediately when a real chat is sent.
-- **Coding flow** (`runtime/context_pack.py`, `tools/code/delegate.py`,
+- **Coding flow** (`runtime/context_pack.py`, `tools/specialist/delegate.py`,
   `tools/agent/architect.py`) — coding sub-agents start oriented: a
   char-budgeted repo map (one line per source file, cached on a tree
   fingerprint) plus the workspace's `JAYNET.md`/`AGENTS.md`/`CLAUDE.md` are

@@ -23,7 +23,10 @@ that have a deeper write-up link to it (`handoffs/` are the design docs).
 | `runtime/compact.py` + `runtime/context_compaction.py` | Whole-chat `/compact` vs. in-run tool-result compaction: stale-read dedupe, evidence-preserving log pruning, recency/pin protection and savings telemetry. `loop.py` invokes the latter. |
 | `runtime/verify.py` | `VerifyMixin` — verify bounce, authored checks, fresh-context delegation review; module-level check sandbox (`run_check`/`run_authored_check`) + the git baseline plumbing (tree snapshots, detached baseline worktrees) shared by the delegate and the acceptance ledger. |
 | `runtime/selector.py` | Per-run tool-set selection, frozen for prompt-cache stability. |
-| `runtime/recall.py` | Intent-gated, owner-scoped memory/RAG prefetch before depth-0 turns; bounded excerpts, normal privacy taint and trace accounting. |
+| `runtime/recall.py` | Owner-scoped memory/RAG prefetch (`auto_memory`, `capture_explicit`), distinctiveness-ranked term extraction, `min_overlap` quorum and Layer 3a local reranker gating before depth-0 turns; bounded excerpts, normal privacy taint and trace accounting. |
+| `runtime/prewarm.py` + `web/prewarm.py` | Turn-1 static prefix cache pre-warm (1-token local completion on New Chat / project switch, cancelled when a real turn arrives). |
+| `runtime/gate_prompt.py` + `runtime/worker_prompt.py` | Shipped vs `$JAYNET_DATA/custom/` prompt overlay loading, staleness detection and consolidation. |
+| `runtime/slash.py` + `runtime/quick_reply.py` | Slash-command routing (`/help`, `/imp`, `/goal`, `/loop`, `/wgs`, `/llmwiki`, `/charter`, `/selftest`, `/<tool>`) and canned zero-token fast-path replies. |
 | `runtime/selftest.py` | `/selftest` grammar, exact tool/skill scope resolution, and scoped run-prompt construction. |
 | `runtime/subcall.py` | RLM primitive: mediated sub-LLM calls over a per-run Unix socket from sandboxed `code.run`. |
 
@@ -35,7 +38,7 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 
 | File | What lives here |
 |---|---|
-| `runtime/process_manager.py` | `ProcessManager` — autostart/stop/monitor/restart of llama-servers and plugin sidecars. |
+| `runtime/process_manager.py` | `ProcessManager` — autostart/stop/monitor/restart of local model servers (llama.cpp, Saber, vLLM, radiance, whisper) and plugin sidecars. |
 | `runtime/model_usage.py` | Per-process RAM, per-GPU VRAM, and model-artifact disk usage behind the admin process usage view. |
 | `runtime/serving.py` | Serve primitives: launch/stop/wait-healthy, VRAM probes, port picking, litellm register/deregister. |
 | `runtime/preset_store.py` | `PresetStore` — presets.db (SQLite), slot assignment (`resolve_slot`/`set_slot`), seeds from `presets/*.conf`; per-model harness profiles (`profile` column, `profile_for` alias resolution — §4b). |
@@ -44,8 +47,9 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 | `tools/model/catalog.py` | The swap brain: `model.list`/`model.use`, strength registry, `route_strength`, fit-aware eviction planning (`need_shares`/`plan_eviction` — measured per-card VRAM shares, co-tenancy when they fit), live-slot probing. |
 | `tools/model/measure.py` | `model.measure` — records a preset's real per-card VRAM + RAM footprint into the catalog (hibernate-all, load, probe, restore) for the fit-aware scheduler. |
 | `tools/serve/lifecycle.py` | Agent-facing `serve.*` tools (start/stop/list/status/health). |
-| `scripts/start-model.sh` | Multi-backend server launcher (preset-DB mode or `--preset` headless); hands vllm/radiance binaries off to `runtime/launch_argv.py`. |
-| `runtime/launch_argv.py` | Per-backend argv renderer — translates a preset `.conf` into vllm/radiance argv + env (llama argv stays in start-model.sh). |
+| `scripts/start-model.sh` | Multi-backend server launcher (preset-DB mode or `--preset` headless); hands vllm/radiance/saber binaries off to `runtime/launch_argv.py`. |
+| `scripts/saber-serve.sh` | Native Saber dispatcher (raises `ulimit -Sn 65536`, dispatches `SABER_MODEL` to unified checkout launchers, translates SIGTERM → process-group SIGINT). |
+| `runtime/launch_argv.py` | Per-backend argv renderer — translates a preset `.conf` into vllm, radiance or Saber (7 model families incl. Occamy W4A8/W4A8-MTP) argv + env (llama argv stays in `start-model.sh`). |
 | `scripts/brain-swap.sh` | CLI slot swap via `PUT /api/admin/preset-slots`. |
 | `runtime/cloud_store.py` | DB-backed cloud catalog; keys stay env-var names only. |
 | `runtime/cloud_gate.py` | Cloud gate — privacy/confirmation enforcement on anything landing on a cloud alias. |
@@ -55,7 +59,7 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 
 Key insight for readers: the loop only ever talks to **stable aliases**
 (`local-orchestrator`, `local-specialist`) on the LiteLLM proxy. A swap
-changes which llama-server process sits behind the alias — the agent, the
+changes which model server process sits behind the alias — the agent, the
 prompt cache and in-flight runs never notice.
 
 ## Tools
@@ -97,8 +101,9 @@ Handoffs: `skills.md`, `chains.md`, `plugins.md`, `connectors.md` in `handoffs/`
 | `web/scheduler_runtime.py` | Scheduled-prompt dispatcher: launch-time gate revalidation, startup recovery, no-overlap ticks, and outbox delivery. |
 | `web/trigger_runtime.py` · `runtime/trigger_store.py` | Fail-closed arXiv observe polling; immutable trigger events and deterministic decisions, never agent work. |
 | `web/routes_admin.py` | `/api/admin/*` — config, presets/slots, backup, HF downloader, services. |
+| `web/routes_procs.py` · `web/routes_plugins.py` · `web/routes_connectors.py` · `web/routes_schedules.py` · `web/routes_projects.py` · `web/routes_uploads.py` · `web/routes_api_v1.py` · `web/routes_pages.py` | Feature route modules: process/server control & logs, live plugin toggles, connectors, schedules, projects, uploads, v1 API and page rendering. |
 | `web/routes_studio.py` | Studio authoring (skills/chains/tools/evals) + jaypack. |
-| `web/routes_eval.py` | `/api/admin/evals/*` + flag→make-test. |
+| `web/routes_eval.py` | `/api/admin/evals/*` + flag→make-test + procedure mining (`runtime/procedure_miner.py`). |
 | `web/routes_brain_overlays.py` | Proposal accept plus per-brain overlay history/rollback routes. |
 | `web/auth.py` | `UserStore` (users.db), TOTP, sessions, throttling. |
 | `web/store.py` | `ChatStore` (including atomic scheduled-chat append), `FlagStore`, `ReportStore`, `ScheduleRunStore` (chats.db). |
@@ -143,7 +148,7 @@ Docs: [testing-harness.md](testing-harness.md).
 | presets.db (presets, slots, cloud models, brain overlay versions) | `runtime/preset_store.py`, `runtime/cloud_store.py`, `runtime/brain_overlays.py` |
 | chats.db (chats, flags, reports, schedule history, durable work/attempts/outbox, trigger decisions) | `web/store.py`, `runtime/work_store.py`, `runtime/trigger_store.py` |
 | users.db (users, sessions, goals) | `web/auth.py` |
-| Persistent agent memory (SQLite FTS5) | `tools/memory/store.py` |
+| Persistent agent memory (SQLite `porter unicode61` FTS5, tiered `AND`→`OR` + tag boost, `min_overlap`, Layer 3a reranker gate) | `tools/memory/store.py` |
 | Working notes | `tools/agent/note.py` |
 | Todos (per-run) + acceptance ledger (`ledger.json`) | `runtime/todos.py` + `tools/agent/todos.py` (checks run in `runtime/dispatch_guards.py` via `runtime/verify.py`) |
 | Projects | `web/projects.py` |
@@ -160,15 +165,17 @@ Docs: [testing-harness.md](testing-harness.md).
 | `scripts/orch` | CLI driver (runs, traces, `--list-tools`). |
 | `scripts/screenshot_pages.py` | Headless console screenshots → `screenshots/`. |
 | `scripts/backup.sh` + `runtime/backup.py` | Data-dir backup (systemd timer). |
-| Bench/diag | `bench_context.py`, `ctx-cost.py`, `route_bench.py`, `eval-peek.py`, `eval-delta.sh`, `run_timing.py` |
+| `scripts/build_tools.sh` | Builds llama.cpp, vLLM, radiance, Saber and Strata into versioned prefixes. |
+| CI / release / hygiene | `gen_catalog.py`, `gen_rails.py`, `check_doc_tools.py`, `check_complexity.py`, `check_mypy.sh`, `check_prompt_size.py`, `check_ruff_hygiene.sh`, `tag_release.py`, `prune-containers.sh` |
+| Bench/diag | `bench_context.py`, `ctx-cost.py`, `route_bench.py`, `eval-peek.py`, `eval-delta.sh`, `run_timing.py`, `tool_value.py` |
 | Live-ops | `slash-run.py` — fires a slash command at the live API, streams the run, auto-approves confirmations (built for long gated ops like `model.measure`) |
 
 ## Things that surprise people
 
-- The agent loop is one big file **on purpose** — behavior stayed in
-  `loop.py` when state moved to `run_state.py`; guard *policy* is in
-  `turn_guards.py`/`final_guards.py` but their thresholds are read from
-  config inside `loop.py`.
+- The agent loop is one big file **on purpose** — turn orchestration stayed in
+  `loop.py` when state moved to `run_state.py`, config parsing moved to
+  `run_setup.py`, and guard *policy* moved to `dispatch_guards.py`,
+  `turn_guards.py`, and `final_guards.py`.
 - Prompts are layered: shipped `prompts/*.md` stay git-pristine; live edits
   land as overlays in `$JAYNET_DATA/custom/` and win while present.
 - Cloud-model truth lives in presets.db, not in `config/litellm.yaml`.

@@ -21,6 +21,7 @@ orchestrator:
   local_concurrency:
     local-orchestrator: 4   # llama-server default: n_slots=4, kv_unified
     local-specialist: 4
+    local-chat: 2
   # Hard cap for ONE model turn (seconds). At ~40 tok/s local speed a legitimately
   # long generation (big diff, long report) needs many minutes — 900s ≈ 36k tokens —
   # so this is a hang backstop, not a pacing limit. On expiry the run ends
@@ -56,6 +57,9 @@ orchestrator:
   # brain plans/routes/verifies/answers and the harness rejects its inline
   # code edits, so the doing-it-yourself doctrine is dead weight there.
   dispatch_prompt: prompts/orchestrator-dispatch.md
+  # Conversational prompt used in Chat Mode (local-chat alias); tools remain
+  # discoverable via tools.load without agentic delegation/todo ceremony.
+  chat_prompt: prompts/chat-mode.md
   # Timezone for the datetime injected into the system prompt. null = system tz.
   # A user's per-account setting (account page → Timezone) overrides this.
   # Examples: Europe/Zurich, UTC, America/New_York

@@ -33,20 +33,20 @@ Agent execution is **at least once after a crash is ambiguous**. Safety comes
 from conservative recovery and idempotent effects, not a false exactly-once
 promise.
 
-## Current failure windows
+## Failure windows addressed by Phase 1
 
-The scheduler currently advances `schedules.json` before launching the run
-(`web/scheduler_runtime.py`). A crash afterwards consumes the occurrence without a
-run or history. Completion then writes `schedule_runs`, JSON `last_status`, and
-the scheduled chat separately, so a crash can lose or duplicate delivery.
-Concurrent scheduled chat completion also reads and replaces the whole chat,
-which can discard another completion's turn.
+Previously, the scheduler advanced `schedules.json` before launching the run
+(`web/scheduler_runtime.py`), so a crash afterwards consumed the occurrence
+without a run or history. Completion also wrote `schedule_runs`, JSON
+`last_status`, and the scheduled chat separately, so a crash could lose or
+duplicate delivery, and concurrent scheduled chat completions read and replaced
+the whole chat, risking lost turns.
 
-The JSON schedule definition and SQLite work record cannot share a transaction.
-The design therefore uses a unique occurrence key and tolerates either order of
-crash recovery.
+The JSON schedule definition and SQLite work record still cannot share a
+transaction; the implemented design therefore uses a unique occurrence key and
+tolerates either order of crash recovery.
 
-## Target flow
+## Execution flow
 
 ```text
 ScheduleStore (existing recurrence definitions)
@@ -150,54 +150,51 @@ transient model/network errors is a separate, explicitly bounded decision.
 
 ## Idempotent scheduled chat
 
-Add one transaction to `ChatStore`, e.g.
-`append_scheduled_turn(owner, prompt, turn)`:
+`ChatStore.append_scheduled_turn(owner, prompt, turn)` performs delivery in
+one transaction:
 
-1. find or create the owner's `⏰ Scheduled runs` chat;
-2. return successfully if `run_id` already exists in that chat;
-3. append at `MAX(idx)+1` without deleting other turns;
-4. update the chat timestamp in the same transaction.
+1. finds or creates the owner's `⏰ Scheduled runs` chat;
+2. returns successfully if `run_id` already exists in that chat;
+3. appends at `MAX(idx)+1` without deleting other turns;
+4. updates the chat timestamp in the same transaction.
 
 This removes scheduled-completion read/replace races. Ordinary client-side
 whole-chat saves keep their existing semantics and are not redesigned here.
 
 ## Compatibility and admin UI
 
-Keep `ScheduleRunStore` and `schedule_runs` as the history projection. Write its
-row in the completion transaction and enrich it from work tables by `run_id`.
-Old rows remain readable with no work metadata.
+`ScheduleRunStore` and `schedule_runs` remain the history projection: the
+completion transaction writes its row and enriches it from work tables by
+`run_id`, while older rows stay readable with no work metadata.
 
-Extend `GET /api/admin/schedules/{sid}/history` fields with item/attempt ids,
-scheduled occurrence, delivery status, and interruption/error details. Show
-these in the existing history expansion in **Admin → Schedules**; do not add a
-Jobs/Work tab. Keep the 50-row cap, owner deletion cleanup, schedule CRUD, and
+`GET /api/admin/schedules/{sid}/history` includes item/attempt ids, scheduled
+occurrence, delivery status, and interruption/error details, displayed in the
+existing history expansion in **Admin → Schedules** (no separate Jobs/Work
+tab), preserving the 50-row cap, owner deletion cleanup, schedule CRUD, and
 permission behavior.
 
-`last_status` in `schedules.json` becomes a convenience cache only; work/history
+`last_status` in `schedules.json` is a convenience cache only; work/history
 tables are the execution truth. Existing trace rows remain the detailed run
 audit, not a queue.
 
-## Phase 1 implementation record
+## Phase 1 implementation record (shipped)
 
-1. **Store kernel:** add `runtime/work_store.py`, schema/migrations, occurrence
+1. **Store kernel:** added `runtime/work_store.py`, schema/migrations, occurrence
    enqueue, active-schedule guard, atomic claim, completion, outbox, recovery,
-   pruning, and owner cleanup. Unit-test every transition and crash boundary.
-2. **Idempotent delivery:** add `ChatStore.append_scheduled_turn`; test duplicate
-   delivery and two concurrent completions without lost turns.
-3. **Scheduler integration:** adapt the current tick/fire seam in
-   `web/scheduler_runtime.py`; preserve `_DenyConfirm`, role/tool gates, project and
-   scratch roots, bus/task ownership, history, and recurrence behavior. Make
-   `mark_fired` conditional on the expected occurrence and enabled definition.
-4. **Startup and lifecycle:** register recovery and dispatch hooks, cancel queued
-   items on disable/delete, clean owner rows, and verify backup/restore of the
-   new tables.
-5. **History/UI/docs:** enrich existing history and Schedules UI, update
-   `docs/admin.md`, `docs/architecture.md`, `docs/code-map.md`, and this brief's
-   status. Bump the admin static cache version when JS changes.
-6. **Verification:** focused scheduler/store/chat tests, then the complete CI
-   battery in `AGENTS.md`. Fault-inject after enqueue, after recurrence advance,
-   before/after launch, after model completion, and between chat apply/effect
-   acknowledgement.
+   pruning, and owner cleanup, with unit tests for transitions and crash boundaries.
+2. **Idempotent delivery:** added `ChatStore.append_scheduled_turn` with tests
+   for duplicate delivery and concurrent completions without lost turns.
+3. **Scheduler integration:** adapted the tick/fire seam in
+   `web/scheduler_runtime.py`, preserving `_DenyConfirm`, role/tool gates, project
+   and scratch roots, bus/task ownership, history, and recurrence behavior, with
+   conditional `mark_fired` on the expected occurrence and enabled definition.
+4. **Startup and lifecycle:** registered recovery and dispatch hooks, cancelled
+   queued items on disable/delete, cleaned owner rows, and verified backup/restore
+   of the new tables.
+5. **History/UI/docs:** enriched existing history and Schedules UI and updated
+   `docs/admin.md`, `docs/architecture.md`, `docs/code-map.md`, and this record.
+6. **Verification:** covered by `test_work_store.py`, `test_scheduled_chat.py`,
+   and `test_scheduler_web.py` (including crash-boundary fault injection).
 
 ## Phase 2 implementation record: observe-only arXiv watches
 

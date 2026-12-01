@@ -14,7 +14,8 @@ import json
 async def prepare_turn(runtime, *, model: str, think: bool,
                        requested: list[str] | None, is_admin: bool,
                        disabled: set[str], force_tools: list[str] | None = None,
-                       architect_threshold: int | None = None
+                       architect_threshold: int | None = None,
+                       chat_mode: bool = False,
                        ) -> tuple[list[dict], list[dict]]:
     """Build the same initial system prompt and schemas as an empty chat run."""
     from runtime import brain_overlays
@@ -31,6 +32,8 @@ async def prepare_turn(runtime, *, model: str, think: bool,
     from runtime.tool_overrides import apply_schema
 
     ro: dict = {"architect_threshold": architect_threshold}
+    if chat_mode:
+        ro["chat_mode"] = True
     ro, run_config, _ = brain_overlays.prepare_run(
         runtime.config, model, ro, None, _patch_run_config)
     disabled = set(disabled)
@@ -45,9 +48,10 @@ async def prepare_turn(runtime, *, model: str, think: bool,
     tool_mode = profile_for(run_config, model).get("tool_selection")
     allowed = runtime.selector.select("", requested=requested, disabled=disabled,
                                       mode=tool_mode)
-    brain_gate = _brain_gate_active(run_config, 0)
-    dispatch_gate = _brain_dispatch_active(run_config, 0)
-    allowed = _brain_code_gate(run_config, runtime.registry, allowed, 0, disabled)
+    brain_gate = _brain_gate_active(run_config, 0, chat_mode=chat_mode)
+    dispatch_gate = _brain_dispatch_active(run_config, 0, chat_mode=chat_mode)
+    allowed = _brain_code_gate(run_config, runtime.registry, allowed, 0,
+                               disabled, chat_mode=chat_mode)
     known = {t.name for t in runtime.registry.all()}
     for name in force_tools or []:
         if (allowed is not None and name in known and name not in disabled

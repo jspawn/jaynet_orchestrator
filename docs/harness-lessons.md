@@ -1,8 +1,10 @@
 # Harness Lessons — Architecture Brief
 
+*Completed architecture record — items 1, 2 (stages 1–2), 3, and 4a–4d are
+implemented; only Stage 3 server-side threads remains optional future work.*
+
 Lessons borrowed from leading agent harnesses (Claude Code, Codex, OpenHands,
-mini-SWE-agent) and how each maps onto JayNet. Ordered by value-per-effort;
-item 1 is implemented first.
+mini-SWE-agent) and how each mapped onto JayNet, ordered by value-per-effort.
 
 ## 1. Bash-only eval control (mini-SWE-agent style) — IMPLEMENTED
 
@@ -42,7 +44,7 @@ distinguishes "not available" from "attempted and failed".
 second client grows against ad-hoc dicts.
 
 **Stages 1+2: SHIPPED.** The event stream is typed by `runtime/protocol.py`:
-a registry of every event type (44) with its required/optional `data` fields,
+a registry of every event type (47) with its required/optional `data` fields,
 one `build_envelope` as the only envelope producer (the loop's emit seam plus
 every web fast-path literal now goes through it), and a `check()` at the seam
 that warns once per distinct violation in production and raises under

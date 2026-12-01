@@ -23,7 +23,9 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
 ## The sections
 
 - **Orchestrator** — the brain alias, LiteLLM endpoint, turn timeout,
-  context-size guard, chat-history cap, timezone/location injected into the
+  context-size guard, chat-history cap, `local_concurrency`,
+  `adaptive_thinking`, `reasoning_budget_tokens`, `vision` toggle,
+  timezone/location injected into the
   prompt, the default `sampling.*` sent per request (UI can override;
   `null` = the model server's own preset default), and the prompt pair:
   `system_prompt` (the gate prompt) plus `dispatch_prompt`, the leaner
@@ -73,10 +75,17 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   bounces once), the delegation review
   (`agent.verify_delegate_review` — a fresh-context judgment of the
   specialist's report by the strongest available model, never the brain;
-  advisory), the exactness gate (`agent.exactness_gate` — literal
-  output demands get a requirements checklist the answer is checked against),
-  worker prompts (`agent.worker_prompt` — specialist children run on the lean
-  `prompts/worker[-<tag>].md` instead of the full gate prompt), and the
+  advisory), the exactness gate (`agent.exactness_gate` — accuracy demands like
+  "be exact" / "don't guess" force verification/voting), the output-spec gate
+  (`agent.output_spec_gate`, default on — explicit format constraints like
+  "without abbreviations", "how many thousand", "comma-separated" seed a
+  Turn-0 `[must]` requirement asking for two synthetic `OK / NOT` examples
+  before dropping), worker prompts (`agent.worker_prompt` — specialist children run on the lean
+  `prompts/worker[-<tag>].md` instead of the full gate prompt), strength
+  routing & role temperatures (`agent.strength_gate`, `agent.role_temperature`,
+  `agent.just_reply_check`, `agent.fresh_retry`, `agent.procedure_selector`,
+  `agent.skill_autoload`, `agent.ledger_checks`/`ledger_commits`,
+  `agent.verify_delegate_authored_check`), and the
   verify gate (checks, protected test files) for spawned coders.
 - **Eval** — the regression harness: `eval.judge_timeout_s` bounds one judge
   call before the fallback judge takes over; `eval.invalid_on_fallback`
@@ -88,11 +97,15 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   keyword-triggered namespaces, with `tools.load` as the mid-run escape
   hatch. The `keyword_namespaces.*` entries are the trigger word lists.
   `recall.*` searches owner-scoped memory before substantive requests
-  (`auto_memory`) and persists explicit “remember/store …” requests once
-  (`capture_explicit`). RAG joins in when a collection is configured or named
-  in the request. Retrieval is local, depth-0 only and capped by `max_chars`;
-  private hits taint the run as usual. Automatic RAG is off while `collection`
-  is null.
+  (`auto_memory`) using distinctiveness-ranked terms, Porter-stemmed tiered
+  `AND`→`OR` FTS5, a multi-term `min_overlap` quorum on unsolicited hits, and
+  an optional Layer 3a local reranker gate (`recall.rerank`, default `true`;
+  `recall.min_rerank_score`, default `0.25`, using `tools.memory.rerank_url`
+  or `tools.rag.rerank_url`), and persists explicit “remember/store …”
+  requests once (`capture_explicit`). RAG joins in when a collection is
+  configured or named in the request. Retrieval is local, depth-0 only and
+  capped by `max_chars`; private hits taint the run as usual. Automatic RAG
+  is off while `collection` is null.
 - **Compaction** — superseded file-read deduplication and old-result stubs;
   execution logs keep their command, exit code, head and error tail, and only
   the newest image stays inline. Controls: read dedupe, size threshold,
@@ -125,9 +138,12 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   `default_posture` are startup-only → edit the YAML. Same for
   `processes.*` (supervisor defs, boot-only). See [models.md](models.md).
 - **Tools: …** — per-tool-family knobs: `ops` (allowlisted host commands),
+  `fs` (`compile_check` for `.py` edits),
   `code`/`lint` (sandbox, interpreters, delegate model, and `subcalls.*`:
   the mediated `llm_query` seam for snippets — caps, timeout, kill switch),
   `web`/`browser` (search backends, headless rendering),
+  `llm` (`vision_timeout_s`), `audio` (`stt_url`),
+  `memory` (optional `rerank_url` override; falls back to `tools.rag.rerank_url`),
   `serve` (managed model servers: ports, GPUs, health checks),
   `rag`/`research` (embedding/rerank endpoints, dedup),
   `mcp` (external MCP servers — managed in admin → Harness → MCP),
@@ -139,6 +155,10 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   (`0` = unwrapped, for self-bounding orchestrators like `agent.spawn`) —
   e.g. `model.measure: 1800` because measuring a preset hibernates the box
   and cold-loads a big model.
+- **Plugins** (`plugins.*`) — enable toggles and per-plugin configuration for
+  bundled and installed plugins (`graphify`, `benchlab`, `h5i`, `imagegen`,
+  `omnivoice`, `pageindex`, `jev`, `clm`). Managed live in Admin → Studio →
+  Plugins; details in [plugins.md](plugins.md).
 
 The LiteLLM proxy (`config/litellm.yaml` seed, re-rendered from the preset
 DB) keeps its 10-minute response cache for cloud aliases only; local
@@ -147,9 +167,9 @@ useful part, and cached replays made repeat `council.vote` calls and judge
 re-grades return earlier answers. Council ballots and eval judge grades
 carry per-request nonces for the same reason.
 
-Eleven sections — `agent`, `budgets`, `tool_selection`, `eval`, plus the
-rail sections `security`, `loop_guard`, `privacy`, `confirmation` and the
-ops sections `web`, `models`, `processes` — are validated
+Twelve sections — `agent`, `budgets`, `caveman`, `tool_selection`, `eval`,
+plus the rail sections `security`, `loop_guard`, `privacy`, `confirmation`
+and the ops sections `web`, `models`, `processes` — are validated
 by typed pydantic models (`runtime/config_schema.py`) at load: values coerce
 once in place (`"40"` → 40), unknown nested keys log a did-you-mean warning
 (`agent.stall_check.aftr` no longer dies silently), uncoercible values warn

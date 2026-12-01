@@ -7,9 +7,9 @@ real logic, state, parsing, an API wrapper.
 
 | Kind | When | Where it lives |
 |---|---|---|
-| **Connector** (declarative YAML HTTP) | wrapping a REST API, no logic | Studio → Connectors; secrets only as env-var references from `~/.config/jaynet.env` |
+| **Connector** (declarative YAML HTTP) | wrapping a REST API, no logic | Admin → Studio → Connectors; secrets only as env-var references from `~/.config/jaynet.env` |
 | **MCP bridge** | the capability already exists as an MCP server | `tools/mcp` — configure, don't code |
-| **Python tool** | parsing, sandboxing, state — anything declarative can't do | `tools/<namespace>/<verb>.py` (repo) or Studio → Tools (custom layer) |
+| **Python tool** | parsing, sandboxing, state — anything declarative can't do | `tools/<namespace>/<verb>.py` (repo) or Admin → Studio → Build → Tools (custom layer) |
 
 If a connector or MCP covers it, stop there — Python tools run with
 orchestrator privileges and are admin-trusted code by design.

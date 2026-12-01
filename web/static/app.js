@@ -307,13 +307,20 @@ async function truncateTo(i, resend){
   _histShow(t.user_message||"");
   if(resend) $("#form").requestSubmit();
 }
-/* Rounded-button row right after a finished response: ✎ edit always (never on
-   /compact summary turns), ↻ retry when the answer came back empty. */
+/* Rounded-button row right after a finished response: ⧉ copy (when non-empty),
+   ✎ edit always (never on /compact summary turns), ↻ retry when empty. */
 function attachTurnActions(c){
   if(!c || c.turnIdx==null || c.turnIdx>=chat.turns.length) return;
   const t=chat.turns[c.turnIdx];
   if(!t || t.compacted) return;
   const row=document.createElement("div"); row.className="turnacts";
+  if(!c.emptyAnswer && t.answer){
+    const cp=document.createElement("button");
+    cp.className="turnbtn"; cp.type="button"; cp.textContent="⧉ copy";
+    cp.title="copy answer markdown (Alt+L copies latest)";
+    cp.onclick=()=>_copyText(t.answer);
+    row.appendChild(cp);
+  }
   const ed=document.createElement("button");
   ed.className="turnbtn"; ed.type="button"; ed.textContent="✎ edit";
   ed.title="edit this prompt (drops later turns; attachments are not re-sent)";
@@ -572,6 +579,7 @@ async function loadModels(){
     row.append(dot,lab,nm); foot.appendChild(row);
   };
   add("brain", m.orchestrator); add("specialist", m.specialist);
+  if(m.chat && (CHAT_MODE || m.chat.online)) add("chat", m.chat);
 }
 
 /* 2FA enrollment/disable now lives on the dedicated account page (/account). */
@@ -691,20 +699,80 @@ if(themeMq){ const mqFlip=()=>{ if(themeGet()==="system") applyTheme(); };
   if(themeMq.addEventListener) themeMq.addEventListener("change",mqFlip);
   else if(themeMq.addListener) themeMq.addListener(mqFlip); }
 /* nerd mode — CLI vibe: flat log lines, monospace, ❯ prompt glyphs. Pure CSS
-   overlay gated on body.nerd, so it toggles instantly and applies to replayed
-   chats too. Default ON; the choice is persisted per browser ("0" = chat).
-   The header switch is desktop-only — on mobile the stored default applies
-   (set it under Account → appearance → chat style). */
+   overlay gated on body.nerd, configured in Account → Appearance → Chat style
+   (default ON; "0" = chat bubbles). */
 let NERD_MODE=false;
 function setNerd(on){
   NERD_MODE=!!on;
   document.body.classList.toggle("nerd",NERD_MODE);
-  const sw=$("#nerdSw"); if(sw) sw.checked=NERD_MODE;
   try{ localStorage.setItem("nerdMode",NERD_MODE?"1":"0"); }catch(_){}
 }
 (function(){
-  const sw=$("#nerdSw"); if(sw) sw.onchange=()=>setNerd(sw.checked);
   try{ if(localStorage.getItem("nerdMode")!=="0") setNerd(true); }catch(_){ setNerd(true); }
+})();
+/* session mode — orch (brain + specialists) vs. chat (local-chat model). */
+let CHAT_MODE=false, _modeSwitching=false, _chatModeInfo={};
+function applyChatModeUI(){
+  const on=!!CHAT_MODE;
+  document.body.classList.toggle("chat-mode", on);
+  const w=$("#modeWrap"), bo=$("#modeOrch"), bc=$("#modeChat");
+  if(w) w.classList.toggle("switching", _modeSwitching);
+  if(bo){ bo.classList.toggle("active", !on); bo.setAttribute("aria-pressed", String(!on)); bo.disabled=_modeSwitching; }
+  if(bc){
+    bc.classList.toggle("active", on);
+    bc.setAttribute("aria-pressed", String(on));
+    bc.disabled=_modeSwitching;
+    const p=_chatModeInfo.active_preset || _chatModeInfo.chat_preset || "";
+    bc.title=p ? ("Chat mode ("+p+")") : "Chat mode (no local-chat preset configured)";
+  }
+  const inp=$("#input");
+  if(inp) inp.dataset.ph=on ? "Chat or brainstorm…" : "Ask, if you dare…";
+}
+async function loadChatMode(){
+  try{
+    const r=await api("/api/chat/mode");
+    if(!r.ok) return;
+    _chatModeInfo=await r.json();
+    CHAT_MODE=(_chatModeInfo.mode==="chat");
+    applyChatModeUI();
+  }catch(_){}
+}
+async function switchChatMode(target){
+  if(_modeSwitching) return;
+  const want=(target==="chat");
+  if(want===CHAT_MODE) return;
+  if(currentRun){ toast("Wait for the active run to finish before switching mode."); return; }
+  _modeSwitching=true;
+  applyChatModeUI();
+  setStatus(want ? "loading chat model…" : "restoring orch brain…", true);
+  try{
+    const r=await fetch("/api/chat/mode",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({mode:target})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){
+      toast(j.detail || "Mode switch failed");
+      setStatus("idle", false);
+      return;
+    }
+    CHAT_MODE=(j.mode==="chat");
+    _chatModeInfo={..._chatModeInfo, mode:j.mode, active_preset:j.preset||""};
+    toast(CHAT_MODE ? ("Chat mode active: "+(j.preset||"local-chat")) : "Orchestrator mode active");
+    setStatus("idle", false);
+    loadModels();
+    if(!chat.turns.length && !currentRun) prewarmChat();
+  }catch(e){
+    toast("Mode switch failed: "+(e.message||e));
+    setStatus("idle", false);
+  }finally{
+    _modeSwitching=false;
+    applyChatModeUI();
+  }
+}
+(function(){
+  const bo=$("#modeOrch"), bc=$("#modeChat");
+  if(bo) bo.onclick=()=>switchChatMode("orch");
+  if(bc) bc.onclick=()=>switchChatMode("chat");
+  applyChatModeUI();
 })();
 /* live sync from the account tab: theme/chat-style changes there fire storage
    events here (storage events only cross tabs, so no echo loop) */
@@ -752,6 +820,13 @@ function skillTag(name){ return name.startsWith("skill.") ? "<span class='skill'
 /* A one-line hint of what a call targets (path, query, url, task…) so the flow
    reads without expanding anything. args may be an object (tool_result) or the
    raw JSON string (model_turn tool_calls). */
+/* Shorten noisy workspace/scratch prefixes in tool-call hints so filenames
+   and commands remain legible in the compact single-line row. */
+function _shortHintPath(s){
+  return String(s)
+    .replace(/(?:\/[^\s'"]+\/(?:chat-scratch|projects)\/[^/\s'"]+\/[^/\s'"]+\/files\/)/g, "./")
+    .replace(/(?:\/[^\s'"]+\/(?:chat-scratch|projects)\/[^/\s'"]+\/[^/\s'"]+\/files)(?=\s|$|['"`])/g, ".");
+}
 function argsHint(args){
   if(!args) return "";
   if(typeof args==="string"){ try{ args=JSON.parse(args); }catch(_){ args=null; } }
@@ -759,7 +834,7 @@ function argsHint(args){
   for(const k of ["path","file","query","url","task","command","pattern","model",
                   "collection","name","prompt","message","text"]){
     const v=args[k]; if(v==null) continue;
-    const s=String(v).replace(/\s+/g," ").trim();
+    const s=_shortHintPath(String(v).replace(/\s+/g," ").trim());
     if(s) return s.length>80 ? s.slice(0,80)+"…" : s;
   }
   return "";
@@ -950,6 +1025,18 @@ function finalize(c, d, turnIdx){
   const answerText = (d.answer != null && d.answer !== "") ? d.answer
                      : (c.cur && c.cur.textContent.trim() ? c.cur.textContent : "");
   if (c.cur) { c.cur.remove(); c.cur = null; }
+  if (c.toolCount > 0) {
+    const pt=document.createElement("button");
+    pt.type="button"; pt.className="proc-toggle";
+    const lbl=c.toolCount+" tool"+(c.toolCount===1?"":"s");
+    const syncPt=()=>{
+      const col=c.root.classList.contains("proc-collapsed");
+      pt.textContent=(col?"▸ show process (":"▾ hide process (")+lbl+")";
+    };
+    syncPt();
+    pt.onclick=()=>{ c.root.classList.toggle("proc-collapsed"); syncPt(); };
+    c.flow.appendChild(pt);
+  }
   const a = document.createElement("div"); a.className = "seg answer";
   if (answerText && answerText.trim()) { a.classList.add("rich"); a.appendChild(renderAnswer(answerText)); }
   else a.textContent = "(no answer)";
@@ -962,7 +1049,10 @@ function finalize(c, d, turnIdx){
   if(tk.prompt!=null || tk.completion!=null)
     tokStr+=" ("+fmtTok(tk.prompt||0)+" in · "+fmtTok(tk.completion||0)+" out"+
             (tk.cached?" · "+fmtTok(tk.cached)+" cached":"")+")";
-  const parts=[ c.model||"local",
+  const rawModel=String(c.model||"local").replace(/^local-preset-/,"");
+  const modelLabel=(rawModel==="local-chat" || (_chatModeInfo.active_preset && rawModel===_chatModeInfo.active_preset))
+    ? ("chat · "+rawModel) : rawModel;
+  const parts=[ modelLabel,
                 (b.iterations||c.turns||1)+" turn"+(((b.iterations||c.turns)>1)?"s":""),
                 c.toolCount+" tool"+(c.toolCount===1?"":"s"),
                 tokStr, fmtUsd(b.cost_usd),
@@ -1247,12 +1337,31 @@ function applyEvent(c, ev){
 }
 
 /* ---------- saved-chat sidebar ---------- */
+let _allChats=[];
+function applyChatFilter(){
+  const q=($("#chatFilter")?.value||"").trim().toLowerCase();
+  const rows=chatList.querySelectorAll(".chatItem");
+  let shown=0;
+  for(const row of rows){
+    const hit=!q || (row.dataset.search||"").includes(q);
+    row.style.display=hit?"":"none";
+    if(hit) shown++;
+  }
+  let noHit=chatList.querySelector(".empty-filter");
+  if(rows.length && !shown){
+    if(!noHit){ noHit=document.createElement("div"); noHit.className="empty empty-filter"; noHit.textContent="no matching chats"; chatList.appendChild(noHit); }
+  } else if(noHit){ noHit.remove(); }
+}
 async function refreshChats(){
   const {chats}=await (await fetch("/api/chats")).json();
+  _allChats=chats||[];
   chatList.innerHTML = chats.length ? "" : "<div class='empty'>no saved chats</div>";
   for(const ch of chats){
     const it=document.createElement("div");
     it.className="chatItem"+(ch.id===chat.id?" active":"");
+    it.dataset.chatId=ch.id;
+    const pname=(ch.project_id && projectsById[ch.project_id]) ? projectsById[ch.project_id].name : "";
+    it.dataset.search=((ch.title||"")+" "+pname).toLowerCase();
     it.innerHTML="<span class='ttl'></span><span class='when'>"+(ch.turns||0)+"</span><button class='del' title='delete'>×</button>";
     it.querySelector(".ttl").textContent=ch.title||"(untitled)";
     it.querySelector(".ttl").onclick=()=>loadChat(ch.id);
@@ -1266,7 +1375,20 @@ async function refreshChats(){
     it.querySelector(".del").onclick=(e)=>{ e.stopPropagation(); askDelete(ch.id, ch.title); };
     chatList.appendChild(it);
   }
+  applyChatFilter();
 }
+(function(){
+  const flt=$("#chatFilter"); if(!flt) return;
+  flt.addEventListener("input", applyChatFilter);
+  flt.addEventListener("keydown", e=>{
+    if(e.key==="Enter"){
+      const first=Array.from(chatList.querySelectorAll(".chatItem")).find(r=>r.style.display!=="none");
+      if(first && first.dataset.chatId){ e.preventDefault(); loadChat(first.dataset.chatId); flt.value=""; applyChatFilter(); $("#input")?.focus(); }
+    } else if(e.key==="Escape"){
+      flt.value=""; applyChatFilter(); $("#input")?.focus();
+    }
+  });
+})();
 function updateSaveBtn(){ const b=$("#saveBtn"); b.classList.toggle("on",chat.saved); b.title=chat.saved?"Saved — click to unsave":"Save this chat"; }
 let saveChatsDefault=false;   // per-user server pref (Account → Settings): auto-save each finished run
 async function saveChat(){
@@ -1308,6 +1430,7 @@ $("#flagYes").onclick=async()=>{
 };
 
 async function loadChat(id){
+  saveDraft();
   const c=await (await fetch("/api/chats/"+id)).json();
   chat={ id:c.id, cid:c.id, title:c.title, saved:true, turns:c.turns.map(normTurn) };
   renderChatTurns();
@@ -1315,6 +1438,7 @@ async function loadChat(id){
   projSelect.value = c.project_id || "";
   syncActive();
   updateSaveBtn(); refreshChats(); persistChat();
+  restoreDraft();
 }
 let _prewarmTimer=null;
 function prewarmChat(){
@@ -1326,12 +1450,14 @@ function prewarmChat(){
     fetch("/api/chat/prewarm",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({project_id:activeProject?activeProject.id:null,
         chat_id:chat.cid, think:$("#think")?.checked??true,
-        architect_threshold:Number.isFinite(threshold)?threshold:null})})
+        architect_threshold:Number.isFinite(threshold)?threshold:null,
+        mode:CHAT_MODE?"chat":"orch"})})
       .catch(()=>{});                       // best-effort cache warming only
   },300);
 }
 $("#newChatTop").onclick=()=>{
   if(isNarrow()) closeDrawers();
+  saveDraft();
   // Explicit new chat is the ONLY thing that starts fresh. If the current chat was
   // never saved it lived only here + in localStorage + the per-user server sync,
   // so clearing it IS the delete (on every device, via syncChatServer's null).
@@ -1341,6 +1467,7 @@ $("#newChatTop").onclick=()=>{
   lsDel(CHAT_KEY);
   syncChatServer();                            // clears the server snapshot too
   setStatus("idle", false); updateSaveBtn(); refreshChats(); renderCtxMeter();
+  restoreDraft();
   if(!activeProject) FileUI.refresh();         // reset the per-chat file counter
   prewarmChat();
 };
@@ -1912,7 +2039,7 @@ async function sendNow(msg, atts){
     history.push({role:"user",content:t.user_message});
     history.push({role:"assistant",content:t.answer||"",trajectory:t.trajectory||""}); }
   const r=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},
-    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid()})});
+    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:CHAT_MODE?"chat":"orch"})});
   // Terminal error states (FE-3): an expired session, an oversized prompt or
   // any non-OK response carries NO run_id — without this the UI opened a
   // stream for "undefined" and spun "running…" forever with the prompt gone.
@@ -2118,19 +2245,80 @@ function _cePlaceCaret(pos){
   }
 }
 
+function _draftKey(){ return "jaynet.draft."+(chat.id || chat.cid || "_new"); }
+function saveDraft(){
+  try{
+    const t=composerText();
+    if(t && t.trim()) localStorage.setItem(_draftKey(), t);
+    else localStorage.removeItem(_draftKey());
+  }catch(_){}
+}
+function clearDraft(){ try{ localStorage.removeItem(_draftKey()); }catch(_){} }
+function restoreDraft(){
+  const el=$("#input"); if(!el) return;
+  let saved="";
+  try{ saved=localStorage.getItem(_draftKey())||""; }catch(_){}
+  if(saved){ el.innerHTML=_ceRenderLines(saved); }
+  else { el.innerHTML=""; }
+}
 function composerText(){ return _ceRead(false).text; }
-function composerClear(){ const el=$("#input"); if(el){ el.innerHTML=""; el.focus(); slashHide(); } }   // keep the caret in the box — Enter must not strand the user
+function composerClear(){ const el=$("#input"); if(el){ el.innerHTML=""; el.focus(); slashHide(); } clearDraft(); }   // keep the caret in the box — Enter must not strand the user
 function composerRender(){
   const el=$("#input"); if(!el) return;
   const {text,caret}=_ceRead(true);
-  if(text===""){ el.innerHTML=""; return; }     // empty -> show placeholder
+  if(text===""){ el.innerHTML=""; clearDraft(); return; }     // empty -> show placeholder
   el.innerHTML=_ceRenderLines(text);
   _cePlaceCaret(caret);
+  saveDraft();
 }
 
 $("#input").addEventListener("input", ()=>{ if(_ceComposing) return; composerRender(); });
 $("#input").addEventListener("compositionstart", ()=>{ _ceComposing=true; });
 $("#input").addEventListener("compositionend", ()=>{ _ceComposing=false; composerRender(); });
+
+/* ===================== CLI keyboard shortcuts =====================
+   /          focus composer (when focus is not in an input/editor)
+   Ctrl/Cmd+K open sidebar + focus saved-chat filter
+   Alt+M      toggle Orch <-> Chat mode
+   Alt+N      new chat
+   Alt+L      copy latest answer markdown to clipboard
+   Escape     cancel active run when no modal/popover/slash menu is open */
+document.addEventListener("keydown", e=>{
+  const t=e.target;
+  const inField=t && (t.tagName==="INPUT" || t.tagName==="TEXTAREA" || t.tagName==="SELECT" || t.isContentEditable);
+  const modalOpen=!!document.querySelector(".modal-bg.show, .lightbox, .ovl:not([hidden])");
+  if((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key==="k" || e.key==="K")){
+    if(modalOpen) return;
+    e.preventDefault();
+    if(document.body.classList.contains("collapse-chats")) $("#chatsToggle")?.click();
+    if(isNarrow()) document.body.classList.add("show-chats");
+    const flt=$("#chatFilter"); if(flt){ flt.focus(); flt.select(); }
+    return;
+  }
+  if(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !modalOpen){
+    const k=e.key.toLowerCase();
+    if(k==="m"){ e.preventDefault(); switchChatMode(CHAT_MODE?"orch":"chat"); return; }
+    if(k==="n"){ e.preventDefault(); $("#newChatTop")?.click(); return; }
+    if(k==="l"){
+      const last=[...chat.turns].reverse().find(x=>x && x.answer && !x.compacted);
+      if(last){ e.preventDefault(); _copyText(last.answer); }
+      return;
+    }
+  }
+  if(!inField && !modalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key==="/"){
+    e.preventDefault(); $("#input")?.focus(); return;
+  }
+  if(e.key==="Escape" && currentRun && !modalOpen){
+    const popOpen=!!document.querySelector("#slashPop:not([hidden]), #qsPop:not([hidden]), #morePop:not([hidden])");
+    if(!popOpen){
+      e.preventDefault();
+      const rid=currentRun;
+      fetch("/api/cancel/"+rid,{method:"POST"}).catch(()=>{});
+      LS.removeItem("jaynet.activeRun");
+      setStatus("cancelling…", true);
+    }
+  }
+});
 
 /* ===================== slash-command preview =====================
    Typing `/...` as the whole message pops a filtered list above the composer.
@@ -2844,6 +3032,8 @@ async function init(){
     if(el) el.addEventListener("change", ()=>{ _dirty.add(id); saveSettings();
       if(id==="think" || id==="aThresh") prewarmChat(); });
   });
+  await loadChatMode();
+  restoreDraft();
   if(!chat.turns.length && !activeRun) prewarmChat();
 }
 init();

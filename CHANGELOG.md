@@ -5,6 +5,35 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.0 — 2026-12-01
+
+- **Orch mode vs. Chat mode (`local-chat` alias):** replaces the chat header's
+  CLI/bubble toggle (still configurable in Account → Appearance → Chat style)
+  with an **`orch` | `chat`** mode switch backed by `GET/POST /api/chat/mode`
+  (`runtime/chat_mode.py`). Chat mode loads the highest-priority non-archived
+  `local-chat` preset from the catalog (evicting conflicting GPUs including the
+  brain when VRAM requires it, and restoring the brain on switch-back), renders
+  `local-chat` top-first in `litellm.yaml`, and uses a conversational prompt
+  (`prompts/chat-mode.md`, `orchestrator.chat_prompt`) that skips agentic
+  delegation/dispatch/todo ceremony while keeping all tools discoverable via
+  `tools.load` and `skill.load`.
+- **CLI GUI readability & workflow ergonomics:** caps CLI prose width at `96ch`
+  (keeping code blocks, tables, diffs, and tool rows full-width), shortens
+  scratch/project path prefixes in tool hints to `./`, adds a collapsible
+  process toggle (`▾ hide/show process`) on finished multi-tool turns, aligns
+  turn actions with a one-click `⧉ copy` markdown button and cleaner footer
+  model labels, adds a live saved-chat sidebar filter (`#chatFilter` +
+  `Ctrl/Cmd+K`), per-chat composer draft persistence, and keyboard shortcuts
+  (`/` focus composer, `Alt+M` toggle orch/chat, `Alt+N` new chat, `Alt+L`
+  copy latest answer, `Esc` cancel active run).
+- **Documentation & screenshot refresh:** synced `README.md`, `CONTEXT.md`,
+  `LEARNING_GUIDE.md`, `docs/*.md`, `handoffs/*.md`, `watchlist.md`, and
+  `ToDos_for_later.md` with v1.58/Saber/recent features, pruned obsolete
+  point-in-time snapshots (`selftest-2026-10-29.md`, `vllm-evaluation.md`),
+  and refreshed all 32 console screenshots (adding `Eval → Experiments`).
+- **Verification:** 3,084 tests pass, plus all static release gates and
+  `pip-audit`.
+
 ## 1.57.0 — 2026-12-01
 
 - **Smart memory recall & local reranker gate:** `runtime/recall.py` now extracts

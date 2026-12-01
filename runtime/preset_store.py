@@ -383,6 +383,12 @@ def preset_name_for_alias(config: dict, alias: str | None) -> str:
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
     if slot:
         return slot_preset_name(config, slot)
+    if str(alias) == "local-chat":
+        for name, preset in presets.items():
+            if (isinstance(preset, dict) and not preset.get("archived")
+                    and preset.get("alias") == "local-chat"):
+                return name
+        return ""
     matches = [name for name, preset in presets.items()
                if isinstance(preset, dict) and preset.get("alias") == alias]
     return matches[0] if len(matches) == 1 else ""
@@ -432,6 +438,13 @@ def brain_overlay_for(config: dict, alias: str | None) -> dict:
     elif slot:
         name = slot_preset_name(config, slot)
         preset = presets.get(name) or {}
+    elif str(alias) == "local-chat":
+        name, preset = next(
+            ((n, p) for n, p in presets.items()
+             if isinstance(p, dict) and not p.get("archived")
+             and p.get("alias") == "local-chat"),
+            ("", {}),
+        )
     else:
         matches = [(n, p) for n, p in presets.items()
                    if isinstance(p, dict) and p.get("alias") == alias]

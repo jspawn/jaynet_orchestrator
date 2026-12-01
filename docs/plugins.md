@@ -387,6 +387,15 @@ requires_bins: [podman]        # executables features degrade without —
     from `plugins.h5i.binary` first). The fire runs through
     `asyncio.to_thread`, so a blocking subprocess is allowed — still keep it
     short and best-effort.
+  - `rag_excerpt(owner, pid, matches, projects_dir) -> str | None` — fired at
+    the end of `rag.search` on a project-bound run; lets a plugin holding
+    project-local knowledge (such as `graphify`) attach a compact text excerpt
+    under `graph_excerpt`.
+  - `route_request(user_message, config) -> str | dict | None` — fired at run
+    start via `asyncio.to_thread` (bounded blocking I/O allowed; keep under
+    ~500 ms) so a decision-model plugin (`jev`, `clm`) can return a
+    `models.strengths` tag or calibrated `{"tag", "confidence", "source"}`
+    dict, falling through to keyword routing on `None`.
 - **Routes** — `routes.py` with `register(app, s)`, same contract as
   `web/routes_*.py`; registered after core routes, so core always wins.
   Scope per-user data by `s._owner(request)` exactly like core routes do.

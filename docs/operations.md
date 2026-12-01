@@ -13,21 +13,24 @@ security posture in [security.md](security.md).
 Two systemd user units do everything:
 
 - `jaynet-web.service` — the Python service (web console, agent loop,
-  tool registry) **and** the supervised llama-server children. Stopping it
+  tool registry) **and** the supervised local model servers (llama.cpp, Saber,
+  vLLM, radiance, whisper, and plugin sidecars). Stopping it
   also kills stray model servers (`KillMode=mixed`).
 - `litellm-proxy.service` — the OpenAI-compatible proxy on `:4000` that
   unifies local and cloud models.
 
 ```bash
 systemctl --user status jaynet-web litellm-proxy
-journalctl --user -u jaynet-web -f          # service + model servers
-scripts/orch --doctor                             # env, paths, ports, services
+journalctl --user -u jaynet-web -f          # web console + agent loop logs
+scripts/orch --doctor                       # env, paths, ports, services
 ```
 
-The same information, live and prettier: **Admin → Status & Usage** (service
-health and hardware in Overview, run replay in Recent runs) and **Admin →
-Models → Servers** (per-server cards with
-auto-refreshing log tails, start/stop/restart). Overview also warns about recent
+Model server stdout/stderr is captured in the process manager's in-memory ring
+buffer (not `journalctl`) and viewed in **Admin → Models → Servers** (per-server
+cards with auto-refreshing log tails, a one-click **copy logs** button for the
+latest 200 lines, on-demand **usage** probes, and start/stop/restart). Live
+service health, hardware, and run replay live in **Admin → Status & Usage**
+(Overview and Recent runs). Overview also warns about recent
 LiteLLM model fallbacks (requested → served alias, since the web restart), so a
 successful brain fallback cannot silently hide a specialist backend/template error.
 
@@ -53,8 +56,10 @@ Small mechanics worth knowing:
 - **Requirements panel.** Explicit output requirements ("spell it out",
   "answer in German") are tracked as `[must]`/`[should]`/`[nice]` entries in
   the Requirements section of the ToDos side panel; an open `[must]` bounces
-  the final answer once instead of letting it slide. `/goal`'s "done when"
-  is seeded there automatically.
+  the final answer once instead of letting it slide. Turn-0 seeds from
+  `agent.exactness_gate`, `agent.output_spec_gate` (format constraints with
+  two synthetic `OK / NOT` examples), and `/goal`'s "done when" persist there
+  immediately before the first model turn.
 
 ## Runs and traces
 
@@ -62,7 +67,8 @@ Every run — web chat, CLI, chains, scheduled jobs — is logged step by step t
 `trace.db` in your data dir (`JAYNET_DATA`), two tables:
 
 - `runs` — one row per request: owner, message, final answer, status
-  (`ok` / `error` / `budget_exceeded`), tokens, cost.
+  (`ok` / `error` / `budget_exceeded` / `stalled` / `stuck` / `cancelled` /
+  `unverified`), tokens, cost.
 - `events` — one row per step: `model_turn`, `tool_call`, `tool_result`,
   `error`, with iteration number and payload.
 
@@ -88,7 +94,7 @@ SELECT id, status, cost_usd, total_tokens,
 
 -- step-by-step replay of one run
 SELECT iteration, kind, payload_json
-  FROM events WHERE run_id LIKE 'abc%' ORDER BY ts;
+  FROM events WHERE run_id LIKE 'abc%' ORDER BY id;
 
 -- which tools actually fire
 SELECT json_extract(payload_json, '$.name') AS tool, COUNT(*) n

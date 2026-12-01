@@ -1,10 +1,12 @@
 # Brain bakeoff
 
-*Operators tuning models — the measured brain-candidate comparison and what it taught.*
+*Historical snapshot (Sept–Oct 2026, through v1.23.0, pre-Saber GGUF era) —
+preserved as the measured record of why JayNet's routing/delegation architecture
+and brain selection look the way they do. For current live comparisons, run
+Admin → Eval → Benchmark or `scripts/eval-peek.py --compare A B`.*
 
 Per-case comparison of orchestrator-brain candidates on the eval library's
-hard tail. Regenerate the numbers with `scripts/eval-peek.py`; extend by
-adding a column after each new brain's delta run.
+hard tail from the original bakeoff series.
 
 **Reading the columns.** Each column is an unpaired single-rep run over a
 case-biased set — 18/32 carries a 95% Wilson interval of roughly 39–72%,

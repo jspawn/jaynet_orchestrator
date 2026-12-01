@@ -70,8 +70,8 @@ ADMIN_SHOTS = [
     ("studio", "connectors", "admin-studio-connectors.png", ["#connList"]),
     # Studio → Plugins: names/descriptions/states are shipped public content.
     ("studio", "plugins", "admin-studio-plugins.png", []),
-    # Eval: cases/results/result details/proposals/benchmark. Results also
-    # holds Statistics and the overall trend.
+    # Eval: cases/results/result details/proposals/experiments/benchmark.
+    # Results also holds Statistics and the overall trend.
     ("eval", "eval", "admin-eval.png", []),
     ("eval", "results", "admin-eval-results.png",
      # Results judge notes are model-generated free text — blur them.
@@ -81,6 +81,7 @@ ADMIN_SHOTS = [
      [("text", "#evTvOut", "erp_demo|tocco")]),
     ("eval", "proposals", "admin-eval-proposals.png",
      ["#evPropRows td:nth-child(3)"]),
+    ("eval", "experiments", "admin-eval-experiments.png", []),
     ("eval", "benchmark", "admin-eval-benchmark.png", []),
     # Schedules: owner usernames, prompt texts, project names and history
     # excerpts are user content — blur those columns + the form's selects.

@@ -16,6 +16,7 @@ from fastapi import Header, HTTPException, Request
 
 from runtime import __version__
 from runtime import imp as imp_mod
+from runtime.chat_mode import ChatModeManager, live_chat_preset, resolve_chat_target
 from runtime.outputs import sweep, sweep_scratch
 from runtime.proc import spawn_background
 from runtime.protocol import build_envelope, check
@@ -26,6 +27,7 @@ from web.ctx import _BUDGET_KEYS
 from web.models import (
     AnswerRequest,
     ApproveRequest,
+    ChatModeRequest,
     ChatRequest,
     PrewarmRequest,
     VoiceRequest,
@@ -142,6 +144,72 @@ class _DenyVoiceConfirm:
         return False
 
 
+def _register_chat_mode_routes(app, s, chat_mode: ChatModeManager,
+                               prewarmer: ChatPrewarmer) -> None:
+    """Mount GET/POST /api/chat/mode outside register() to keep complexity flat."""
+    runtime = s.runtime
+    tasks = s.tasks
+    _user = s._user
+    _owner = s._owner
+
+    @app.get("/api/chat/mode")
+    async def get_chat_mode(request: Request):
+        u = _user(request)
+        is_admin = (u["username"] == "_token" or bool(u.get("is_admin")))
+        return await chat_mode.status(runtime.config, is_admin=is_admin)
+
+    @app.post("/api/chat/mode")
+    async def set_chat_mode(req: ChatModeRequest, request: Request):
+        u = _user(request)
+        is_admin = (u["username"] == "_token" or bool(u.get("is_admin")))
+        if any(not t.done() for t in tasks.values()):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for the active run to finish before switching mode.")
+        prewarmer.cancel()
+        res = await chat_mode.switch(
+            runtime, req.mode, is_admin=is_admin, owner=_owner(request))
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=int(res.get("status_code") or 400),
+                detail=str(res.get("error") or "mode switch failed"))
+        return res
+
+
+async def _chat_mode_overrides(req: ChatRequest, runtime,
+                               chat_mode: ChatModeManager,
+                               recall_query: str) -> tuple[str | None, dict]:
+    """Build run_overrides + optional model override for orch vs chat mode."""
+    extra: dict = {"recall_query": recall_query}
+    if str(getattr(req, "mode", "orch") or "orch").lower() != "chat":
+        return None, extra
+    live = await live_chat_preset(runtime.config)
+    target = (live or {}).get("target")
+    if not target:
+        cand = resolve_chat_target(runtime.config)
+        if not cand:
+            raise HTTPException(
+                status_code=409,
+                detail="No local-chat preset configured — assign alias "
+                       "'local-chat' in Admin → Models → Presets.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Chat model '{cand['preset']}' is not loaded — toggle "
+                   "Chat mode on to load it.")
+    extra["chat_mode"] = True
+    chat_mode.mode = "chat"
+    chat_mode.active_preset = str((live or {}).get("preset") or "")
+    return target, extra
+
+
+def _maybe_quick_reply(quick_reply, req: ChatRequest, u: dict) -> str | None:
+    if str(getattr(req, "mode", "orch") or "orch").lower() == "chat":
+        return None
+    if req.attachments or req.project_id:
+        return None
+    return quick_reply.match(req.message, u.get("username", ""))
+
+
 def register(app, s):
     runtime = s.runtime
     bus = s.bus
@@ -172,6 +240,9 @@ def register(app, s):
     _sweep_state = {"last": 0.0}
     prewarmer = ChatPrewarmer(runtime, tasks, users, projects_dir,
                               _schedule_tool_gate)
+    chat_mode = getattr(s, "chat_mode", None) or ChatModeManager()
+    s.chat_mode = chat_mode
+    _register_chat_mode_routes(app, s, chat_mode, prewarmer)
 
     # ---- quick-reply fast-path (greetings, thanks, bye) ----
     from runtime.quick_reply import QuickReply
@@ -567,7 +638,8 @@ def register(app, s):
                                 extra_system: str | None = None,
                                 extra_roots: list | None = None,
                                 images: list | None = None,
-                                run_overrides_extra: dict | None = None):
+                                run_overrides_extra: dict | None = None,
+                                model_override: str | None = None):
         """Launch one agent run with the full web-layer governance: global /
         per-user / per-request budget layering (tighten-only), the /imp brain
         override, global tool toggles, and the bus event wiring. Both /api/chat
@@ -673,7 +745,7 @@ def register(app, s):
             disabled_tools=disabled,
             budget_overrides=run_budget,
             run_overrides=ro,
-            model=imp_model,
+            model=model_override or imp_model,
             run_id=run_id,
             on_event=on_event,
             confirm_provider=provider,
@@ -1034,8 +1106,8 @@ def register(app, s):
             return {"run_id": run_id}
 
         # ---- Fast-path: instant reply for greetings/thanks/bye ----
-        qr = quick_reply.match(req.message, u.get("username", ""))
-        if qr and not req.attachments and not req.project_id:
+        qr = _maybe_quick_reply(quick_reply, req, u)
+        if qr:
             # Same bookkeeping as a real run: run_owner gates /api/stream, and
             # the done-callback retires the task + replay buffer afterwards.
             task = asyncio.create_task(_fast_reply(run_id, qr, _owner(request)))
@@ -1066,6 +1138,8 @@ def register(app, s):
         message = _augment_with_project(request, message, req.project_id)
         images = (_image_urls_for(request, req.attachments)
                   if getattr(runtime, "vision_enabled", False) else None)
+        chat_model_override, extra_ro = await _chat_mode_overrides(
+            req, runtime, chat_mode, recall_query)
         run_id, _task = await _launch_agent_run(
             username=u["username"], message=message, history=req.history,
             conversation_id=req.conversation_id, project_id=req.project_id,
@@ -1079,7 +1153,8 @@ def register(app, s):
                    "architect_threshold": req.architect_threshold,
                    "architect_mode": req.architect_mode},
             extra_system=extra_system, extra_roots=extra_roots, images=images,
-            run_overrides_extra={"recall_query": recall_query})
+            run_overrides_extra=extra_ro,
+            model_override=chat_model_override)
         return {"run_id": run_id}
 
     # ---- voice channel (native/voice clients; server-managed conversation) ----

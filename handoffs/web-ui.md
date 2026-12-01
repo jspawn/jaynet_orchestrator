@@ -10,9 +10,11 @@ FastAPI. Everything frontend lives in `web/static/`:
 | File | What it is |
 |---|---|
 | `index.html` | the chat console markup (sidebar, chat area, composer, ToDos panel) |
-| `app.js` | all chat logic (~2400 lines): SSE streaming, rendering, settings, panels |
-| `app.css` | every style, both themes (~1000 lines), organized in labeled sections |
-| `admin.html` | the admin console — markup **and inline JS** in one file |
+| `app.js` | all chat logic (~3,000 lines): SSE streaming, rendering, settings, panels |
+| `app.css` | every style, both themes (~1,000+ lines), organized in labeled sections |
+| `admin.html` | the admin console markup |
+| `admin.js`, `admin.css` | admin console logic (~4,200 lines) and styles (separate static files) |
+| `wizard.js` | guided-start modal ("compass" button next to New Chat) |
 | `account.html`, `login.html` | account menu / login page |
 | `dialog.js` | styled `dlgAlert`/`dlgConfirm`/`dlgPrompt` — native dialogs are banned |
 | `files.js` | the project file manager |
@@ -37,9 +39,11 @@ documented in `docs/api.md`.
 
 ## Conventions that bite if you miss them
 
-- **Cache-busting:** `index.html` loads `app.css?v=N` and `app.js?v=N`.
-  Bump `N` when you edit either file, or browsers keep serving the stale
-  asset. `admin.html` needs no bump (its JS is inline).
+- **Cache-busting:** `index.html` loads `app.css?v=N`, `app.js?v=N`,
+  `files.js?v=N`, `wizard.js?v=N`, `dialog.js?v=N`, and `admin.html` loads
+  `admin.css?v=N`, `dialog.js?v=N`, `admin.js?v=N`. Bump `N` whenever you
+  edit a linked JS/CSS asset, or browsers keep serving the stale copy
+  (`tests/test_static_cache_buster.py` guards this).
 - **Dialogs:** use `dialog.js` (`dlgAlert`/`dlgConfirm`/`dlgPrompt`) — native
   `alert/confirm/prompt` were deliberately removed (browser dialog-blocking
   broke flows). Keep that invariant.
