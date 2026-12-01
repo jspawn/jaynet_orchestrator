@@ -178,6 +178,41 @@ def _tc_function(tc) -> dict:
     return {}
 
 
+def _sanitize_assistant_msg(msg: dict) -> dict:
+    """Ensure every stored tool_call's `function.arguments` is valid JSON object text.
+
+    A tool call truncated mid-JSON at `max_tokens` (e.g. a huge `fs.write` cut
+    off inside its string value) leaves invalid JSON in `arguments`. Replaying
+    that raw string on the next turn causes LiteLLM / Jinja templates
+    (`tool_call.arguments|items`) to fail with HTTP 400. Sanitizing only the
+    copy appended to `rs.messages` keeps Turn-1 dispatch error reporting intact
+    while guaranteeing Turn 2 stays valid JSON.
+    """
+    tcs = msg.get("tool_calls")
+    if not isinstance(tcs, list) or not tcs:
+        return msg
+    changed = False
+    clean_tcs = []
+    for tc in tcs:
+        if not isinstance(tc, dict) or not isinstance(tc.get("function"), dict):
+            clean_tcs.append(tc)
+            continue
+        fn = tc["function"]
+        raw = fn.get("arguments")
+        valid_obj = False
+        if isinstance(raw, str) and raw.strip():
+            try:
+                valid_obj = isinstance(json.loads(raw), dict)
+            except (ValueError, TypeError):
+                valid_obj = False
+        if valid_obj:
+            clean_tcs.append(tc)
+            continue
+        changed = True
+        clean_tcs.append({**tc, "function": {**fn, "arguments": "{}"}})
+    return {**msg, "tool_calls": clean_tcs} if changed else msg
+
+
 def _format_trajectory(entries: list[str]) -> str:
     """Assemble a budget-friendly summary of the run's tool calls (most recent
     kept), folded into the saved answer so a follow-up turn knows what was tried."""
@@ -1967,8 +2002,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # 400 the next request — D018.
         if msg.get("content") is None and not msg.get("tool_calls"):
             msg = {**msg, "content": ""}
-        rs.messages.append(msg)
         tool_calls = msg.get("tool_calls") or []
+        rs.messages.append(_sanitize_assistant_msg(msg))
         return turn, msg, tool_calls
 
     async def _maybe_compact(self, rs, st, emit) -> None:

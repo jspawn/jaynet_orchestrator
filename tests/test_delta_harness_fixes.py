@@ -333,3 +333,61 @@ def test_allowlist_gate_hints_declared_tools():
     # Verify the full tool error included the declared tool name.
     tr = [e["data"] for e in events if e["type"] == "tool_result"][0]
     assert "bfcl.lookup" in tr["error"]
+
+
+# ---- 7. Sanitize truncated/invalid tool_call arguments before Turn-2 replay --
+
+
+def test_sanitize_assistant_msg_fixes_truncated_tool_args_for_next_turn():
+    import json
+
+    from runtime.loop import _sanitize_assistant_msg
+
+    # Mirrors live run 6d169a82315a4b41a7d3af1e499ca7fa: a 23 KB fs.write cut
+    # mid-string at max_tokens caused LiteLLM/Jinja 400 on Turn 2.
+    valid_tc = {"id": "c1", "type": "function",
+                "function": {"name": "fs.write", "arguments": '{"path":"story.md","content":"ok"}'}}
+    trunc_tc = {"id": "c2", "type": "function",
+                "function": {"name": "fs.write", "arguments": '{"path": "roguelike.py", "content": "#!/usr/bin/env python3\\n... cut'}}
+    list_tc = {"id": "c3", "type": "function",
+               "function": {"name": "fs.write", "arguments": "[1, 2, 3]"}}
+    empty_tc = {"id": "c4", "type": "function",
+                "function": {"name": "fs.write", "arguments": ""}}
+    orig = {"role": "assistant", "content": None,
+            "tool_calls": [valid_tc, trunc_tc, list_tc, empty_tc]}
+
+    cleaned = _sanitize_assistant_msg(orig)
+    # Original dict/tool_calls untouched so Turn-1 dispatch still sees raw error.
+    assert orig["tool_calls"][1]["function"]["arguments"].endswith("cut")
+    # Every replayed argument string is now a valid JSON object.
+    for tc in cleaned["tool_calls"]:
+        parsed = json.loads(tc["function"]["arguments"])
+        assert isinstance(parsed, dict)
+    assert cleaned["tool_calls"][0] is valid_tc
+    assert json.loads(cleaned["tool_calls"][1]["function"]["arguments"]) == {}
+    assert json.loads(cleaned["tool_calls"][2]["function"]["arguments"]) == {}
+    assert json.loads(cleaned["tool_calls"][3]["function"]["arguments"]) == {}
+
+
+def test_loop_replays_valid_json_after_truncated_disallowed_tool_call():
+    import json
+    seen_calls: list[list[dict]] = []
+
+    rt, _ = _runtime(_Registry(["bfcl.lookup"]), [
+        _tc("fs.write", '{"path": "roguelike.py", "content": "unterminated'),
+        _final("Here is the inline response."),
+    ])
+    orig_model_turn = rt._model_turn
+
+    async def _spy(messages, *a, **k):
+        seen_calls.append(list(messages))
+        return await orig_model_turn(messages, *a, **k)
+
+    rt._model_turn = _spy
+    out = asyncio.run(rt.run("give me python code", tools=["bfcl.lookup"]))
+    assert out["status"] == "ok"
+    assert len(seen_calls) == 2
+    assistant_msgs = [m for m in seen_calls[1] if m.get("role") == "assistant"]
+    assert len(assistant_msgs) == 1
+    replayed_args = assistant_msgs[0]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(replayed_args) == {}
