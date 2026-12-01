@@ -5,6 +5,15 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.56.3 — 2026-12-01
+
+- **Occamy W4A8 on Saber:** the launcher accepts self-contained MXFP4 W4A8 TP2
+  packs, validates their weights/tokenizer/template layout, and keeps the legacy
+  four-directory FP8 configuration compatible.
+- **Reference preset:** add `brain-occamy-w4a8-saber-tp2` for the native unified
+  Saber launcher with 262K context and single-request HIP Graph serving.
+- **Verification:** 3,070 tests pass, plus all release gates.
+
 ## 1.56.2 — 2026-12-01
 
 - **Lexical guard precision:** `just_reply` and `plan_gate` now strip harness

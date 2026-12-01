@@ -11,19 +11,18 @@ loop guard, …).
 
 ## Open
 
-### Occamy W4A8 Saber pack & GPU benchmark — deferred 2026-11-30
+### ~~Occamy W4A8 Saber pack & GPU benchmark~~ — DONE 2026-12-01
 
-The earlier BF16/FP8 Occamy Saber packs were scrapped (decode sat around ~50 tok/s
-vs llama.cpp 100+ tok/s). Plan to build an **Occamy W4A8** pack later so the 35B/3B
-active MoE runs with full RDNA4 bandwidth efficiency.
-
-Occamy Tier 1 decode optimizations are already landed in `/srv/saber-jaynet-dev`
-(`v0.9.0`, CPU-tested and built): exact-size split-K memsets, one-time constant
-tables + batched async `PinnedBuf` staging, 6-byte signed-BF16 `pick()`,
-`saber_device_row_bf16` top-64 device seam with zero-recompute dense fallback,
-per-slot `M=1` HIP Graph capture/replay (`--no-capture` opt-out), `cached_tokens`
-reporting, and `--chat-template` override. Once an Occamy W4A8 pack is built, run
-eager (`--no-capture`) vs HIP-graph parity and throughput benchmarks on GPUs 0,1.
+Built the pure-Rust multi-threaded `saber occamy-w4a8-pack` MXFP4 W4A8 packer and
+`occamy-exec --w4a8-pack` executor in `/srv/saber-jaynet-dev`, packed the
+self-contained 17.97 GiB TP2 pack at
+`/srv/models/saber-models/saber-packs/occamy-1.0-mxfp4-w4a8`, fixed ROCm M=1 HIP
+Graph capture via 1-step eager warmup, wired `tools/serve_occamy_native.sh`, and
+registered `brain-occamy-w4a8-saber-tp2`. GPU parity & benchmarks (GPUs 0,1):
+3,527 tok/s prefill (2.29× vs FP8), 110.3 tok/s synthetic / 139–141 tok/s live
+chat decode (1.84× vs FP8, bit-exact eager vs HIP-Graph parity), ~9.55 GiB/GPU
+VRAM at 8K ctx, clean structured reasoning & tool calling. Remaining optional
+follow-up: eval-harness delta and (if ever needed) W4A8-quantized MTP drafter.
 
 ### Saber upstream sync — deferred 2026-11-28
 

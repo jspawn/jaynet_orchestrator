@@ -59,9 +59,47 @@ def parse_conf(path: str) -> dict[str, str]:
     return out
 
 
+def _saber_occamy_paths(conf: dict[str, str]) -> dict[str, str]:
+    """Validate Occamy pack layout (self-contained W4A8 or legacy 4-dir FP8)."""
+    w4a8 = (conf.get("OCCAMY_W4A8_PACK") or "").strip()
+    layers = (conf.get("OCCAMY_LAYERS") or "").strip()
+    globals_dir = (conf.get("OCCAMY_GLOBALS") or "").strip()
+    if w4a8 or (not layers and not globals_dir):
+        pack = w4a8 or (conf.get("MODEL_PATH") or "").strip()
+        checkpoint = (conf.get("OCCAMY_CHECKPOINT") or "").strip() or pack
+        if not pack or not os.path.isdir(pack):
+            raise ValueError(
+                f"saber Occamy W4A8 pack directory not found: {pack or '<unset>'}")
+        for relative in ("manifest.json", "rank0/dense.pack",
+                         "rank1/dense.pack", "shared/dense.pack"):
+            if not os.path.isfile(os.path.join(pack, relative)):
+                raise ValueError(
+                    f"saber Occamy W4A8 pack file not found: {pack}/{relative}")
+        if not os.path.isdir(checkpoint):
+            raise ValueError(f"saber Occamy checkpoint not found: {checkpoint}")
+        for relative in ("config.json", "tokenizer.json", "chat_template.jinja"):
+            if not os.path.isfile(os.path.join(checkpoint, relative)):
+                raise ValueError(
+                    f"saber Occamy checkpoint file not found: {checkpoint}/{relative}")
+        return {"OCCAMY_W4A8_PACK": pack, "OCCAMY_CHECKPOINT": checkpoint}
+
+    paths = {
+        "OCCAMY_FP8": (conf.get("MODEL_PATH") or "").strip(),
+        "OCCAMY_LAYERS": layers,
+        "OCCAMY_GLOBALS": globals_dir,
+        "OCCAMY_CHECKPOINT": (conf.get("OCCAMY_CHECKPOINT") or "").strip(),
+    }
+    for key, path in paths.items():
+        if not path or not os.path.isdir(path):
+            raise ValueError(f"saber Occamy directory not found: {key}={path or '<unset>'}")
+    if not os.path.isfile(os.path.join(paths["OCCAMY_CHECKPOINT"], "config.json")):
+        raise ValueError("saber Occamy checkpoint has no config.json")
+    return paths
+
+
 def _saber_occamy_env(conf: dict[str, str], cards: list[str], *, host: str,
                       port: str, alias: str) -> dict[str, str]:
-    """Validate the separate Occamy fork's packs and render its launcher env."""
+    """Validate Occamy's packs and render its native launcher env."""
     if len(cards) != 2:
         raise ValueError("saber Occamy needs two consecutive GPUs (TP=2)")
     try:
@@ -70,17 +108,7 @@ def _saber_occamy_env(conf: dict[str, str], cards: list[str], *, host: str,
         raise ValueError("saber Occamy needs two consecutive GPUs (TP=2)") from None
     if second != first + 1:
         raise ValueError("saber Occamy needs two consecutive GPUs (TP=2)")
-    paths = {
-        "OCCAMY_FP8": (conf.get("MODEL_PATH") or "").strip(),
-        "OCCAMY_LAYERS": (conf.get("OCCAMY_LAYERS") or "").strip(),
-        "OCCAMY_GLOBALS": (conf.get("OCCAMY_GLOBALS") or "").strip(),
-        "OCCAMY_CHECKPOINT": (conf.get("OCCAMY_CHECKPOINT") or "").strip(),
-    }
-    for key, path in paths.items():
-        if not path or not os.path.isdir(path):
-            raise ValueError(f"saber Occamy directory not found: {key}={path or '<unset>'}")
-    if not os.path.isfile(os.path.join(paths["OCCAMY_CHECKPOINT"], "config.json")):
-        raise ValueError("saber Occamy checkpoint has no config.json")
+    paths = _saber_occamy_paths(conf)
     mtp = (conf.get("MTP_MODEL") or "").strip()
     if mtp and not os.path.isfile(mtp):
         raise ValueError(f"saber Occamy MTP file not found: {mtp}")

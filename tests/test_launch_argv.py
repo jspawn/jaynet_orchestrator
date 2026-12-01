@@ -490,3 +490,41 @@ def test_saber_occamy_requires_consecutive_cards_and_single_mtp_request(tmp_path
     conf["MAX_NUM_SEQS"] = "2"
     with pytest.raises(ValueError, match="MAX_NUM_SEQS=1"):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+
+def test_saber_occamy_maps_self_contained_w4a8_pack(tmp_path):
+    pack = tmp_path / "occamy-1.0-mxfp4-w4a8"
+    for rel in ("manifest.json", "config.json", "tokenizer.json",
+                "chat_template.jinja", "rank0/dense.pack",
+                "rank1/dense.pack", "shared/dense.pack"):
+        p = pack / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("ok")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    binary = repo / "saber"
+    binary.write_text("")
+    conf = {
+        "SABER_MODEL": "occamy",
+        "MODEL_PATH": str(pack),
+        "SABER_REPO": str(repo),
+        "SABER_BIN": str(binary),
+        "CTX_SIZE": "262144",
+        "MAX_NUM_SEQS": "1",
+    }
+    argv, env, warns = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="occamy-w4a8-saber-tp2"))
+    assert argv == ["/bin/x"]
+    assert env["SABER_MODEL"] == "occamy"
+    assert env["OCCAMY_W4A8_PACK"] == str(pack)
+    assert env["OCCAMY_CHECKPOINT"] == str(pack)
+    assert "OCCAMY_FP8" not in env
+    assert env["OCCAMY_MTP"] == ""
+    assert env["MODEL"] == "occamy-w4a8-saber-tp2"
+    assert env["HIP_DEVICES"] == "0,1" and env["DEVICE"] == "0"
+    assert env["MAX_CTX"] == "262144"
+    assert warns == []
+
+    (pack / "rank1/dense.pack").unlink()
+    with pytest.raises(ValueError, match="rank1/dense.pack"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
