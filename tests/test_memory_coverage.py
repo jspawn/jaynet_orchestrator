@@ -112,3 +112,66 @@ def test_delete_removes_from_store_and_index(ctx):
     # deleting twice is an explicit error
     r = _run(MemoryDelete(), {"id": mid}, ctx)
     assert r.status == "error" and "no memory with id" in r.error
+
+
+def test_tiered_search_ranks_multi_term_and_tag_hits_first(ctx):
+    body_one = _append(ctx, "general latency measurements from yesterday")
+    tag_one = _append(ctx, "benchmark numbers for wolf", tags="occamy")
+    both = _append(ctx, "Occamy W4A8 latency hit 0.36s on tool calls")
+    r = _run(MemorySearch(), {"query": "occamy OR latency"}, ctx)
+    ids = [m["id"] for m in r.result["matches"]]
+    assert ids[0] == both
+    assert ids[1] == tag_one
+    assert ids[2] == body_one
+
+    # min_overlap=2 drops the single-term body-only hit but keeps multi-term + tag hits
+    strict = _run(MemorySearch(), {"query": "occamy OR latency", "min_overlap": 2}, ctx)
+    strict_ids = [m["id"] for m in strict.result["matches"]]
+    assert strict_ids == [both, tag_one]
+
+
+def test_porter_stemming_matches_inflections(ctx):
+    _append(ctx, "I picked the Dobsonian telescope for deploying servers")
+    r = _run(MemorySearch(), {"query": "pick OR server OR deploy", "min_overlap": 2}, ctx)
+    assert r.result["count"] == 1
+
+
+def test_rerank_reorders_filters_and_fails_open(ctx, monkeypatch):
+    import tools.memory.store as mem_mod
+
+    first = _append(ctx, "server backup script runs at midnight")
+    second = _append(ctx, "Occamy server throughput reached 236 tok/s")
+
+    async def fake_rerank(query, docs, _ctx):
+        assert "Occamy" in query
+        # Give high score to the Occamy doc, tiny score to the backup doc
+        scores = []
+        for idx, doc in enumerate(docs):
+            scores.append((idx, 0.96 if "236 tok/s" in doc else 0.01))
+        scores.sort(key=lambda pair: pair[1], reverse=True)
+        return scores
+
+    monkeypatch.setattr(mem_mod, "_rerank_scored", fake_rerank)
+    r = _run(MemorySearch(), {
+        "query": "occamy OR server",
+        "raw_query": "How fast was the Occamy server?",
+        "rerank": True,
+        "min_rerank_score": 0.25,
+    }, ctx)
+    assert [m["id"] for m in r.result["matches"]] == [second]
+    assert r.result["matches"][0]["relevance_score"] == 0.96
+
+    # Fail-open when reranker is unavailable: falls back to FTS5 + min_overlap quorum
+    async def offline_rerank(query, docs, _ctx):
+        return None
+
+    monkeypatch.setattr(mem_mod, "_rerank_scored", offline_rerank)
+    fallback = _run(MemorySearch(), {
+        "query": "occamy OR server",
+        "raw_query": "How fast was the Occamy server?",
+        "rerank": True,
+        "min_rerank_score": 0.25,
+        "min_overlap": 2,
+    }, ctx)
+    assert [m["id"] for m in fallback.result["matches"]] == [second]
+    assert first not in [m["id"] for m in fallback.result["matches"]]

@@ -113,6 +113,8 @@ class RecallConfig(_Section):
     max_chars: int = 1600
     collection: str | None = None
     min_score: float = 0.5
+    rerank: bool = True
+    min_rerank_score: float = 0.25
 
 
 class ToolSelectionConfig(_Section):
@@ -305,6 +307,7 @@ class AgentConfig(_Section):
     stall_check: StallCheckConfig = StallCheckConfig()
     exactness_gate: bool = True
     exactness_keywords: list[str] = []     # [] = built-ins
+    output_spec_gate: bool = True
     verify_delegate_check: bool = True
     verify_delegate_authored_check: bool = True
     verify_delegate_review: bool = True

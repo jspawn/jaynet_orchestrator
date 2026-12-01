@@ -69,6 +69,50 @@ _DEFAULT_EXACTNESS_KWS = ("needs to be exact", "don't guess", "dont guess",
                           "do not guess", "be exact", "exactly right",
                           "count carefully", "double-check", "double check")
 
+# Explicit output-format / exact-match rules in the user message seed an
+# output-spec [must] (agent.output_spec_gate): the requirements bounce forces
+# the model to instantiate 2 synthetic OK/NOT examples against its candidate
+# answer before finalizing (catches St. vs Saint, 17000 vs 17, full heading vs
+# setting, dropped modifiers, etc. without adding an upfront LLM turn).
+_OUTPUT_SPEC_PATTERNS = (
+    re.compile(r"\b(?:without|no)\s+abbreviations?\b", re.I),
+    re.compile(r"\bexpand\s+abbreviations?\b", re.I),
+    re.compile(r"\bhow\s+many\s+(?:hundred|thousand|million|billion)s?\b", re.I),
+    re.compile(r"\bround(?:ed)?\s+to\s+the\s+nearest\b", re.I),
+    re.compile(r"\bto\s+\d+\s+decimal\s+places?\b", re.I),
+    re.compile(r"\bexact(?:ly)?\s+as\s+it\s+appears?\b", re.I),
+    re.compile(r"\bcomplete\s+title\b", re.I),
+    re.compile(r"\bexact\s+(?:string|format|wording|name|heading|match)\b", re.I),
+    re.compile(r"\b(?:verbatim|word[- ]for[- ]word)\b", re.I),
+    re.compile(r"\b(?:write\s+(?:the\s+)?)?numbers?\s+in\s+(?:words?|plain\s+text)\b", re.I),
+    re.compile(r"\bspell(?:ed)?\s+out\b", re.I),
+    re.compile(r"\bcomma[- ]separated\b", re.I),
+    re.compile(r"\b(?:in\s+)?alphabetical(?:ly)?\s+order(?:ed)?\b", re.I),
+    re.compile(r"\b(?:just|only)\s+(?:give|return|output|reply\s+with|write)\s+(?:me\s+)?(?:the|a)\b", re.I),
+    re.compile(r"\b(?:output|return)\s+only\b", re.I),
+    re.compile(r"\breply\s+(?:with\s+)?only\b", re.I),
+    re.compile(r"\b(?:output|return|reply|format)\s+(?:as|in|with)\s+(?:valid\s+)?(?:json|csv|tsv|yaml)\b", re.I),
+)
+
+
+def detect_output_spec(user_message: str) -> str | None:
+    """Return up to two matched explicit output-format constraints, or None."""
+    if not isinstance(user_message, str) or not user_message.strip():
+        return None
+    text = strip_harness_framing(user_message)
+    if not text.strip():
+        return None
+    hits: list[str] = []
+    for pat in _OUTPUT_SPEC_PATTERNS:
+        m = pat.search(text)
+        if m:
+            phrase = " ".join(m.group(0).split())
+            if phrase.lower() not in {h.lower() for h in hits}:
+                hits.append(phrase)
+            if len(hits) >= 2:
+                break
+    return "; ".join(hits) if hits else None
+
 # Self-managed state file (agent.state_file, an adaptation of the CLM paper —
 # Context Language Models, arxiv 2609.37725): the agent maintains state.md in
 # its work_root with the fs.* tools it already has; the loop re-injects the
@@ -233,6 +277,11 @@ class RunSettings:
     # (council-vote eval: one code.check in 65s answered a counting task).
     exactness_gate: bool
     exactness_keywords: tuple
+    # Explicit output-format constraints ("without abbreviations", "how many
+    # thousand", "exact format", "comma-separated", ...): seed a [must]
+    # asking the model to verify its candidate answer against 2 synthetic
+    # OK/NOT examples before finalizing.
+    output_spec_gate: bool
     # tools.load seam: mid-run toolset expansion cap (each expansion
     # rebuilds the schema — one prompt-cache bust — so it's capped).
     max_expansions: int
@@ -384,6 +433,7 @@ def parse_run_settings(config: dict, *, run_overrides: dict | None,
     exactness_gate = bool(_ag.get("exactness_gate", True))
     exactness_keywords = tuple(_ag.get("exactness_keywords")
                                or _DEFAULT_EXACTNESS_KWS)
+    output_spec_gate = bool(_ag.get("output_spec_gate", True))
 
     max_expansions = _int_plain((config.get("tool_selection") or {})
                                 .get("max_expansions", 2), 2)
@@ -432,7 +482,8 @@ def parse_run_settings(config: dict, *, run_overrides: dict | None,
         fresh_retry_enabled=fresh_retry_enabled,
         fresh_retry_after=fresh_retry_after, stall_enabled=stall_enabled,
         stall_after=stall_after, exactness_gate=exactness_gate,
-        exactness_keywords=exactness_keywords, max_expansions=max_expansions,
+        exactness_keywords=exactness_keywords,
+        output_spec_gate=output_spec_gate, max_expansions=max_expansions,
         max_history=max_history, context_tokens=ctx_tokens,
         anchor_mode=anchor_mode, todos_reinject=todos_reinject,
         anchor_budget=anchor_budget, state_file_enabled=state_file_enabled,

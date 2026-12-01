@@ -76,7 +76,7 @@ from .registry import ToolRegistry
 from .run_setup import (
     _DEFAULT_STATE_FILE_INSTRUCTIONS as _DEFAULT_STATE_FILE_INSTRUCTIONS,  # noqa: F401  (re-exported for tests)
 )
-from .run_setup import parse_run_settings
+from .run_setup import detect_output_spec, parse_run_settings
 from .run_state import RunState
 from .selector import ToolSelector
 from .skills import discover_skills_layered, render_catalog
@@ -2286,17 +2286,31 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             "requirements": reqs,
                             "req_checks": {t: c.get("verified") for t, c in
                                            rs.todo_list.req_checks.items()}})
-        elif (depth == 0 and st.exactness_gate
-                and isinstance(user_message, str)):
-            if any(k in user_message.lower() for k in st.exactness_keywords):
+        elif depth == 0 and isinstance(user_message, str):
+            seeded = False
+            if st.exactness_gate and any(
+                k in user_message.lower() for k in st.exactness_keywords
+            ):
                 _has_council = (rs.allowed is None or "council.vote" in rs.allowed) \
                     and self.registry.get("council.vote") is not None
                 _how = ("council.vote self-consistency FIRST; an independent "
                         "recompute may follow as an additional check"
                         if _has_council else "an independent recompute")
-                rs.todo_list.requirements = list(rs.todo_list.requirements) + [
+                rs.todo_list.ensure_requirement(
                     f"[must] Exactness demanded: verify the answer before "
-                    f"finalizing — {_how}, not a single guess"]
+                    f"finalizing — {_how}, not a single guess")
+                seeded = True
+            if st.output_spec_gate:
+                spec_hit = detect_output_spec(user_message)
+                if spec_hit:
+                    rs.todo_list.ensure_requirement(
+                        f"[must] Output format ({spec_hit}): before finalizing, "
+                        "write 2 synthetic OK/NOT output examples using unrelated "
+                        "placeholder values matching the requested format, verify "
+                        "your candidate answer against them, then drop this "
+                        "requirement")
+                    seeded = True
+            if seeded:
                 rs._last_reqs_emit[0] = list(rs.todo_list.requirements)
                 await emit("todos", rs.budget.iterations,
                            {"items": [],

@@ -46,7 +46,7 @@ MAX_TITLE = 140
 MAX_DESC = 500
 MAX_NOTES = 8
 MAX_REQS = 10
-MAX_REQ = 200
+MAX_REQ = 400
 MAX_CHECK = 300
 STATUSES = ("pending", "working", "done", "failed", "skipped")
 # What models actually emit — map instead of rejecting (live: 'in_progress'

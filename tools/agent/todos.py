@@ -81,11 +81,16 @@ class TodosTool(Tool):
                                             "the request's explicit "
                                             "requirements as plain strings, "
                                             "e.g. '[must] answer spells "
-                                            "numbers in words'. Drop each "
-                                            "one once verified against the "
-                                            "final answer. Add '| check: "
-                                            "<cmd>' to make the harness "
-                                            "verify it mechanically."},
+                                            "numbers in words'. For strict "
+                                            "output-format rules, include 1-2 "
+                                            "synthetic OK/NOT examples with "
+                                            "unrelated placeholder values "
+                                            "(e.g. 'OK: Saint Louis, NOT: "
+                                            "St. Louis'). Drop each one once "
+                                            "verified against the final "
+                                            "answer. Add '| check: <cmd>' to "
+                                            "make the harness verify it "
+                                            "mechanically."},
             "id": {"type": "integer",
                    "description": "For update/remove/verify: the item id "
                                   "(1..n)."},

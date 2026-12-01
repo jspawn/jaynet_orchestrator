@@ -4,7 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from runtime.recall import memory_capture, memory_query, prefetch_recall, recall_intents
+from runtime.recall import (
+    memory_capture,
+    memory_query,
+    memory_terms,
+    prefetch_recall,
+    recall_intents,
+)
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 
@@ -266,3 +272,58 @@ async def test_real_memory_roundtrip_across_isolated_runs(tmp_path):
 
     assert rs.tools_used == ["memory.search"]
     assert "25 mm Plössl" in rs.messages[1]["content"]
+
+
+def test_memory_terms_prioritizes_entities_and_filters_stopwords():
+    prompt = (
+        "Please create a quick helper to explain and check my new "
+        "Occamy_W4A8 GPU latency on Wolf und nicht mein altes Skript"
+    )
+    terms = memory_terms(prompt, max_terms=6)
+    assert "occamy_w4a8" in terms[:4]
+    assert "gpu" in terms[:4]
+    assert "wolf" in terms[:4]
+    for stop in ("please", "create", "explain", "check", "und", "nicht", "mein"):
+        assert stop not in terms
+
+
+@pytest.mark.asyncio
+async def test_auto_memory_enforces_quorum_and_avoids_spurious_privacy_taint(tmp_path):
+    from tools.memory.store import MemoryAppend, MemorySearch
+
+    runtime = _Runtime(MemoryAppend(), MemorySearch())
+    cfg = _config()
+    cfg["tool_selection"]["recall"].update({
+        "auto_memory": True, "capture_explicit": True})
+    cfg["tools"] = {"memory": {"db_path": str(tmp_path / "memory.db")}}
+
+    # Unrelated memory sharing only one generic word ("server")
+    await _run(runtime, _state("Remember: server backup runs at midnight"),
+               "Remember: server backup runs at midnight", config=cfg)
+
+    rs = _state("Why is the server returning 503 for Occamy W4A8?")
+    ctx, _ = await _run(runtime, rs, rs.messages[-1]["content"], config=cfg)
+    assert len(rs.messages) == 2            # 1-word accidental hit filtered out
+    assert not rs.private_taint
+    assert not getattr(ctx, "private_taint", False)
+
+
+@pytest.mark.asyncio
+async def test_auto_memory_passes_rerank_args_when_rerank_url_configured():
+    tool = _RecallTool("memory.search", {"matches": []})
+    runtime = _Runtime(tool)
+    cfg = _config()
+    cfg["tool_selection"]["recall"].update({
+        "auto_memory": True, "rerank": True, "min_rerank_score": 0.3})
+    cfg["tools"] = {"rag": {"rerank_url": "http://127.0.0.1:8096/v1/rerank"}}
+    query = "Which eyepiece did I pick for lunar viewing?"
+    await _run(runtime, _state(query), query, config=cfg)
+    sent = tool.calls[0][0]
+    assert sent["rerank"] is True
+    assert sent["raw_query"] == query
+    assert sent["min_rerank_score"] == 0.3
+    assert sent["min_overlap"] == 2
+
+    cfg["tool_selection"]["recall"]["rerank"] = False
+    await _run(runtime, _state(query), query, config=cfg)
+    assert "rerank" not in tool.calls[1][0]

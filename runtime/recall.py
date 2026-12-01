@@ -31,12 +31,46 @@ _CAPTURE_FILLER = re.compile(
     r"(?:long[- ]term\s+)?memory)\b[\s,:-]*)+",
     re.IGNORECASE)
 _STOPWORDS = {
-    "about", "again", "are", "can", "could", "did", "does", "for", "from",
-    "have", "how", "into", "know", "memory", "much", "our", "please", "recall",
-    "remember", "tell", "that", "the", "their", "them", "there", "these", "they",
-    "this", "was", "were", "what", "when", "where", "which", "who", "why", "will",
-    "with", "would", "you", "your", "yours",
+    # English function words & common generic task verbs
+    "about", "after", "again", "all", "also", "and", "any", "are", "ask",
+    "been", "before", "best", "but", "can", "check", "could", "create", "did",
+    "does", "doing", "done", "each", "even", "explain", "find", "first", "for",
+    "from", "get", "give", "good", "had", "has", "have", "help", "her", "here",
+    "him", "his", "how", "into", "its", "just", "know", "like", "list", "look",
+    "make", "many", "may", "memory", "might", "more", "most", "much", "need",
+    "new", "not", "now", "one", "only", "other", "our", "out", "over",
+    "please", "really", "recall", "remember", "same", "say", "see", "should",
+    "show", "some", "still", "such", "sure", "take", "tell", "than", "that",
+    "the", "their", "them", "then", "there", "these", "they", "think", "this",
+    "those", "too", "try", "two", "use", "used", "using", "very", "want",
+    "was", "way", "well", "were", "what", "when", "where", "which", "who",
+    "why", "will", "with", "would", "write", "yes", "yet", "you", "your",
+    "yours",
+    # Common German stopwords
+    "aber", "alle", "alles", "auch", "auf", "aus", "bei", "bin", "bis", "bist",
+    "das", "dass", "dem", "den", "der", "des", "die", "dies", "diese",
+    "diesem", "diesen", "dieser", "doch", "ein", "eine", "einem", "einen",
+    "einer", "eines", "fuer", "für", "haben", "hat", "hier", "ich", "ihr",
+    "ihre", "ist", "kann", "mal", "mein", "meine", "meinem", "meinen",
+    "meiner", "mit", "nach", "nicht", "noch", "nur", "oder", "schon", "sehr",
+    "sein", "seine", "sich", "sie", "sind", "ueber", "über", "und", "uns",
+    "unter", "vom", "von", "vor", "war", "wenn", "wer", "wie", "wir", "wird",
+    "zum", "zur",
 }
+
+
+def _has_memory_intent(query: str, config: dict) -> bool:
+    text = query.lower()
+    keywords = ((config.get("tool_selection") or {})
+                .get("keyword_namespaces") or {})
+    return any(str(k).lower() in text for k in keywords.get("memory") or ())
+
+
+def _has_reranker(config: dict) -> bool:
+    tools_cfg = config.get("tools") or {}
+    mem_cfg = tools_cfg.get("memory") or {}
+    rag_cfg = tools_cfg.get("rag") or {}
+    return bool(mem_cfg.get("rerank_url") or rag_cfg.get("rerank_url"))
 
 
 def recall_intents(query: str, config: dict) -> set[str]:
@@ -46,26 +80,50 @@ def recall_intents(query: str, config: dict) -> set[str]:
                 .get("keyword_namespaces") or {})
     intents = set()
     if not _STORAGE_REQUEST.search(query):
-        memory_intent = any(str(k).lower() in text for k in keywords.get("memory") or ())
+        memory_intent = _has_memory_intent(query, config)
         auto = ((config.get("tool_selection") or {}).get("recall") or {})
         if memory_intent or (auto.get("auto_memory", False)
                              and not query.lstrip().startswith("/")
-                             and len(memory_query(query).split(" OR ")) >= 2):
+                             and len(memory_terms(query)) >= 2):
             intents.add("memory")
     if any(str(k).lower() in text for k in keywords.get("rag") or ()):
         intents.add("rag")
     return intents
 
 
-def memory_query(query: str) -> str:
-    """Build a bounded FTS OR query from content words in a natural question."""
-    terms = []
-    for token in re.findall(r"\w+", query.lower(), flags=re.UNICODE):
-        clean = token.strip("_")
-        if len(clean) < 3 or clean in _STOPWORDS or clean in terms:
+def _term_score(raw: str, clean: str, idx: int) -> float:
+    """Rank terms so entities, identifiers, acronyms and rare long words beat
+    generic words instead of taking the first 8 words in sentence order."""
+    score = min(len(clean), 12) / 4.0
+    stripped = raw.strip("_")
+    has_digit = any(ch.isdigit() for ch in stripped)
+    has_inner_sep = "_" in stripped
+    is_acronym = len(clean) >= 2 and stripped.isupper() and any(ch.isalpha() for ch in stripped)
+    is_camel = any(ch.isupper() for ch in stripped[1:]) and any(ch.islower() for ch in stripped)
+    is_mid_proper = idx > 0 and stripped[:1].isupper()
+    if has_digit or has_inner_sep or is_acronym or is_camel or is_mid_proper:
+        score += 3.0
+    return score
+
+
+def memory_terms(query: str, max_terms: int = 8) -> list[str]:
+    """Extract distinctiveness-ranked content terms for local memory search."""
+    best: dict[str, tuple[float, int]] = {}
+    for idx, raw in enumerate(re.findall(r"\w+", query, flags=re.UNICODE)):
+        clean = raw.strip("_").lower()
+        if len(clean) < 3 or clean in _STOPWORDS:
             continue
-        terms.append(clean)
-    return " OR ".join(terms[:8])
+        score = _term_score(raw, clean, idx)
+        prev = best.get(clean)
+        if prev is None or score > prev[0]:
+            best[clean] = (score, prev[1] if prev is not None else idx)
+    ranked = sorted(best.items(), key=lambda item: (-item[1][0], item[1][1]))
+    return [term for term, _ in ranked[:max_terms]]
+
+
+def memory_query(query: str) -> str:
+    """Build a bounded FTS OR query from distinctiveness-ranked content words."""
+    return " OR ".join(memory_terms(query, max_terms=8))
 
 
 def memory_capture(query: str) -> str | None:
@@ -183,8 +241,17 @@ async def prefetch_recall(runtime: Any, rs: Any, ctx: Any, *, query: str,
     max_chars = max(200, int(cfg.get("max_chars", 1600)))
     calls: list[tuple[str, dict[str, Any]]] = []
     if "memory" in intents:
-        args = {"query": memory_query(query), "limit": 3}
-        if args["query"]:
+        terms = memory_terms(query)
+        mem_q = " OR ".join(terms)
+        if mem_q:
+            args = {"query": mem_q, "limit": 3}
+            explicit_memory = _has_memory_intent(query, ctx.config)
+            if not explicit_memory and len(terms) >= 2:
+                args["min_overlap"] = 2
+            if cfg.get("rerank", True) and _has_reranker(ctx.config):
+                args["rerank"] = True
+                args["raw_query"] = query
+                args["min_rerank_score"] = float(cfg.get("min_rerank_score", 0.25))
             calls.append(("memory.search", args))
     rag_collection = collection or cfg.get("collection") or query_collection(query)
     if "rag" in intents and rag_collection:

@@ -3037,6 +3037,65 @@ def test_exactness_gate_silent_without_demand():
     assert _fresh_bounces(seen) == []
 
 
+def test_output_spec_gate_seeds_requirement_and_bounces_premature_answer():
+    """Explicit output-format rule ('without abbreviations') seeds a [must]
+    asking for 2 synthetic OK/NOT examples; a premature answer bounces once."""
+    reg = _Registry([], real={"todos": TodosTool()})
+    script = [
+        _final("St. Petersburg"),
+        _tc("todos", json.dumps({"requirements": []})),
+        _final("Saint Petersburg"),
+    ]
+    rt, seen = _runtime(reg, script)
+    out = asyncio.run(rt.run(
+        "Where were the specimens deposited? Just give me the city name "
+        "without abbreviations.",
+        work_root=tempfile.mkdtemp()))
+    assert out["status"] == "ok"
+    bounces = _fresh_bounces(seen)
+    assert len(bounces) == 1
+    assert "Output format (" in bounces[0]["content"]
+    assert "without abbreviations" in bounces[0]["content"]
+    assert "synthetic OK/NOT" in bounces[0]["content"]
+    assert out["answer"] == "Saint Petersburg"
+    assert out["open_must"] == []
+
+
+def test_output_spec_detection_and_disable_flag():
+    from runtime.run_setup import detect_output_spec
+    from runtime.todos import TodoList
+
+    assert detect_output_spec("How many thousand hours would it take?") is not None
+    assert detect_output_spec("Give the setting exactly as it appears in the heading.") is not None
+    assert detect_output_spec("What is the complete title? Write numbers in plain text.") is not None
+    assert detect_output_spec("Return a comma-separated list in alphabetical order.") is not None
+    assert detect_output_spec("Output as valid JSON.") is not None
+    assert detect_output_spec("What is the capital of France?") is None
+    assert detect_output_spec("Fix the bug in parser.py") is None
+
+    # MAX_REQ allows a [must] with synthetic OK/NOT examples without clipping
+    tl = TodoList()
+    long_req = (
+        "[must] Output format (without abbreviations): before finalizing, "
+        "write 2 synthetic OK/NOT examples — OK: Saint Louis, NOT: St. Louis; "
+        "OK: Mount Rainier, NOT: Mt. Rainier — then verify and drop."
+    )
+    res = tl.apply({"requirements": [long_req]})
+    assert res["status"] == "ok"
+    assert tl.requirements == [long_req]
+
+    # Disabling agent.output_spec_gate suppresses the Turn-0 seed and bounce
+    reg = _Registry([], real={"todos": TodosTool()})
+    script = [_final("St. Petersburg")]
+    rt, seen = _runtime(reg, script)
+    rt.config["agent"] = {"output_spec_gate": False}
+    out = asyncio.run(rt.run(
+        "Just give me the city name without abbreviations.",
+        work_root=tempfile.mkdtemp()))
+    assert out["status"] == "ok"
+    assert _fresh_bounces(seen) == []
+
+
 # ---- diminishing returns per host: varying args, same unreachable source ----
 
 class _FlakyFetch:
