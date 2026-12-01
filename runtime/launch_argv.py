@@ -97,6 +97,21 @@ def _saber_occamy_paths(conf: dict[str, str]) -> dict[str, str]:
     return paths
 
 
+def _validate_occamy_mtp(mtp: str) -> None:
+    """Accept either a standalone BF16 .safetensors file or a W4A8 MTP pack dir."""
+    if not mtp:
+        return
+    if os.path.isdir(mtp):
+        for relative in ("manifest.json", "rank0/dense.pack",
+                         "rank1/dense.pack", "shared/dense.pack"):
+            if not os.path.isfile(os.path.join(mtp, relative)):
+                raise ValueError(
+                    f"saber Occamy MTP pack file not found: {mtp}/{relative}")
+        return
+    if not os.path.isfile(mtp):
+        raise ValueError(f"saber Occamy MTP file not found: {mtp}")
+
+
 def _saber_occamy_env(conf: dict[str, str], cards: list[str], *, host: str,
                       port: str, alias: str) -> dict[str, str]:
     """Validate Occamy's packs and render its native launcher env."""
@@ -110,8 +125,7 @@ def _saber_occamy_env(conf: dict[str, str], cards: list[str], *, host: str,
         raise ValueError("saber Occamy needs two consecutive GPUs (TP=2)")
     paths = _saber_occamy_paths(conf)
     mtp = (conf.get("MTP_MODEL") or "").strip()
-    if mtp and not os.path.isfile(mtp):
-        raise ValueError(f"saber Occamy MTP file not found: {mtp}")
+    _validate_occamy_mtp(mtp)
     max_requests = conf.get("MAX_NUM_SEQS") or "1"
     if mtp and max_requests != "1":
         raise ValueError("saber Occamy MTP needs MAX_NUM_SEQS=1")

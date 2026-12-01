@@ -13,16 +13,19 @@ loop guard, …).
 
 ### ~~Occamy W4A8 Saber pack & GPU benchmark~~ — DONE 2026-12-01
 
-Built the pure-Rust multi-threaded `saber occamy-w4a8-pack` MXFP4 W4A8 packer and
-`occamy-exec --w4a8-pack` executor in `/srv/saber-jaynet-dev`, packed the
-self-contained 17.97 GiB TP2 pack at
-`/srv/models/saber-models/saber-packs/occamy-1.0-mxfp4-w4a8`, fixed ROCm M=1 HIP
-Graph capture via 1-step eager warmup, wired `tools/serve_occamy_native.sh`, and
-registered `brain-occamy-w4a8-saber-tp2`. GPU parity & benchmarks (GPUs 0,1):
-3,527 tok/s prefill (2.29× vs FP8), 110.3 tok/s synthetic / 139–141 tok/s live
-chat decode (1.84× vs FP8, bit-exact eager vs HIP-Graph parity), ~9.55 GiB/GPU
-VRAM at 8K ctx, clean structured reasoning & tool calling. Remaining optional
-follow-up: eval-harness delta and (if ever needed) W4A8-quantized MTP drafter.
+Built the pure-Rust multi-threaded `saber occamy-w4a8-pack` + `occamy-mtp-w4a8-pack`
+MXFP4 W4A8 packers and `occamy-exec --w4a8-pack` executor in `/srv/saber-jaynet-dev`
+(`v0.11.0`), packed the self-contained 17.97 GiB TP2 pack at
+`/srv/models/saber-models/saber-packs/occamy-1.0-mxfp4-w4a8` and 430 MiB W4A8 MTP
+drafter at `/srv/models/saber-models/saber-packs/occamy-1.0-mtp-mxfp4-w4a8`, added
+zero-rollback multi-row GDN verify, causal multi-query Attention verify, batched
+`lm_head`/device-row seam sampling (`CMD_SPEC_SEAM`), and HIP-Graph capture for
+both verify and draft passes, wired `tools/serve_occamy_native.sh`, and registered
+`brain-occamy-w4a8-saber-tp2` (`SPEC_DRAFT_N_MAX=2`). GPU benchmarks (GPUs 0,1):
+3,396 tok/s prefill, 180 tok/s synthetic / 252–260 tok/s greedy code / 199 tok/s
+sampled chat / 130 tok/s sampled+penalty / 0.36s tool calls (~9.84 GiB/GPU VRAM at
+8K ctx; bit-exact eager vs HIP-Graph parity). Remaining optional follow-up: full
+eval-harness delta.
 
 ### Saber upstream sync — deferred 2026-11-28
 

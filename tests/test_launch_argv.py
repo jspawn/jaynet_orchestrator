@@ -525,6 +525,25 @@ def test_saber_occamy_maps_self_contained_w4a8_pack(tmp_path):
     assert env["MAX_CTX"] == "262144"
     assert warns == []
 
+    mtp_pack = tmp_path / "occamy-1.0-mtp-mxfp4-w4a8"
+    for rel in ("manifest.json", "rank0/dense.pack",
+                "rank1/dense.pack", "shared/dense.pack"):
+        p = mtp_pack / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("ok")
+    conf["MTP_MODEL"] = str(mtp_pack)
+    conf["SPEC_DRAFT_N_MAX"] = "2"
+    _, env_mtp, warns_mtp = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="occamy-w4a8-saber-tp2"))
+    assert env_mtp["OCCAMY_MTP"] == str(mtp_pack)
+    assert env_mtp["SPEC_DEPTH"] == "2"
+    assert warns_mtp == []
+
+    (mtp_pack / "shared/dense.pack").unlink()
+    with pytest.raises(ValueError, match="shared/dense.pack"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+    conf.pop("MTP_MODEL")
     (pack / "rank1/dense.pack").unlink()
     with pytest.raises(ValueError, match="rank1/dense.pack"):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
