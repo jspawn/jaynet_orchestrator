@@ -5,6 +5,33 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.57.0 — 2026-12-01
+
+- **Smart memory recall & local reranker gate:** `runtime/recall.py` now extracts
+  distinctiveness-ranked terms (with expanded English/German stopwords) instead
+  of slicing the first 8 words; `memory.search` upgrades `memory_fts` to
+  `porter unicode61` stemming, runs tiered `AND` → oversampled `OR` with a 2.5×
+  tag boost and `min_overlap` quorum on unsolicited `auto_memory` recall
+  (preventing 1-word accidental hits and spurious `private_taint`), and
+  optionally scores/filters candidates via the local reranker
+  (`tool_selection.recall.rerank` + `min_rerank_score`, failing open when unset
+  or offline).
+- **Output-spec `[must]` requirement seeding (`agent.output_spec_gate`):**
+  explicit output-format constraints (`without abbreviations`, `how many
+  thousand`, `exactly as it appears`, `complete title`, `numbers in plain text`,
+  `comma-separated`, etc.) seed a Turn-0 `[must]` requirement instructing the
+  model to verify its candidate answer against 2 synthetic `OK / NOT` examples
+  before finalizing (`MAX_REQ` bumped 200 → 400; `todos.requirements` schema
+  updated).
+- **Occamy W4A8-MTP + Saber & runtime reliability:** `runtime/launch_argv.py`
+  supports directory-based Occamy W4A8-MTP draft packs (`SABER_MTP_PACK` /
+  `SABER_SPEC_DEPTH`); `scripts/saber-serve.sh` raises `ulimit -Sn 65536` for
+  multi-shard safetensors packs; `specialist.delegate` confirms swapped-in
+  specialists even when `slots.specialist*` are empty; and `runtime/loop.py`
+  sanitizes truncated/invalid `tool_calls` arguments before replaying history.
+- **Verification:** 3,079 tests pass, plus all static release gates and
+  `pip-audit`.
+
 ## 1.56.3 — 2026-12-01
 
 - **Occamy W4A8 on Saber:** the launcher accepts self-contained MXFP4 W4A8 TP2
