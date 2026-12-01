@@ -229,6 +229,23 @@ class Tool(ABC):
         existing tools are unaffected."""
         return self.requires_confirmation
 
+    def result_is_private(self, result: ToolResult, args: dict[str, Any],
+                          context: ToolContext) -> bool:
+        """Whether THIS executed call's result must taint the run as private.
+
+        Defaults to the static `private` flag, except bare error results with
+        no payload or images (e.g. a browser timeout) do not introduce private
+        data. Tools that can prove a sandboxed call had no access to private
+        files may override this while keeping `private = True` fail-closed.
+        """
+        if result.private:
+            return True
+        if not self.private:
+            return False
+        return (result.status == "ok"
+                or result.result is not None
+                or bool(result.images))
+
     @abstractmethod
     async def execute(self, args: dict[str, Any], context: ToolContext) -> ToolResult:
         """Execute the tool. Must be async; may call external services."""
@@ -259,6 +276,10 @@ class ToolContext:
     # eval.compare) must refuse cloud targets when this is True and
     # share_private is False — see runtime/cloud_gate.py (audit S1).
     private_taint: bool = False
+    # Set by the loop at run start: True unless the run has a provably empty,
+    # non-project scratch workspace with no pre-existing files, extra host
+    # roots, attachments, or prior taint. Fail-closed default True.
+    has_private_files: bool = True
     # Streaming hooks (set by the loop when a UI wants live output). A tool that
     # makes an LLM call (e.g. llm.call) may stream its tokens by awaiting
     # on_token(text, scope, model) for each delta. None on the CLI path.

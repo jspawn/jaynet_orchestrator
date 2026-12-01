@@ -132,9 +132,24 @@ _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 
 
 def _vision_model(config: dict | None) -> str:
-    """The alias image calls route to when no explicit model is given."""
-    return (str(((config or {}).get("tools") or {}).get("llm", {})
-                .get("vision_model") or "").strip() or "local-vision")
+    """The alias image calls route to when no explicit model is given.
+
+    If a local override (e.g. stale ``local-specialist``) resolves to a
+    text-only slot while ``local-vision`` is assigned a vision-capable
+    preset, prefer ``local-vision`` instead of sending images to a known
+    text-only server.
+    """
+    cfg = config or {}
+    configured = (str((cfg.get("tools") or {}).get("llm", {})
+                      .get("vision_model") or "").strip() or "local-vision")
+    if configured != "local-vision" and ((cfg.get("models") or {}).get("slots")):
+        from runtime.cloud_gate import is_local_alias
+        from runtime.preset_store import vision_for_alias
+        if (is_local_alias(configured, cfg)
+                and not vision_for_alias(cfg, configured)
+                and vision_for_alias(cfg, "local-vision")):
+            return "local-vision"
+    return configured
 
 
 def _load_images(images: list, ctx: ToolContext) -> tuple[list[str], str | None]:
@@ -203,10 +218,15 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
                  if model is None else
                  f"model '{model}' is not in this run's allowed_presets")
         return ToolResult(status="error", result=None, error=error)
-    # Image call aimed at the local vision slot? Its failures get the
-    # actionable "assign a vision preset" wrapper (the slot ships empty).
-    vision_target = bool(images) and model == resolve_model_alias(
-        _vision_model(ctx.config), ctx.config)
+    # Image call aimed at any local slot (default vision slot OR explicit
+    # local-vision / local-preset-*): gets the long vision_timeout_s budget
+    # and the actionable vision-slot error wrapper (live: gaia-cca530fc hit
+    # the 120s cloud timeout on explicit model="local-vision").
+    from runtime.cloud_gate import is_local_alias
+    vision_target = bool(images) and (
+        model == resolve_model_alias(_vision_model(ctx.config), ctx.config)
+        or is_local_alias(model, ctx.config)
+    )
 
     messages = []
     if system:

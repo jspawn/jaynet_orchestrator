@@ -582,6 +582,43 @@ def _brain_code_gate(config: dict, registry, allowed: list[str] | None,
     return out
 
 
+def _workspace_has_private_files(
+    *, work_root, run_tmp: Path, extra_roots, project_id,
+    run_config: dict, user_message, images, initial_private_taint: bool,
+) -> bool:
+    """True unless the run starts with a provably empty, non-project scratch
+    workspace and no private host roots, attachments, or prior taint.
+
+    Fail-closed: any error inspecting the workspace returns True.
+    """
+    if initial_private_taint or project_id or extra_roots or images:
+        return True
+    code_cfg = (run_config.get("tools") or {}).get("code") or {}
+    if (code_cfg.get("run") or {}).get("allowed_roots"):
+        return True
+    ctr = code_cfg.get("container")
+    if isinstance(ctr, dict) and str(ctr.get("id") or "").strip():
+        return True
+    if isinstance(user_message, str) and "--- begin " in user_message:
+        return True
+    if not work_root:
+        return False
+    try:
+        wr = Path(work_root).resolve()
+        tmp = run_tmp.resolve()
+        if not wr.exists():
+            return False
+        for p in wr.rglob("*"):
+            if p.is_file():
+                rp = p.resolve()
+                if rp == tmp or tmp in rp.parents:
+                    continue
+                return True
+    except OSError:
+        return True
+    return False
+
+
 def _setup_scratch(work_root: str | None, scratch_key: str | None,
                    run_id: str, depth: int
                    ) -> tuple[Path, tempfile.TemporaryDirectory | None]:
@@ -1294,6 +1331,11 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             config=run_config,
             budget=rs.budget,
             share_private=share_private,
+            has_private_files=_workspace_has_private_files(
+                work_root=work_root, run_tmp=_run_tmp,
+                extra_roots=extra_roots, project_id=project_id,
+                run_config=run_config, user_message=user_message,
+                images=images, initial_private_taint=initial_private_taint),
             on_token=(emit_token if stream else None),
             stream=stream,
             owner=owner,
@@ -3214,8 +3256,15 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if not result.latency_ms:
             result.latency_ms = int((time.monotonic() - start) * 1000)
         # Tools may dynamically mark a sensitive result private even when
-        # their class-level default is public; never erase that taint here.
-        result.private = bool(result.private or tool.private)
+        # their class-level default is public, or keep a bare error / clean
+        # scratch execution untainted; never erase explicit dynamic taint here.
+        _priv_fn = getattr(tool, "result_is_private", None)
+        if callable(_priv_fn):
+            result.private = bool(_priv_fn(result, args, ctx))
+        elif not result.private and getattr(tool, "private", False):
+            result.private = (result.status == "ok"
+                              or result.result is not None
+                              or bool(result.images))
         return result
 
     def _is_cloud_call(self, name: str, args: dict,

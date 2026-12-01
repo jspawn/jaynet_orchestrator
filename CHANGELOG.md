@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.56.2 — 2026-12-01
+
+- **Lexical guard precision:** `just_reply` and `plan_gate` now strip harness
+  `[Project: ...]` preambles and inlined attachment blocks before matching,
+  `just_reply` matches keywords on word boundaries, and `plan_gate` skips
+  discretionary auto-architect on explicit skill workflows (`j-space`, etc.).
+- **Vision routing & timeout:** `llm.call(images=...)` falls back to `local-vision`
+  when a local override points at a text-only slot, and applies `vision_timeout_s`
+  to all local multimodal calls (including explicit `model="local-vision"`).
+- **Privacy taint hygiene:** bare failed/timed-out tool results no longer taint
+  `private_taint`, and sandboxed `code.run` / `code.check` executions stay
+  untainted when the run starts with no private files, attachments, or prior taint.
+- **Wikimedia & allowlist UX:** `web.fetch` and `web.request` send a
+  Wikimedia-compliant User-Agent (with REST HTML fallback on Wikipedia 429s), and
+  `AllowlistGate` refusals name the run's declared tools when the set is small.
+- **Verification:** 3,067+ unit/regression tests pass, plus all static release gates.
+
 ## 1.56.1 — 2026-11-30
 
 - **Judge recovery:** retries after empty or truncated judge output disable local

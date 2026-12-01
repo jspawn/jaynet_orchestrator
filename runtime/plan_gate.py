@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .run_setup import strip_harness_framing
+
 
 @dataclass(frozen=True)
 class PlanDecision:
@@ -57,6 +59,10 @@ _MANDATORY_PATTERNS = (
     r"\bdelete\s+(?:the\s+)?(?:production|shared|database)\b",
     r"\b(?:run|execute|apply|perform)\s+(?:the\s+)?(?:data|schema)\s+migration\b",
 )
+_EXPLICIT_WORKFLOW_PATTERNS = (
+    r"\b(?:use|follow|run|load|apply)\s+(?:the\s+)?[a-z0-9][a-z0-9_-]*\s+skill\b",
+    r"\bj[- ]space\b",
+)
 
 
 def _hit(patterns: tuple[str, ...], message: str) -> str | None:
@@ -78,21 +84,26 @@ def choose_plan(user_message, *, mode: str = "auto", threshold: int = 4) -> Plan
         return _DIRECT
     if mode == "plan":
         return PlanDecision("plan", "user selected plan mode")
-    if _hit(_READ_ONLY_PREFIXES, user_message):
+    text = strip_harness_framing(user_message)
+    if not text.strip():
         return _DIRECT
-    risky = _hit(_MANDATORY_PATTERNS, user_message)
+    if _hit(_READ_ONLY_PREFIXES, text):
+        return _DIRECT
+    risky = _hit(_MANDATORY_PATTERNS, text)
     if risky:
         return PlanDecision("plan", f"risky/outward-facing request: {risky}", True)
     if mode == "direct":
         return _DIRECT
     if mode != "auto" or not threshold:
         return _DIRECT
-    planned = _hit(_PLAN_PATTERNS, user_message)
-    if not planned and _hit(_TECHNICAL_CONTEXT, user_message):
-        planned = _hit((_GENERIC_PLAN_PATTERN,), user_message)
+    if _hit(_EXPLICIT_WORKFLOW_PATTERNS, text):
+        return _DIRECT
+    planned = _hit(_PLAN_PATTERNS, text)
+    if not planned and _hit(_TECHNICAL_CONTEXT, text):
+        planned = _hit((_GENERIC_PLAN_PATTERN,), text)
     if planned:
         return PlanDecision("plan", f"explicit plan request: {planned}")
-    complex_ = _hit(_COMPLEX_PATTERNS, user_message)
+    complex_ = _hit(_COMPLEX_PATTERNS, text)
     if complex_:
         return PlanDecision("execute", f"complex implementation: {complex_}")
     return _DIRECT

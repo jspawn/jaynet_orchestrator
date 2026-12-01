@@ -12,9 +12,42 @@ defaults moved IN here and loop.py imports them back.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .budget import Budget
+
+_PROJECT_PREAMBLE_RE = re.compile(
+    r"\A\[Project:[^\n]*\]\n"
+    r"Your fs\.\* and code\.\* tools are already rooted in this project's files"
+    r".*?\n\n",
+    re.DOTALL,
+)
+_INLINE_ATTACHMENT_RE = re.compile(
+    r"^[ \t]*--- begin [^\n]+ ---\n.*?^[ \t]*--- end [^\n]+ ---[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def strip_harness_framing(message: str) -> str:
+    """Return only the user-authored request text for lexical guard checks.
+
+    Removes the harness-prepended ``[Project: ...]`` file-tree preamble and
+    untrusted inlined attachment bodies (``--- begin ... ---`` ... ``--- end
+    ... ---``) so project names and hostile attachment text cannot arm
+    lexical triggers like ``just_reply`` or ``plan_gate``.
+    """
+    text = _PROJECT_PREAMBLE_RE.sub("", message, count=1)
+    return _INLINE_ATTACHMENT_RE.sub("", text)
+
+
+def _kw_match(keyword: str, text_lower: str) -> bool:
+    kw = keyword.lower()
+    if not kw:
+        return False
+    left = r"\b" if kw[0].isalnum() else ""
+    right = r"\b" if kw[-1].isalnum() else ""
+    return bool(re.search(left + re.escape(kw) + right, text_lower))
 
 # Just-reply bounce (agent.just_reply_check): compute/fresh-data markers in
 # the request + a final answer with ZERO tool calls in the run → bounce once
@@ -240,10 +273,11 @@ class RunSettings:
 
     def just_reply_armed(self, user_message, depth: int) -> bool:
         """Whether the just-reply bounce starts armed for this run."""
-        return (self.just_reply_check and depth == 0
-                and isinstance(user_message, str)
-                and any(k in user_message.lower()
-                        for k in self.just_reply_keywords))
+        if not (self.just_reply_check and depth == 0
+                and isinstance(user_message, str)):
+            return False
+        text = strip_harness_framing(user_message).lower()
+        return any(_kw_match(k, text) for k in self.just_reply_keywords)
 
 
 def parse_run_settings(config: dict, *, run_overrides: dict | None,

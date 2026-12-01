@@ -60,15 +60,54 @@ def video_host(hostname: str) -> str | None:
     return next((v for v in _VIDEO_HOSTS if h == v or h.endswith("." + v)),
                 None)
 # A plain "Orchestrator/1.0" UA with httpx's default Accept gets 406/blocked by
-# WAF-fronted sites (myswitzerland.com, …), so all outbound calls pose as a
-# regular browser.
+# WAF-fronted sites (myswitzerland.com, …), so general outbound calls pose as a
+# regular browser. Wikimedia's edge does the opposite and aggressively 429s
+# generic browser UAs on automated traffic — give Wikimedia domains a
+# policy-compliant descriptive User-Agent (and a REST HTML fallback on 429).
 _UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
        "Chrome/126.0.0.0 Safari/537.36")
+_WIKIMEDIA_UA = (
+    "JayNetOrchestrator/1.0 (https://github.com/jaynet-orchestrator; "
+    "research assistant) httpx"
+)
+_WIKIMEDIA_HOSTS = (
+    "wikipedia.org", "wikimedia.org", "wiktionary.org", "wikiquote.org",
+    "wikibooks.org", "wikisource.org", "wikinews.org", "wikiversity.org",
+    "wikivoyage.org", "wikidata.org", "mediawiki.org",
+)
 _FETCH_HEADERS = {
     "User-Agent": _UA,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+
+def is_wikimedia_host(host: str) -> bool:
+    h = (host or "").rstrip(".").lower()
+    return any(h == d or h.endswith("." + d) for d in _WIKIMEDIA_HOSTS)
+
+
+def default_ua_for(url: str) -> str:
+    return _WIKIMEDIA_UA if is_wikimedia_host(urlparse(url).hostname or "") else _UA
+
+
+def fetch_headers_for(url: str) -> dict[str, str]:
+    ua = default_ua_for(url)
+    return _FETCH_HEADERS if ua == _UA else {**_FETCH_HEADERS, "User-Agent": ua}
+
+
+def _wikimedia_rest_url(url: str) -> str | None:
+    """Map a Wikipedia /wiki/<Title> URL to its Wikimedia REST HTML endpoint."""
+    p = urlparse(url)
+    host = (p.hostname or "").lower()
+    if not host.endswith(".wikipedia.org") or not p.path.startswith("/wiki/"):
+        return None
+    title = p.path[len("/wiki/"):].strip("/")
+    if not title:
+        return None
+    if host.endswith(".m.wikipedia.org"):
+        host = host[:-len(".m.wikipedia.org")] + ".wikipedia.org"
+    return f"https://{host}/api/rest_v1/page/html/{title}"
 # Per-status recovery hints so the model doesn't guess URL variants or retry
 # dead ends (a flagged run looped on plani.ch 404s this way).
 _STATUS_HINTS = {
@@ -512,11 +551,18 @@ class WebFetch(Tool):
             return ToolResult(status="error", result=None, error=str(e))
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
-            hint = _STATUS_HINTS.get(code)
-            error = f"fetch failed: HTTP {code} for {url}"
-            if hint:
-                error += f" — {hint}"
-            return ToolResult(status="error", result=None, error=error)
+            rest_url = _wikimedia_rest_url(url) if code == 429 else None
+            if rest_url:
+                try:
+                    html = await self._fetch_direct(rest_url, timeout)
+                except Exception:
+                    rest_url = None
+            if not rest_url:
+                hint = _STATUS_HINTS.get(code)
+                error = f"fetch failed: HTTP {code} for {url}"
+                if hint:
+                    error += f" — {hint}"
+                return ToolResult(status="error", result=None, error=error)
         except Exception as e:
             return ToolResult(status="error", result=None,
                               error=f"fetch failed: {type(e).__name__}: {e}")
@@ -556,7 +602,8 @@ class WebFetch(Tool):
         content_type = ""
         # Redirects are followed by hand: every hop is re-checked against the
         # SSRF guard, so a public URL can't 302 us into loopback/metadata.
-        async with httpx.AsyncClient(timeout=timeout, headers=_FETCH_HEADERS) as client:
+        async with httpx.AsyncClient(
+                timeout=timeout, headers=fetch_headers_for(url)) as client:
             for _ in range(_MAX_REDIRECTS + 1):
                 host = urlparse(url).hostname or ""
                 reason = await ssrf_refusal(host)

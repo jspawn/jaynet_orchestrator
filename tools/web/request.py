@@ -32,8 +32,8 @@ from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, w
 from tools.web.search_fetch import (
     _BINARY_RESPONSE_ERROR,
     _MAX_REDIRECTS,
-    _UA,
     SsrfRefused,
+    default_ua_for,
     is_binary_response,
     refusal_text,
     ssrf_refusal,
@@ -221,9 +221,9 @@ class WebRequest(Tool):
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error=f"invalid save_path: {e}")
 
-        headers = {"User-Agent": _UA}
-        for k, v in (args.get("headers") or {}).items():
-            headers[str(k)] = str(v)
+        headers = {str(k): str(v) for k, v in (args.get("headers") or {}).items()}
+        if not any(k.lower() == "user-agent" for k in headers):
+            headers["User-Agent"] = default_ua_for(url)
         sensitive_request = _sensitive_request(method, headers)
 
         kwargs: dict = {"headers": headers}

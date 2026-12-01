@@ -11,6 +11,36 @@ loop guard, …).
 
 ## Open
 
+### Occamy W4A8 Saber pack & GPU benchmark — deferred 2026-11-30
+
+The earlier BF16/FP8 Occamy Saber packs were scrapped (decode sat around ~50 tok/s
+vs llama.cpp 100+ tok/s). Plan to build an **Occamy W4A8** pack later so the 35B/3B
+active MoE runs with full RDNA4 bandwidth efficiency.
+
+Occamy Tier 1 decode optimizations are already landed in `/srv/saber-jaynet-dev`
+(`v0.9.0`, CPU-tested and built): exact-size split-K memsets, one-time constant
+tables + batched async `PinnedBuf` staging, 6-byte signed-BF16 `pick()`,
+`saber_device_row_bf16` top-64 device seam with zero-recompute dense fallback,
+per-slot `M=1` HIP Graph capture/replay (`--no-capture` opt-out), `cached_tokens`
+reporting, and `--chat-template` override. Once an Occamy W4A8 pack is built, run
+eager (`--no-capture`) vs HIP-graph parity and throughput benchmarks on GPUs 0,1.
+
+### Saber upstream sync — deferred 2026-11-28
+
+Review [upstream `1da2766...1df5955`](https://github.com/GGZ14/saber-engine/compare/1da2766...1df5955)
+(nine commits) for `/srv/saber-jaynet-dev` when the current model work has a
+safe checkpoint. Main value: Inkling TP1 views, its optional 1.3 GB DFlash2
+drafter (+12.9% single-stream, +66–79% at 32K context), split-key long-context
+attention and faster prefill; also the shared speculative stop-string fix for
+correct returned IDs/usage/logprobs and per-request `timings` telemetry. NARI3
+is only a Qwen3.8 27B pack option, not a DaisyRose improvement.
+
+Expect nine overlapping files, notably Inkling serving and shared OpenAI
+protocol/server code; preserve the local parser, cache telemetry, native
+launchers and documented compatibility adjustments. Do not fetch/rebase over
+uncommitted work. Rebuild changed kernels through `saber-kbuild --host`, then
+run host tests and real GPU acceptance before any preset reassignment.
+
 ### Gemini audit 2026-10-14 — deferred items
 
 From `/srv/orch-dev-audits/gemini4_quality_audit_14102026.md`. Most of its

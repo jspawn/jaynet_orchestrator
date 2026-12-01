@@ -368,6 +368,31 @@ class CodeRun(Tool):
                 return False
         return host_gated
 
+    def result_is_private(self, result: ToolResult, args: dict,
+                          ctx: ToolContext) -> bool:
+        """Keep sandboxed scratch computation untainted when no private files exist.
+
+        Fail-closed: stays private whenever the run has private files, prior
+        taint, an eval container, an explicit ``privacy.private_tool_namespaces``
+        override for ``code``, or an unsandboxed execution.
+        """
+        if not super().result_is_private(result, args, ctx):
+            return False
+        if result.private:
+            return True
+        extra_priv = set(((ctx.config or {}).get("privacy") or {})
+                         .get("private_tool_namespaces") or ())
+        if "code" in extra_priv:
+            return True
+        if (getattr(ctx, "has_private_files", True)
+                or getattr(ctx, "private_taint", False)
+                or _container_cfg(_code_cfg(ctx)) is not None):
+            return True
+        payload = result.result if isinstance(result.result, dict) else {}
+        sandboxed = (payload.get("sandboxed") is True
+                     or payload.get("sandbox") == "devbox")
+        return not sandboxed
+
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         code_cfg = _code_cfg(ctx)
         language = str(args.get("language") or "bash")
@@ -826,6 +851,7 @@ class CodeRun(Tool):
                 "stderr": err[-_ERR_CAP:] if err else "",
                 "exit_code": rc,
                 "ok": rc == 0 and not timed_out,
+                "sandboxed": bool(cmd and cmd[0] == "firejail"),
                 **({"out_dir": str(out_dir), "written_files": artifacts}
                    if out_dir else {}),
                 **stream_files,

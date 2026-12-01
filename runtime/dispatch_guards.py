@@ -641,9 +641,15 @@ class AllowlistGate(DispatchGate):
         name = plan["name"]
         if rs.allowed is None or name in rs.allowed:
             return False
+        error = f"tool '{name}' is not permitted in this run"
+        if rs.allowed:
+            if len(rs.allowed) <= 15:
+                error += (f" — use one of the declared tools instead: "
+                          f"{', '.join(sorted(rs.allowed))}")
+            else:
+                error += " — use only the tools declared in this run"
         plan["result"] = ToolResult(
-            status="error", result=None, tool_name=name,
-            error=f"tool '{name}' is not permitted in this run")
+            status="error", result=None, tool_name=name, error=error)
         return True
 
 
