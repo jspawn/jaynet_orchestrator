@@ -90,6 +90,21 @@ async def _progress(ctx: ToolContext, label: str, *, ok: bool | None = None) -> 
         pass  # the feed is cosmetic — never break a delegation over it
 
 
+async def _confirm_swapped_preset(config: dict, plan: dict) -> dict | None:
+    """Confirm a swapped preset is live, including when specialist boot slots are empty."""
+    from tools.model.catalog import _live_routes, live_preset, live_slot
+    if plan.get("brain"):
+        return await live_slot(config, slot="brain")
+    preset = str(plan.get("preset") or "")
+    current = next(
+        (r for r in await _live_routes(config) if r.get("preset") == preset),
+        None,
+    )
+    if current is not None:
+        return current
+    return await live_preset(config, preset)
+
+
 async def _generation_probe(preset: dict, served_model: str,
                             wait_s: float) -> str | None:
     """Require one tiny generation directly from the swapped backend.
@@ -790,12 +805,7 @@ class SpecialistDelegate(Tool):
                     confirmed = None
                     poll_delay = 0.5
                     while time.monotonic() < deadline:
-                        if plan.get("brain"):
-                            current = await live_slot(run.ctx.config, slot="brain")
-                        else:
-                            current = next(
-                                (r for r in await _live_routes(run.ctx.config)
-                                 if r.get("preset") == plan["preset"]), None)
+                        current = await _confirm_swapped_preset(run.ctx.config, plan)
                         if current:
                             strengths = current.get("strengths") or []
                             if plan.get("brain") or (plan.get("allround")

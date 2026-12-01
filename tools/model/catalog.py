@@ -475,6 +475,33 @@ async def live_slot(config: dict, gpu: str | None = None,
     return result
 
 
+async def live_preset(config: dict, preset_name: str) -> dict | None:
+    """Probe one catalog preset's own endpoint directly (no boot-slot gate).
+
+    Used after swapping in a specialist while specialist boot slots are empty
+    (live_slot skips empty slots by design). Never caches failures or raises;
+    returns {preset, serving, strengths, alias} when the endpoint answers with
+    a matching served_id, else None.
+    """
+    presets = ((config.get("models") or {}).get("presets") or {})
+    p = presets.get(preset_name)
+    if not isinstance(p, dict) or not (p.get("port") or (p.get("remote_host") or "").strip()):
+        return None
+    try:
+        from runtime.preset_store import remote_key
+        mids = await S.query_model_ids(_probe_base(p), api_key=remote_key(p))
+        if not mids:
+            return None
+        hit = _match_served(mids, p)
+        if hit:
+            return {"preset": preset_name, "serving": hit,
+                    "strengths": list(p.get("strengths") or []),
+                    "alias": p.get("alias")}
+    except Exception:
+        return None
+    return None
+
+
 async def _wait_freed(ctx: ToolContext, port: int, gpus,
                       free_before) -> None:
     """After a stop: wait for the port to close, then for the driver to

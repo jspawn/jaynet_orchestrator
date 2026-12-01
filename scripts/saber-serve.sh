@@ -64,6 +64,9 @@ if [[ "$RUNTIME" != container && -x "$NATIVE_LAUNCHER" ]]; then
     trap cleanup_native EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
+    # Raise the soft NOFILE limit (systemd defaults to 1024 soft / 524288 hard;
+    # multi-shard Saber models like Flash-Next's 131-shard checkpoint exceed 1024).
+    ulimit -Sn 65536 2>/dev/null || true
     # A separate process group lets us interrupt both TP ranks without also
     # signaling this lifecycle wrapper or an unrelated server. Async shells
     # inherit SIGINT as ignored, so Python restores the default before exec.

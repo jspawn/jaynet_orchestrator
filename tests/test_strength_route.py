@@ -650,3 +650,75 @@ def test_delegate_first_swap_shared_alias_uses_exact_target(monkeypatch):
     result = asyncio.run(SpecialistDelegate().execute({"task": "write code"}, ctx))
     assert result.status == "ok", result.error
     assert ctx.spawn_calls[0]["model"] == "local-preset-saber"
+
+
+def test_delegate_swap_confirms_when_specialist_boot_slots_are_empty(monkeypatch):
+    """When specialist/specialist2/specialist3 boot slots are empty, live_slot
+    returns None by design; post-swap confirmation must still probe the swapped
+    preset's own endpoint directly so a healthy swap doesn't time out."""
+    cfg = {
+        "models": {
+            "slots": {
+                "brain": "occamy-w4a8",
+                "specialist": "",
+                "specialist2": "",
+                "specialist3": "",
+            },
+            "presets": {
+                "kolibri": {
+                    "alias": "local-specialist",
+                    "port": 8080,
+                    "served_id": "kolibri-1-saber-tp2",
+                    "strengths": ["coding"],
+                },
+                "occamy-w4a8": {
+                    "alias": "local-orchestrator",
+                    "port": 8090,
+                    "served_id": "occamy-w4a8-saber-tp2",
+                    "strengths": ["reasoning"],
+                },
+            },
+        },
+        "tools": {"code": {"delegate": {"swap_wait_s": 0.05}}},
+    }
+    state = {"kolibri_up": False}
+    evicted = [{"kind": "slot", "slot": "brain", "preset": "occamy-w4a8"}]
+
+    async def fake_query(base, api_key=None):
+        if base == "http://127.0.0.1:8080" and state["kolibri_up"]:
+            return ["kolibri-1-saber-tp2"]
+        if base == "http://127.0.0.1:8090" and not state["kolibri_up"]:
+            return ["occamy-w4a8-saber-tp2"]
+        return []
+
+    class _FakeModelUse:
+        async def execute(self, args, ctx):
+            assert args["preset"] == "kolibri"
+            state["kolibri_up"] = True
+            return ToolResult(status="ok", tool_name="model.use",
+                              result={"status": "running", "evicted": evicted})
+
+    restored = []
+
+    async def fake_restore(ctx, records):
+        restored.append(records)
+        state["kolibri_up"] = False
+        return ["restored occamy-w4a8"]
+
+    probes = []
+
+    async def fake_probe(preset, served, wait_s):
+        probes.append((preset.get("served_id"), served))
+        return None
+
+    monkeypatch.setattr(catalog.S, "query_model_ids", fake_query)
+    monkeypatch.setattr(catalog, "ModelUse", _FakeModelUse)
+    monkeypatch.setattr(catalog, "restore_evicted", fake_restore)
+    monkeypatch.setattr("tools.specialist.delegate._generation_probe", fake_probe)
+    ctx = _Ctx(cfg)
+    result = asyncio.run(SpecialistDelegate().execute(
+        {"task": "write code", "strength": "coding"}, ctx))
+    assert result.status == "ok", result.error
+    assert probes == [("kolibri-1-saber-tp2", "kolibri-1-saber-tp2")]
+    assert ctx.spawn_calls[0]["model"] == "local-specialist"
+    assert restored == [evicted]
