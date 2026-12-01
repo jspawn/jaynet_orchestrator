@@ -18,10 +18,47 @@ from tools.model import catalog as model_catalog
 
 CHAT_ALIAS = "local-chat"
 
+# Pure agent-orchestration plumbing tools omitted from the INITIAL Chat Mode
+# schema so conversational models don't hallucinate badges, working notes, or
+# delegation ceremonies on casual turns. Nothing is disabled — every tool
+# remains discoverable and loadable on demand via `tools.load`.
+CHAT_INITIAL_OMIT = frozenset({
+    "run.badge",
+    "note.set",
+    "todos",
+    "architect",
+    "deliver.files",
+    "specialist.delegate",
+    "code.delegate",
+    "agent.spawn",
+    "agent.fanout",
+    "council.vote",
+    "council.debate",
+})
+
 
 def is_chat_mode(run_overrides: dict | None) -> bool:
     """True when a run is executing in conversational Chat Mode."""
     return bool((run_overrides or {}).get("chat_mode"))
+
+
+def filter_chat_tools(allowed: list[str] | None, *, chat_mode: bool,
+                      explicit: bool = False,
+                      registry=None,
+                      disabled: set[str] | frozenset[str] | None = None
+                      ) -> list[str] | None:
+    """Keep Chat Mode's initial tool schema focused on conversational +
+    discovery tools (`tools.load`, `skill.load`, `web.*`, `memory.*`, etc.)
+    while leaving every tool discoverable via `tools.load`."""
+    if not chat_mode or explicit:
+        return allowed
+    if allowed is None:
+        if registry is None:
+            return None
+        dis = disabled or frozenset()
+        return [t.name for t in registry.all()
+                if t.name not in dis and t.name not in CHAT_INITIAL_OMIT]
+    return [name for name in allowed if name not in CHAT_INITIAL_OMIT]
 
 
 def chat_candidates(config: dict) -> list[dict]:

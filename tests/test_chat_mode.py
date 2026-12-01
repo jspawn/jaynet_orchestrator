@@ -23,6 +23,15 @@ class _DummyTool(Tool):
         return ToolResult(status="ok", tool_name=self.name, result={"loaded": []})
 
 
+class _BadgeTool(Tool):
+    name = "run.badge"
+    description = "set j-space badge"
+    parameters = {"type": "object", "properties": {}}
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        return ToolResult(status="ok", tool_name=self.name, result={})
+
+
 def _sample_config():
     return {
         "orchestrator": {
@@ -103,6 +112,7 @@ async def test_local_chat_excluded_from_specialist_strength_plans(monkeypatch):
 async def test_chat_mode_loop_uses_chat_prompt_and_keeps_tools(tmp_path):
     reg = ToolRegistry(tmp_path)
     reg._tools["tools.load"] = _DummyTool()
+    reg._tools["run.badge"] = _BadgeTool()
     captured: dict = {}
 
     class _FakeRuntime(AgentRuntime):
@@ -110,7 +120,8 @@ async def test_chat_mode_loop_uses_chat_prompt_and_keeps_tools(tmp_path):
             self.config = {
                 "orchestrator": {"model": "local-orchestrator"},
                 "tools": {"code": {"brain_mode": "dispatch"}},
-                "agent": {"output_spec_gate": True, "exactness_gate": True},
+                "agent": {"output_spec_gate": True, "exactness_gate": True,
+                          "anchor": {"budget": True}},
                 "architect": {"threshold": 2, "mode": "auto"},
                 "budgets": {"max_iterations": 4, "max_cost_usd": 1.0,
                             "max_total_tokens": 50000, "max_wall_clock_s": 0},
@@ -126,7 +137,7 @@ async def test_chat_mode_loop_uses_chat_prompt_and_keeps_tools(tmp_path):
             self.dispatch_prompt = "DISPATCH_PROMPT_MARKER"
             self.chat_prompt = "CHAT_MODE_PROMPT_MARKER"
             self.skills = {}
-            self.skill_catalog = ""
+            self.skill_catalog = "SKILL_CATALOG_JSPACE_MARKER"
             self.cost_table = {}
             self.vision_enabled = False
             self._local_aliases = frozenset({"local-orchestrator", "local-chat"})
@@ -139,6 +150,7 @@ async def test_chat_mode_loop_uses_chat_prompt_and_keeps_tools(tmp_path):
 
         async def _model_turn(self, messages, tools_schema, *, model, **kw):
             captured["model"] = model
+            captured["messages"] = messages
             captured["system"] = messages[0]["content"]
             captured["tools"] = [t["function"]["name"] for t in tools_schema]
             return {
@@ -160,8 +172,13 @@ async def test_chat_mode_loop_uses_chat_prompt_and_keeps_tools(tmp_path):
     assert "CHAT_MODE_PROMPT_MARKER" in captured["system"]
     assert "GATE_PROMPT_MARKER" not in captured["system"]
     assert "DISPATCH_PROMPT_MARKER" not in captured["system"]
+    assert "SKILL_CATALOG_JSPACE_MARKER" not in captured["system"]
     assert "Complexity gate" not in captured["system"]
+    all_sys = "\n".join(str(m.get("content") or "") for m in captured["messages"] if m.get("role") == "system")
+    assert "Your workspace" not in all_sys
+    assert "budget: iteration" not in all_sys
     assert "tools.load" in captured["tools"]
+    assert "run.badge" not in captured["tools"]
 
 
 @pytest.mark.asyncio
@@ -277,6 +294,34 @@ async def test_web_chat_mode_endpoints_and_chat_dispatch(web_app, web_client, re
         r_off = await c.post("/api/chat/mode", json={"mode": "orch"})
         assert r_off.status_code == 200
         assert r_off.json()["mode"] == "orch"
+
+
+def test_profile_for_local_chat_skips_archived_and_respects_order():
+    from runtime.preset_store import profile_for
+    cfg = {
+        "models": {
+            "presets": {
+                "old-chat": {
+                    "alias": "local-chat", "archived": True,
+                    "profile": {"system_first": False, "sampling": {"temperature": 0.9}},
+                },
+                "active-chat": {
+                    "alias": "local-chat", "archived": False,
+                    "profile": {"system_first": True, "think_strip": "none",
+                                "sampling": {"temperature": 0.45}},
+                },
+                "backup-chat": {
+                    "alias": "local-chat", "archived": False,
+                    "profile": {"system_first": False, "sampling": {"temperature": 0.8}},
+                },
+            },
+            "slots": {"brain": "brain-a"},
+        }
+    }
+    prof = profile_for(cfg, "local-chat")
+    assert prof["system_first"] is True
+    assert prof["think_strip"] == "none"
+    assert prof["sampling"]["temperature"] == 0.45
 
 
 def test_chat_ui_mode_toggle_and_cli_ergonomics():

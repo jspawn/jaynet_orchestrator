@@ -1292,8 +1292,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # specialist present, swap code.run/execute/patch for code.check —
         # implementation routes through specialist.delegate mechanically. The same
         # predicate also bars tools.load from re-adding them mid-run.
+        from runtime.chat_mode import filter_chat_tools as _filter_chat_tools
         from runtime.chat_mode import is_chat_mode as _is_chat_mode
         _chat_mode = _is_chat_mode(_ro)
+        rs.allowed = _filter_chat_tools(
+            rs.allowed, chat_mode=_chat_mode, explicit=tools is not None,
+            registry=self.registry, disabled=disabled_tools)
         brain_gate = _brain_gate_active(run_config, depth, chat_mode=_chat_mode)
         dispatch_gate = _brain_dispatch_active(run_config, depth, chat_mode=_chat_mode)
         rs.allowed = _brain_code_gate(run_config, self.registry, rs.allowed,
@@ -2456,7 +2460,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # notes in model_client._system_first_messages.
         if extra_system:
             rs.messages.append({"role": "system", "content": extra_system.strip()})
-        if work_root:
+        from runtime.chat_mode import is_chat_mode as _is_chat_mode
+        _skip_ws = (_is_chat_mode(st.run_overrides) and not images
+                    and not (isinstance(user_message, str)
+                             and ("[Project:" in user_message
+                                  or "[Attached files" in user_message)))
+        if work_root and not _skip_ws:
             from runtime.paths import HOME as _ORCH_HOME
             rs.messages.append({"role": "system", "content": (
                 f"— Your workspace —\nYour files this run live under `{work_root}`. "
@@ -2637,8 +2646,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Per-run skill exclusion (eval A/B benchmark variants): the catalog
         # is re-rendered without the excluded skills; skill.load also refuses
         # them (ctx.disabled_skills). The cached full catalog is untouched.
+        # In Chat Mode we omit the full 30+ agent-skill catalog so greetings
+        # don't drown in j-space/tdd/fable doctrine; skill.load stays available.
         _ds = set((run_overrides or {}).get("disabled_skills") or [])
-        if _ds:
+        if chat_mode:
+            pass
+        elif _ds:
             system_content += "\n\n" + render_catalog(
                 {k: v for k, v in self.skills.items() if k not in _ds})
         elif self.skill_catalog:

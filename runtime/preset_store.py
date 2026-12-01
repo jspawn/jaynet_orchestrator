@@ -294,11 +294,16 @@ def profile_for(config: dict, alias: str | None) -> dict:
             p = resolve_slot(config, "brain")
         prof = p.get("profile")
         return prof if isinstance(prof, dict) else {}
+    fallback: dict | None = None
     for p in presets.values():
         if isinstance(p, dict) and p.get("alias") == alias:
             prof = p.get("profile")
-            return prof if isinstance(prof, dict) else {}
-    return {}
+            clean = prof if isinstance(prof, dict) else {}
+            if not p.get("archived"):
+                return clean
+            if fallback is None:
+                fallback = clean
+    return fallback or {}
 
 
 def _clean_api_key_env(v, strict: bool = True) -> str | None:

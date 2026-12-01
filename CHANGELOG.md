@@ -5,6 +5,24 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.1 — 2026-12-01
+
+- **Chat Mode conversational hygiene (`runtime/chat_mode.py`, `runtime/loop.py`,
+  `runtime/run_setup.py`, `runtime/prewarm.py`):** fixes Chat Mode models
+  (such as Helcyon Solara 2 / Ministral-3) echoing orchestration ceremony on
+  casual turns by disabling `budget: iteration N/M` trailing system anchors,
+  omitting the full 34-skill `skill_catalog` and the `— Your workspace —` note
+  when no project/files/images are attached, and filtering pure orchestration
+  plumbing (`run.badge`, `note.set`, `todos`, `architect`, `deliver.files`,
+  `specialist.delegate`, `code.delegate`, `agent.spawn`, `agent.fanout`,
+  `council.*`) out of the initial Chat Mode tool schema (matching prewarm)
+  while keeping every tool and skill discoverable on demand via `tools.load`
+  and `skill.load`.
+- **Active `local-chat` profile lookup (`runtime/preset_store.py`):**
+  `profile_for()` now skips archived presets when resolving non-slot aliases
+  like `local-chat`, so `profile.system_first`, `profile.think_strip`, and
+  `profile.sampling` follow the active top-priority catalog entry.
+
 ## 1.58.0 — 2026-12-01
 
 - **Orch mode vs. Chat mode (`local-chat` alias):** replaces the chat header's

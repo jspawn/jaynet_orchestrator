@@ -445,7 +445,8 @@ def parse_run_settings(config: dict, *, run_overrides: dict | None,
     todos_reinject = _anchor_choice(_anchor.get("todos_reinject", "compaction"))
     if todos_reinject not in ("compaction", "trailing", "system", "off"):
         todos_reinject = "compaction"
-    anchor_budget = bool(_anchor.get("budget", True))
+    from runtime.chat_mode import is_chat_mode as _is_chat_mode
+    anchor_budget = False if _is_chat_mode(_ro) else bool(_anchor.get("budget", True))
     _sf = _ag.get("state_file", {}) or {}
     state_file_enabled = bool(_sf.get("enabled", False))
     state_max_chars = _int(_sf.get("max_chars", 8000) or 8000, 8000)

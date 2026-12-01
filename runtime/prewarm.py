@@ -45,9 +45,13 @@ async def prepare_turn(runtime, *, model: str, think: bool,
         }
         # Match runtime.run's role policy and defense in depth.
         disabled |= admin_names
+    from runtime.chat_mode import filter_chat_tools
     tool_mode = profile_for(run_config, model).get("tool_selection")
     allowed = runtime.selector.select("", requested=requested, disabled=disabled,
                                       mode=tool_mode)
+    allowed = filter_chat_tools(allowed, chat_mode=chat_mode,
+                                explicit=requested is not None,
+                                registry=runtime.registry, disabled=disabled)
     brain_gate = _brain_gate_active(run_config, 0, chat_mode=chat_mode)
     dispatch_gate = _brain_dispatch_active(run_config, 0, chat_mode=chat_mode)
     allowed = _brain_code_gate(run_config, runtime.registry, allowed, 0,
