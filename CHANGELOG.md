@@ -5,6 +5,30 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.3 — 2026-12-02
+
+- **Exclude deterministic (`judge: off`) checks from `avg_score`
+  (`runtime/eval_runner.py`, `runtime/eval_store.py`):** `case.judge is False`
+  now records `score: None` (instead of 0–1 values mixed into the 0–10 rubric
+  scale), and all `EvalStore` score aggregates (`kpis`, `per_case_stats`,
+  `series`, `compare`, `compare_brains`, `trend`) automatically exclude legacy
+  `judge_model = 'none (judge: off)'` rows so historical BFCL runs no longer
+  drag down `avg_score` or the daily score trend line.
+- **Multi-brain filter & persistent Results/Details filter bar
+  (`runtime/eval_store.py`, `web/routes_eval.py`, `web/static/admin.html`,
+  `web/static/admin.js`, `web/static/admin.css`):** `/api/admin/evals/{stats,
+  trend,results}` now accept comma-separated brain labels (`brain=a,b,c`) so
+  multiple configurations of the same brain can be tracked together; the admin
+  UI replaces the single `<select>` with a searchable multi-brain checkbox
+  picker + removable chips inside a shared `#evFilterBar` that stays visible
+  and synced across both **Eval → Results** and **Eval → Result Details**.
+- **Judge model visibility (`runtime/eval_store.py`, `web/static/admin.html`,
+  `web/static/admin.js`, `config/runtime.yaml`, `docs/my-setup.md`):** surfaces
+  `Brain` and `Judge` columns in the Results ledger, displays active judge
+  model(s) in the filter bar (warning when a selected window mixes multiple
+  judges, e.g. `deepseek-v4.1-flash` + `glm-5.2`), and updates stale `glm-5.2`
+  eval-judge comments/docs.
+
 ## 1.58.2 — 2026-12-02
 
 - **AllowlistGate neutral refusal & stub-run iteration cap

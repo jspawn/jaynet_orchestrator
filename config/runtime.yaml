@@ -306,7 +306,7 @@ eval:
   benchmark_max_cost_usd: 10.00  # across ALL suites of one benchmark run
   judge_model: local-specialist  # grades transcripts; local-first default — set
                                  # a cloud model here when you want a stronger
-                                 # judge (live dev uses glm-5.2 via override)
+                                 # judge (live dev uses deepseek-v4.1-flash via override)
   driver_model: local-specialist # adaptive driver (writes follow-up probes)
   adaptive_max_turns: 6       # per adaptive scenario
   judge_temperature: 0.0      # benchmark trends must not wobble

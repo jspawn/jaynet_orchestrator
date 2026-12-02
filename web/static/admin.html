@@ -7,7 +7,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<link rel="stylesheet" href="/static/admin.css?v=4">
+<link rel="stylesheet" href="/static/admin.css?v=5">
 
 </head>
 <body>
@@ -854,11 +854,8 @@
   </div>
   </div>
 
-  <div class="subpane" id="sub-studio-results">
-  <div class="subgroup" id="evViewStats">
-  <section>
-    <h2>Statistics <button id="evStatsRefresh" style="float:right;font-weight:600">Refresh</button></h2>
-    <div class="row" style="margin-bottom:12px">
+  <section id="evFilterBar" class="ev-filter-bar" hidden>
+    <div class="row">
       <span class="muted" style="font-size:12px">window:</span>
       <span class="seg" id="evStatsWin">
         <button data-days="7">7 days</button>
@@ -866,10 +863,28 @@
         <button data-days="90">90 days</button>
         <button data-days="0">all time</button>
       </span>
-      <span class="muted" style="font-size:12px;margin-left:14px">brain:</span>
-      <select id="evStatsBrain" title="Default counts live runs only — benchmark reps never move these numbers. Pick a variant label to inspect its runs."></select>
+      <span class="muted" style="font-size:12px;margin-left:14px">brains:</span>
+      <span class="ev-brain-wrap" id="evBrainPicker">
+        <button type="button" id="evBrainBtn" title="Default counts live runs only — benchmark reps never move these numbers. Pick one or more brain labels to track how configs develop together.">default (live runs) ▾</button>
+        <div class="ev-brain-menu" id="evBrainMenu" hidden>
+          <div class="row" style="gap:6px">
+            <input type="text" id="evBrainSearch" placeholder="filter brains…" style="flex:1;min-width:140px">
+            <button type="button" id="evBrainClear" style="font-size:11.5px;padding:4px 8px">live only</button>
+          </div>
+          <div class="ev-brain-list" id="evBrainList"></div>
+        </div>
+      </span>
+      <span class="sp"></span>
       <span class="note" id="evStatsNote"></span>
+      <button id="evStatsRefresh" style="font-weight:600">Refresh</button>
     </div>
+    <div class="ev-brain-chips" id="evBrainChips"></div>
+  </section>
+
+  <div class="subpane" id="sub-studio-results">
+  <div class="subgroup" id="evViewStats">
+  <section>
+    <h2>Statistics</h2>
     <div class="grid" id="evKpis"></div>
   </section>
 
@@ -878,7 +893,7 @@
     <div id="evSeriesChart"></div>
     <div class="muted" style="font-size:11px;margin-top:6px">
       <span style="color:var(--ok)">—</span> pass rate % ·
-      <span style="color:var(--warn)">—</span> avg score ×10 shown as % · per local day</div>
+      <span style="color:var(--warn)">—</span> avg judged score ×10 shown as % (judge: off excluded) · per local day</div>
   </section>
   </div>
 
@@ -886,10 +901,10 @@
   <section>
     <h2>Results <button id="evRefreshResults" style="float:right;font-weight:600">Refresh</button></h2>
     <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
-      The results ledger — newest first. Select a case in Eval → Cases to filter
-      this view to it and see its pass-rate trend.</p>
+      The results ledger — newest first, scoped to the active window &amp; brain selection.
+      Select a case in Eval → Cases to filter further and see its pass-rate trend.</p>
     <div id="evTrend" class="muted" style="font-size:12px;margin:.2em 0 .8em"></div>
-    <table><thead><tr><th>When</th><th>Case</th><th>Pass</th><th>Score</th><th>Judge notes</th><th>Cost</th></tr></thead>
+    <table><thead><tr><th>When</th><th>Case</th><th>Brain</th><th>Pass</th><th>Score</th><th>Judge</th><th>Judge notes</th><th>Cost</th></tr></thead>
       <tbody id="evResultRows"></tbody></table>
   </section>
   </div>
@@ -1165,7 +1180,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=27"></script>
+<script src="/static/admin.js?v=28"></script>
 
 </body>
 </html>

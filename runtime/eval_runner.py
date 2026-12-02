@@ -2476,7 +2476,7 @@ async def _grade_case(ctx: _CaseRun) -> tuple[dict, list[str]]:
         # shape so _finalize_result is unchanged; empty classification means
         # no improvement proposals (there is no judge to classify with).
         judged: dict[str, Any] = {"pass": not check_failures,
-                  "score": 1.0 if not check_failures else 0.0,
+                  "score": None,
                   "notes": ("deterministic checks only (judge: off) — "
                             + ("; ".join(check_failures)[:400]
                                if check_failures else "all green")),

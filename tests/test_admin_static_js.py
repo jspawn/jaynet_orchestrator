@@ -109,6 +109,10 @@ def test_eval_pane_organization():
     details = _subpane(html, "sub-studio-details")
     assert (details.index("<h2>Tool telemetry") < details.index("<h2>Per case</h2>")
             < details.index("<h2>Period comparison</h2>"))
+    # Shared filter bar sits outside Results/Details subpanes so selection stays
+    # visible and synced across both subtabs.
+    assert 'id="evFilterBar"' in html and 'id="evBrainPicker"' in html
+    assert html.index('id="evFilterBar"') < html.index('id="sub-studio-results"')
 
 
 def test_hf_preset_suggestion_opens_visible_loaded_editor():

@@ -1637,8 +1637,12 @@ function tabVisible(top,sub){
   if(top==="studio"&&sub==="content"&&!_studio) loadStudio();
   if(top==="studio"&&sub==="connectors"&&!_conns) loadConnectors();
   if(top==="eval"&&sub==="eval"){ if(!_eval) loadEval(); else evalHandover(); }
-  if(top==="eval"&&sub==="results"){ loadEvalResults(); loadEvalStatsBrains(); loadEvalStats(); }
-  if(top==="eval"&&sub==="details") loadEvalStats();
+  const showEvFilter=top==="eval"&&(sub==="results"||sub==="details");
+  $("#evFilterBar").hidden=!showEvFilter;
+  if(!showEvFilter) $("#evBrainMenu").hidden=true;
+  if(showEvFilter){
+    loadEvalStatsBrains().then(()=>{ loadEvalStats(); if(sub==="results") loadEvalResults(); });
+  }
   if(top==="eval"&&sub==="proposals"){ loadEvalProposals(); loadBrainOverlays(); }
   if(top==="eval"&&sub==="experiments"){
     _evExpVisible=true;
@@ -3477,23 +3481,34 @@ async function pollEvalStatus(){
 }
 
 // -- results + trend --
+function _evBrainParam(){ return _evBrains.join(","); }
 async function loadEvalResults(){
-  const q=_evSel?("?test_id="+encodeURIComponent(_evSel)):"";
-  const d=await (await api("/api/admin/evals/results"+q)).json();
-  $("#evResultRows").innerHTML=(d.results||[]).map(r=>
-    "<tr><td class='muted'>"+new Date(r.ts*1000).toLocaleString()+"</td>"+
-    "<td>"+esc(r.test_id)+"</td>"+
-    "<td>"+(r.passed?"<span class='pill st up'>pass</span>":"<span class='pill st down'>fail</span>")+"</td>"+
-    "<td>"+(r.score!=null?r.score:"—")+"</td>"+
-    "<td class='muted' style='max-width:420px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' title='"+esc(r.judge_notes||"")+"'>"+esc((r.judge_notes||"").slice(0,120))+"</td>"+
-    "<td class='muted'>$"+(r.cost_usd||0).toFixed(4)+"</td></tr>"
-  ).join("") || '<tr><td colspan="6" class="muted">no results yet</td></tr>';
+  const qs=new URLSearchParams();
+  if(_evSel) qs.set("test_id",_evSel);
+  qs.set("days",String(_evDays));
+  const bp=_evBrainParam();
+  if(bp) qs.set("brain",bp);
+  const d=await (await api("/api/admin/evals/results?"+qs.toString())).json();
+  $("#evResultRows").innerHTML=(d.results||[]).map(r=>{
+    const det=(r.judge_model||"")==="none (judge: off)";
+    const sc=(r.score!=null&&!det)?Number(r.score).toFixed(1):"—";
+    return "<tr><td class='muted'>"+new Date(r.ts*1000).toLocaleString()+"</td>"+
+      "<td>"+esc(r.test_id)+"</td>"+
+      "<td class='muted' style='font-size:12px'>"+esc(r.brain||"—")+"</td>"+
+      "<td>"+(r.passed?"<span class='pill st up'>pass</span>":"<span class='pill st down'>fail</span>")+"</td>"+
+      "<td>"+sc+"</td>"+
+      "<td class='muted' style='font-size:12px'>"+esc(r.judge_model||"—")+"</td>"+
+      "<td class='muted' style='max-width:380px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' title='"+esc(r.judge_notes||"")+"'>"+esc((r.judge_notes||"").slice(0,120))+"</td>"+
+      "<td class='muted'>$"+(r.cost_usd||0).toFixed(4)+"</td></tr>";
+  }).join("") || '<tr><td colspan="8" class="muted">no results yet</td></tr>';
   loadEvalTrend();
 }
 async function loadEvalTrend(){
   const el=$("#evTrend");
   if(!_evSel){ el.textContent="select a case to see its pass-rate trend"; return; }
-  const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(_evSel))).json();
+  const bp=_evBrainParam();
+  const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(_evSel)+
+    (bp?"?brain="+encodeURIComponent(bp):""))).json();
   const t=d.trend||[];
   if(!t.length){ el.textContent="no runs recorded for '"+_evSel+"' yet"; return; }
   const pass=t.filter(x=>x.passed).length;
@@ -4112,17 +4127,59 @@ function loadBench(){
   loadBenchCompare(); loadStrengthMatrix(); evBmStatus();
 }
 
-// -- statistics view --
-let _evDays=30, _evStatOpen=null, _evBrain="";
+// -- statistics view (shared filter bar across Results & Result Details) --
+let _evDays=30, _evStatOpen=null, _evBrains=[], _evBrainAll=[];
+function renderEvalBrainPicker(){
+  const btn=$("#evBrainBtn"), list=$("#evBrainList"), chips=$("#evBrainChips");
+  const q=($("#evBrainSearch").value||"").trim().toLowerCase();
+  btn.textContent=_evBrains.length===0?"default (live runs) ▾"
+    :(_evBrains.length===1?_evBrains[0]+" ▾":_evBrains.length+" brains ▾");
+  const shown=_evBrainAll.filter(b=>!q||b.toLowerCase().includes(q));
+  list.innerHTML=shown.map(b=>{
+    const chk=_evBrains.includes(b)?" checked":"";
+    return "<label class='ev-brain-opt'><input type='checkbox' data-evb='"+esc(b)+"'"+chk+"><span>"+esc(b)+"</span></label>";
+  }).join("") || "<div class='muted' style='font-size:12px;padding:6px'>no matching brains</div>";
+  list.querySelectorAll("input[data-evb]").forEach(cb=>cb.onchange=()=>{
+    const b=cb.getAttribute("data-evb");
+    if(cb.checked){ if(!_evBrains.includes(b)) _evBrains.push(b); }
+    else _evBrains=_evBrains.filter(x=>x!==b);
+    renderEvalBrainPicker();
+    loadEvalStats(); loadEvalResults();
+  });
+  chips.innerHTML=_evBrains.map(b=>
+    "<span class='ev-chip'>"+esc(b)+"<button type='button' data-evrm='"+esc(b)+"' title='remove'>×</button></span>"
+  ).join("");
+  chips.querySelectorAll("button[data-evrm]").forEach(rm=>rm.onclick=()=>{
+    const b=rm.getAttribute("data-evrm");
+    _evBrains=_evBrains.filter(x=>x!==b);
+    renderEvalBrainPicker();
+    loadEvalStats(); loadEvalResults();
+  });
+}
 async function loadEvalStatsBrains(){
   const d=await (await api("/api/admin/evals/benchmark/brains")).json().catch(()=>({}));
-  const sel=$("#evStatsBrain");
-  sel.innerHTML='<option value="">default (live runs)</option>'+
-    (d.brains||[]).map(b=>'<option value="'+esc(b)+'">'+esc(b)+'</option>').join("");
-  sel.value=_evBrain;
-  if(sel.value!==_evBrain){ _evBrain=""; sel.value=""; }   // label vanished
+  _evBrainAll=d.brains||[];
+  _evBrains=_evBrains.filter(b=>_evBrainAll.includes(b));
+  renderEvalBrainPicker();
 }
-$("#evStatsBrain").onchange=()=>{ _evBrain=$("#evStatsBrain").value; loadEvalStats(); };
+$("#evBrainBtn").onclick=e=>{
+  e.stopPropagation();
+  const menu=$("#evBrainMenu");
+  menu.hidden=!menu.hidden;
+  if(!menu.hidden){ renderEvalBrainPicker(); $("#evBrainSearch").focus(); }
+};
+$("#evBrainSearch").oninput=renderEvalBrainPicker;
+$("#evBrainClear").onclick=()=>{
+  _evBrains=[];
+  $("#evBrainSearch").value="";
+  $("#evBrainMenu").hidden=true;
+  renderEvalBrainPicker();
+  loadEvalStats(); loadEvalResults();
+};
+document.addEventListener("click",e=>{
+  const wrap=$("#evBrainPicker"), menu=$("#evBrainMenu");
+  if(wrap&&menu&&!menu.hidden&&!wrap.contains(e.target)) menu.hidden=true;
+});
 function evStatCard(k,v){return '<div class="stat"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>';}
 // Small inline-SVG line chart: values 0..100, null = gap. No libraries.
 function evSvgChart(width,height,labels,series){
@@ -4150,13 +4207,29 @@ function evSvgChart(width,height,labels,series){
   return s+"</svg>";
 }
 async function loadEvalStats(){
+  const bp=_evBrainParam();
   const d=await (await api("/api/admin/evals/stats?days="+_evDays+
-    (_evBrain?"&brain="+encodeURIComponent(_evBrain):""))).json();
+    (bp?"&brain="+encodeURIComponent(bp):""))).json();
   const k=d.kpis||{}, pcs=d.per_case||[];
+  const jm=k.judge_models||[];
+  const noteEl=$("#evStatsNote");
+  if(jm.length>1){
+    noteEl.className="note";
+    noteEl.style.color="var(--warn)";
+    noteEl.textContent="mixed judges: "+jm.join(", ")+" (0–10 scales may shift)";
+  }else if(jm.length===1){
+    noteEl.className="note muted";
+    noteEl.style.color="";
+    noteEl.textContent="judge: "+jm[0];
+  }else{
+    noteEl.className="note";
+    noteEl.style.color="";
+    noteEl.textContent="";
+  }
   const flaky=pcs.filter(c=>c.runs>1).sort((a,b)=>b.flakiness-a.flakiness)[0];
   $("#evKpis").innerHTML=[
     ["Pass rate",k.pass_rate!=null?Math.round(100*k.pass_rate)+"%":"—"],
-    ["Avg score",k.avg_score!=null?k.avg_score.toFixed(1):"—"],
+    ["Avg score (judged)",k.avg_score!=null?k.avg_score.toFixed(1):"—"],
     ["Runs",k.runs||0],
     ["Total cost","$"+(k.total_cost_usd||0).toFixed(4)],
     ["Cost / pass",k.cost_per_pass!=null?"$"+k.cost_per_pass.toFixed(4):"—"],
@@ -4189,8 +4262,9 @@ async function toggleCaseStatTrend(tr){
   const next=tr.nextElementSibling;
   if(next&&next.classList.contains("ev-stat-detail")){ next.remove(); return; }   // collapse
   document.querySelectorAll(".ev-stat-detail").forEach(x=>x.remove());
+  const bp=_evBrainParam();
   const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(id)+
-    (_evBrain?"?brain="+encodeURIComponent(_evBrain):""))).json();
+    (bp?"?brain="+encodeURIComponent(bp):""))).json();
   const t=d.trend||[];
   const row=document.createElement("tr");
   row.className="ev-stat-detail";
@@ -4204,9 +4278,9 @@ async function toggleCaseStatTrend(tr){
 document.querySelectorAll("#evStatsWin button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("#evStatsWin button").forEach(x=>x.classList.toggle("active",x===b));
   _evDays=parseInt(b.dataset.days,10);
-  loadEvalStats();
+  loadEvalStats(); loadEvalResults();
 });
-$("#evStatsRefresh").onclick=loadEvalStats;
+$("#evStatsRefresh").onclick=()=>loadEvalStatsBrains().then(()=>{ loadEvalStats(); loadEvalResults(); });
 
 // -- period comparison --
 function _evDelta(v,suffix){

@@ -24,6 +24,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS results (
@@ -133,6 +134,37 @@ def _delegating_runs(run_ids: list[str]) -> set[str]:
     finally:
         if con is not None:
             con.close()
+
+_JUDGE_OFF = "none (judge: off)"
+_JUDGED_SCORE_SQL = (
+    f"CASE WHEN COALESCE(judge_model, '') != '{_JUDGE_OFF}' THEN score END"
+)
+
+
+def _judged_score(row) -> float | None:
+    """0–10 rubric score, excluding deterministic-only (judge: off) rows
+    whose legacy 0.0/1.0 values otherwise skew 0–10 averages."""
+    if row["score"] is None:
+        return None
+    if (row["judge_model"] or "") == _JUDGE_OFF:
+        return None
+    return row["score"]
+
+
+def _normalize_brains(brain: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Normalize a single brain label, comma-separated string, or sequence
+    into an ordered unique list of non-empty labels."""
+    if not brain:
+        return []
+    raw = [brain] if isinstance(brain, str) else list(brain)
+    out: list[str] = []
+    for item in raw:
+        for part in str(item or "").split(","):
+            s = part.strip()
+            if s and s not in out:
+                out.append(s)
+    return out
+
 
 _VALID_RESULT = "COALESCE(status,'') != 'invalid' AND COALESCE(fallback,'') = ''"
 
@@ -287,16 +319,31 @@ class EvalStore:
             return parts
         return sorted(vs, key=_key)
 
-    def results(self, test_id: str | None = None, limit: int = 50) -> list[dict]:
-        q = "SELECT * FROM results"
-        args: tuple = ()
+    def results(self, test_id: str | None = None, limit: int = 50,
+                brain: str | list[str] | tuple[str, ...] | None = None,
+                since_ts: float | None = None) -> list[dict]:
+        parts: list[str] = []
+        args: list[Any] = []
         if test_id:
-            q += " WHERE test_id=?"
-            args = (test_id,)
+            parts.append("test_id=?")
+            args.append(test_id)
+        if since_ts is not None:
+            parts.append("ts>=?")
+            args.append(since_ts)
+        labels = _normalize_brains(brain)
+        if len(labels) == 1:
+            parts.append("brain=?")
+            args.append(labels[0])
+        elif len(labels) > 1:
+            parts.append("brain IN (" + ",".join("?" for _ in labels) + ")")
+            args.extend(labels)
+        q = "SELECT * FROM results"
+        if parts:
+            q += " WHERE " + " AND ".join(parts)
         q += " ORDER BY ts DESC LIMIT ?"
-        args += (max(1, min(int(limit), 500)),)
+        args.append(max(1, min(int(limit), 500)))
         with self._lock:
-            return [dict(r) for r in self._conn.execute(q, args).fetchall()]
+            return [dict(r) for r in self._conn.execute(q, tuple(args)).fetchall()]
 
     def latest_by_test(self) -> dict[str, dict]:
         """test_id -> most recent result row (for the admin list view)."""
@@ -308,17 +355,23 @@ class EvalStore:
         return {r["test_id"]: dict(r) for r in rows}
 
     def trend(self, test_id: str, limit: int = 30,
-              brain: str | None = None) -> list[dict]:
+              brain: str | list[str] | tuple[str, ...] | None = None) -> list[dict]:
         """Oldest-first pass/score series for the trend view. Default (brain
-        None) covers live runs only — benchmark reps are filtered out; pass a
-        brain label to see one benchmark variant's series."""
+        None) covers live runs only — benchmark reps are filtered out; pass one
+        or more brain labels to scope to those variants."""
         where, args = self._filters(None, brain)   # always a WHERE clause
         with self._lock:
             rows = self._conn.execute(
-                "SELECT ts, passed, score, cost_usd FROM results" + where
+                "SELECT ts, passed, score, cost_usd, judge_model, brain"
+                " FROM results" + where
                 + " AND test_id=? ORDER BY ts DESC LIMIT ?",
                 (*args, test_id, max(1, min(int(limit), 200)))).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        out = []
+        for r in reversed(rows):
+            d = dict(r)
+            d["score"] = _judged_score(r)
+            out.append(d)
+        return out
 
     # ---- statistics ----------------------------------------------------------
 
@@ -328,39 +381,48 @@ class EvalStore:
 
     @staticmethod
     def _filters(since_ts: float | None,
-                 brain: str | None) -> tuple[str, tuple]:
-        """WHERE clause for the statistics queries. brain None = the default
+                 brain: str | list[str] | tuple[str, ...] | None) -> tuple[str, tuple]:
+        """WHERE clause for the statistics queries. brain None/empty = default
         live view: benchmark-variant rows are excluded so rep spam cannot
-        move the trend/flakiness numbers. A brain label selects exactly that
-        variant's rows (incl. its benchmark rows)."""
-        parts, args = [_VALID_RESULT], []
+        move the trend/flakiness numbers. One or more brain labels select
+        exactly those variants' rows (incl. their benchmark rows)."""
+        parts: list[str] = [_VALID_RESULT]
+        args: list[Any] = []
         if since_ts is not None:
             parts.append("ts>=?")
             args.append(since_ts)
-        if brain is not None:
+        labels = _normalize_brains(brain)
+        if len(labels) == 1:
             parts.append("brain=?")
-            args.append(brain)
+            args.append(labels[0])
+        elif len(labels) > 1:
+            parts.append("brain IN (" + ",".join("?" for _ in labels) + ")")
+            args.extend(labels)
         else:
             parts.append("benchmark=0")
         return (" WHERE " + " AND ".join(parts), tuple(args))
 
     def kpis(self, since_ts: float | None = None,
-             brain: str | None = None) -> dict:
+             brain: str | list[str] | tuple[str, ...] | None = None) -> dict:
         """Headline numbers over a window (None = all time). Default excludes
-        benchmark-variant rows; pass a brain label to scope to that variant.
-        status='invalid' rows (eval.invalid_on_fallback) never count — the
-        verdict was produced by the wrong model."""
+        benchmark-variant rows; pass one or more brain labels to scope to those
+        variants. Deterministic-only (judge: off) rows never skew avg_score."""
         where, args = self._filters(since_ts, brain)
         where += " AND (status IS NULL OR status<>'invalid')"
         with self._lock:
             r = self._conn.execute(
-                "SELECT COUNT(*) n, SUM(passed) p, AVG(score) avg_score,"
+                f"SELECT COUNT(*) n, SUM(passed) p, AVG({_JUDGED_SCORE_SQL}) avg_score,"
                 " SUM(cost_usd) cost, AVG(elapsed_s) avg_elapsed,"
                 " SUM(CASE WHEN judge_model LIKE 'local-%'"
                 "     THEN 1 ELSE 0 END) fallbacks,"
                 " SUM(CASE WHEN status IS NULL OR status<>'ok'"
                 "     THEN 1 ELSE 0 END) crashes"
                 " FROM results" + where, args).fetchone()
+            jrows = self._conn.execute(
+                "SELECT judge_model FROM results" + where +
+                f" AND judge_model IS NOT NULL AND judge_model != ''"
+                f" AND judge_model != '{_JUDGE_OFF}'"
+                " GROUP BY judge_model ORDER BY MAX(ts) DESC", args).fetchall()
         runs = r["n"] or 0
         passed = r["p"] or 0
         cost = round(r["cost"] or 0.0, 6)
@@ -371,7 +433,8 @@ class EvalStore:
                 "cost_per_pass": (round(cost / passed, 6) if passed else None),
                 "avg_elapsed_s": r["avg_elapsed"],
                 "judge_fallbacks": r["fallbacks"] or 0,
-                "crashes": r["crashes"] or 0}
+                "crashes": r["crashes"] or 0,
+                "judge_models": [jr["judge_model"] for jr in jrows]}
 
     def stable_passes(self, min_runs: int = 3,
                       brain: str | None = None) -> set[str]:
@@ -401,15 +464,16 @@ class EvalStore:
                 if len(rs) == min_runs and all(rs)}
 
     def per_case_stats(self, since_ts: float | None = None,
-                       brain: str | None = None) -> list[dict]:
+                       brain: str | list[str] | tuple[str, ...] | None = None) -> list[dict]:
         """Per-test aggregates; flakiness = pass/fail transitions over runs-1
         (chronological), 0 with fewer than 2 runs. Default excludes
-        benchmark-variant rows; pass a brain label to scope to that variant."""
+        benchmark-variant rows; pass one or more brain labels to scope to
+        those variants."""
         where, args = self._filters(since_ts, brain)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT test_id, ts, passed, score, cost_usd, elapsed_s, brain"
-                " FROM results" + where +
+                "SELECT test_id, ts, passed, score, judge_model, cost_usd,"
+                " elapsed_s, brain FROM results" + where +
                 " ORDER BY test_id, ts", args).fetchall()
         cases: dict[str, list] = {}
         for r in rows:
@@ -417,7 +481,7 @@ class EvalStore:
         out = []
         for test_id, rs in cases.items():
             runs = len(rs)
-            scores = [r["score"] for r in rs if r["score"] is not None]
+            scores = [s for r in rs if (s := _judged_score(r)) is not None]
             transitions = sum(1 for a, b in zip(rs, rs[1:])
                               if a["passed"] != b["passed"])
             out.append({
@@ -432,14 +496,15 @@ class EvalStore:
         return sorted(out, key=lambda c: c["test_id"])
 
     def series(self, since_ts: float | None = None,
-               brain: str | None = None) -> list[dict]:
+               brain: str | list[str] | tuple[str, ...] | None = None) -> list[dict]:
         """Per local calendar day, oldest first. Default excludes
-        benchmark-variant rows; pass a brain label to scope to that variant."""
+        benchmark-variant rows; pass one or more brain labels to scope to
+        those variants."""
         where, args = self._filters(since_ts, brain)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT date(ts, 'unixepoch', 'localtime') day,"
-                " COUNT(*) n, AVG(passed) pr, AVG(score) avg_score"
+                f" COUNT(*) n, AVG(passed) pr, AVG({_JUDGED_SCORE_SQL}) avg_score"
                 " FROM results" + where +
                 " GROUP BY day ORDER BY day", args).fetchall()
         return [{"day": r["day"], "runs": r["n"], "pass_rate": r["pr"],
@@ -448,7 +513,7 @@ class EvalStore:
     @staticmethod
     def _window_side(rs: list) -> dict:
         runs = len(rs)
-        scores = [r["score"] for r in rs if r["score"] is not None]
+        scores = [s for r in rs if (s := _judged_score(r)) is not None]
         return {"runs": runs,
                 "pass_rate": (sum(r["passed"] for r in rs) / runs)
                 if runs else None,
@@ -460,7 +525,7 @@ class EvalStore:
         None when either side has no runs for that test."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT test_id, ts, passed, score FROM results"
+                "SELECT test_id, ts, passed, score, judge_model FROM results"
                 " WHERE ((ts>=? AND ts<=?) OR (ts>=? AND ts<=?)) AND "
                 + _VALID_RESULT +
                 " ORDER BY test_id, ts",
@@ -514,8 +579,8 @@ class EvalStore:
         args = [*brains, *tail_args]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT test_id, brain, passed, score, cost_usd, elapsed_s,"
-                " tokens, run_ids, cache_hit_ratio FROM results" + where +
+                "SELECT test_id, brain, passed, score, judge_model, cost_usd,"
+                " elapsed_s, tokens, run_ids, cache_hit_ratio FROM results" + where +
                 " ORDER BY test_id, brain", args).fetchall()
         all_ids = [rid for r in rows
                    for rid in _parse_run_ids(r["run_ids"])]
@@ -527,7 +592,7 @@ class EvalStore:
         for test_id, per in cells.items():
             per_brain = {}
             for label, rs in per.items():
-                scores = [r["score"] for r in rs if r["score"] is not None]
+                scores = [s for r in rs if (s := _judged_score(r)) is not None]
                 delegated = sum(
                     1 for r in rs
                     if delegating & set(_parse_run_ids(r["run_ids"])))

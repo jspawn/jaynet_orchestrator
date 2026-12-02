@@ -598,3 +598,62 @@ def test_invalid_on_fallback_defaults_on():
     assert eval_runner._fallback_invalid(
         {"eval": {"invalid_on_fallback": False}}, fb) is False
     assert eval_runner._fallback_invalid({}, {"fallback": []}) is False
+
+
+def test_deterministic_judge_off_excluded_from_avg_score_and_multi_brain(tmp_path):
+    """Deterministic checks (judge: off, legacy 0/1 score) must never skew 0-10
+    avg_score aggregates, while still counting in runs & pass_rate; multi-brain
+    filters scope kpis, per_case_stats, series, trend, and results cleanly."""
+    s = EvalStore(tmp_path / "eval.db")
+    t1 = _day_ts(2026, 2, 1)
+    t2 = _day_ts(2026, 2, 2)
+    # Brain A: one LLM-judged (8.0/10) + one legacy judge:off (1.0)
+    _rec(s, "core-1", t1, True, score=8.0, judge_model="deepseek-v4.1-flash", brain="occamy-a")
+    _rec(s, "bfcl-1", t1, True, score=1.0, judge_model="none (judge: off)", brain="occamy-a")
+    # Brain B: one LLM-judged by older judge (6.0/10) + one judge:off fail (0.0)
+    _rec(s, "core-1", t2, False, score=6.0, judge_model="glm-5.2", brain="occamy-b")
+    _rec(s, "bfcl-1", t2, False, score=0.0, judge_model="none (judge: off)", brain="occamy-b")
+    # Unselected brain C
+    _rec(s, "core-1", t2, True, score=10.0, judge_model="deepseek-v4.1-flash", brain="other-c")
+
+    # Single brain A: avg_score is 8.0 (NOT (8+1)/2 = 4.5); pass_rate is 1.0 over 2 runs
+    ka = s.kpis(brain="occamy-a")
+    assert ka["runs"] == 2 and ka["pass_rate"] == 1.0
+    assert ka["avg_score"] == 8.0
+    assert ka["judge_models"] == ["deepseek-v4.1-flash"]
+
+    # Multi-brain A+B: excludes C and excludes both judge:off rows from avg_score
+    kab = s.kpis(brain=["occamy-a", "occamy-b"])
+    assert kab["runs"] == 4 and kab["pass_rate"] == 0.5
+    assert kab["avg_score"] == 7.0
+    assert set(kab["judge_models"]) == {"deepseek-v4.1-flash", "glm-5.2"}
+
+    # Comma-separated form matches list form
+    assert s.kpis(brain="occamy-a,occamy-b")["avg_score"] == 7.0
+
+    # Per-case: bfcl-1 has avg_score None (no judged scores), core-1 has 7.0
+    pcs = {c["test_id"]: c for c in s.per_case_stats(brain="occamy-a,occamy-b")}
+    assert pcs["bfcl-1"]["runs"] == 2 and pcs["bfcl-1"]["avg_score"] is None
+    assert pcs["core-1"]["runs"] == 2 and pcs["core-1"]["avg_score"] == 7.0
+    assert pcs["core-1"]["brains"] == ["occamy-a", "occamy-b"]
+
+    # Series: day 1 avg_score=8.0, day 2 avg_score=6.0 (judge:off excluded)
+    ser = s.series(brain="occamy-a,occamy-b")
+    assert [d["avg_score"] for d in ser] == [8.0, 6.0]
+
+    # Trend: judge:off row's score normalized to None; multi-brain excludes other-c
+    tr_bfcl = s.trend("bfcl-1", brain="occamy-a,occamy-b")
+    assert len(tr_bfcl) == 2 and all(r["score"] is None for r in tr_bfcl)
+    tr_core = s.trend("core-1", brain="occamy-a,occamy-b")
+    assert [r["brain"] for r in tr_core] == ["occamy-a", "occamy-b"]
+
+    # Compare windows & compare_brains exclude judge:off too
+    cmp = {c["test_id"]: c for c in s.compare(t1 - 60, t1 + 60, t2 - 60, t2 + 60)}
+    assert cmp["bfcl-1"]["a_avg_score"] is None and cmp["bfcl-1"]["b_avg_score"] is None
+    bm = {c["test_id"]: c["per_brain"] for c in s.compare_brains(["occamy-a", "occamy-b"])}
+    assert bm["bfcl-1"]["occamy-a"]["avg_score"] is None
+
+    # results() supports multi-brain filter
+    res = s.results(brain="occamy-a,occamy-b")
+    assert len(res) == 4 and all(r["brain"] in {"occamy-a", "occamy-b"} for r in res)
+    s.close()

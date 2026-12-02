@@ -18,8 +18,8 @@ One workstation doing everything:
   proxy + web console as systemd user services; the process manager supervises
   the model servers
 - **Around it:** nginx + Let's Encrypt on a separate host, a SearXNG
-  container for web search, cloud models (kimi, glm, gemini, qwen) as
-  approval-gated escalation only
+  container for web search, cloud models (kimi, deepseek, gemini, qwen) as
+  approval-gated escalation & eval judge only
 
 ## Boot slots (what runs all day)
 

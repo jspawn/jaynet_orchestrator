@@ -1281,6 +1281,22 @@ async def test_benchmark_brains_and_compare(evalapp, web_client):
         # no labels / too many labels → 400
         assert (await c.get("/api/admin/evals/benchmark/compare",
                             params={"brains": ""})).status_code == 400
+        # multi-brain stats, trend, and results endpoints
+        rs = await c.get("/api/admin/evals/stats",
+                         params={"days": 30, "brain": "alpha,beta"})
+        assert rs.status_code == 200
+        js = rs.json()
+        assert js["brains"] == ["alpha", "beta"]
+        assert js["kpis"]["runs"] == 3
+        rt_r = await c.get("/api/admin/evals/trend/smoke-case",
+                           params={"brain": "alpha,beta"})
+        assert rt_r.status_code == 200 and len(rt_r.json()["trend"]) == 3
+        rr = await c.get("/api/admin/evals/results",
+                         params={"days": 30, "brain": "alpha,beta"})
+        assert rr.status_code == 200 and len(rr.json()["results"]) == 3
+        # invalid label inside comma list → 400
+        assert (await c.get("/api/admin/evals/stats",
+                            params={"brain": "alpha,bad label!"})).status_code == 400
 
 
 @pytest.mark.asyncio

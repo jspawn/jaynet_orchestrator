@@ -275,6 +275,7 @@ def test_run_case_stub_tools_restricts_and_grades(tmp_path, monkeypatch):
     store = EvalStore(tmp_path / "eval.db")
     row = run(eval_runner.run_case(rt, _bfcl_case(), store))
     assert row["passed"] in (True, 1)
+    assert row["score"] is None
     assert row["judge_model"] == "none (judge: off)"
     # run saw ONLY the stub tool (BFCL single-turn condition)
     assert rt.calls[0][1]["tools"] == ["bfcl.calc"]

@@ -91,6 +91,23 @@ rejected. Scenarios are non-private by construction: never reference real
 user data."""
 
 
+def _parse_brains(raw: str | None) -> list[str] | None:
+    """Split & validate single or comma-separated brain labels."""
+    if not raw:
+        return None
+    out: list[str] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            continue
+        if not _NAME_OK.match(s):
+            raise HTTPException(status_code=400,
+                                detail=f"invalid brain label '{s}'")
+        if s not in out:
+            out.append(s)
+    return out or None
+
+
 def _current_labels(config: dict) -> list[str]:
     """Normalized labels (dash/underscore-free, lowercase) that map to a
     CURRENT catalog preset (name, alias or served_id — results record
@@ -417,10 +434,20 @@ def register(app, s):
             runtime.config, eval_runner.config(runtime.config))
 
     @app.get("/api/admin/evals/results")
-    async def eval_results(test_id: str | None = None, limit: int = 50):
+    async def eval_results(test_id: str | None = None, limit: int = 50,
+                           brain: str | None = None, days: int | None = None):
+        brains = _parse_brains(brain)
+        since = None
+        if days is not None:
+            if days < 0 or days > 3650:
+                raise HTTPException(status_code=400,
+                                    detail="days must be between 0 (all time) "
+                                           "and 3650")
+            since = None if days == 0 else time.time() - days * 86400
         store = _store()
         try:
-            rows = store.results(test_id or None, limit)
+            rows = store.results(test_id or None, limit, brain=brains,
+                                 since_ts=since)
         finally:
             store.close()
         for r in rows:      # the transcript blob is for the detail view, not lists
@@ -430,12 +457,10 @@ def register(app, s):
     @app.get("/api/admin/evals/trend/{case_id}")
     async def eval_trend(case_id: str, brain: str | None = None):
         _check_id(case_id)
-        if brain is not None and not _NAME_OK.match(brain):
-            raise HTTPException(status_code=400,
-                                detail=f"invalid brain label '{brain}'")
+        brains = _parse_brains(brain)
         store = _store()
         try:
-            trend = store.trend(case_id, brain=brain or None)
+            trend = store.trend(case_id, brain=brains)
         finally:
             store.close()
         return {"trend": trend}
@@ -479,17 +504,16 @@ def register(app, s):
             raise HTTPException(status_code=400,
                                 detail="days must be between 0 (all time) "
                                        "and 3650")
-        if brain is not None and not _NAME_OK.match(brain):
-            raise HTTPException(status_code=400,
-                                detail=f"invalid brain label '{brain}'")
-        brain = brain or None
+        brains = _parse_brains(brain)
         since = None if days == 0 else time.time() - days * 86400
         store = _store()
         try:
-            out = {"days": days, "brain": brain,
-                   "kpis": store.kpis(since, brain=brain),
-                   "per_case": store.per_case_stats(since, brain=brain),
-                   "series": store.series(since, brain=brain),
+            out = {"days": days,
+                   "brain": ",".join(brains) if brains else None,
+                   "brains": brains or [],
+                   "kpis": store.kpis(since, brain=brains),
+                   "per_case": store.per_case_stats(since, brain=brains),
+                   "series": store.series(since, brain=brains),
                    "versions": store.versions()}
         finally:
             store.close()
