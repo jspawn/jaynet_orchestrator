@@ -154,6 +154,31 @@ class DocExtract(Tool):
         "required": ["path"],
     }
 
+    def result_is_private(self, result: ToolResult, args: dict,
+                          ctx: ToolContext) -> bool:
+        """Keep extracting a public web.request download untainted when the run
+        has no private files or prior taint. Fail-closed otherwise."""
+        if not super().result_is_private(result, args, ctx):
+            return False
+        if result.private:
+            return True
+        extra_priv = set(((ctx.config or {}).get("privacy") or {})
+                         .get("private_tool_namespaces") or ())
+        if "doc" in extra_priv:
+            return True
+        if (getattr(ctx, "has_private_files", True)
+                or getattr(ctx, "private_taint", False)):
+            return True
+        payload = result.result if isinstance(result.result, dict) else {}
+        extracted = str(payload.get("path") or "")
+        if not extracted:
+            return True
+        try:
+            resolved = str(Path(extracted).resolve())
+        except OSError:
+            return True
+        return resolved not in (getattr(ctx, "public_downloads", None) or ())
+
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         try:
             p = resolve_in_roots(work_roots(ctx), args["path"])

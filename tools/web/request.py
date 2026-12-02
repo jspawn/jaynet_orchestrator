@@ -141,6 +141,27 @@ def _mark_private_response(result: ToolResult, *, sensitive_request: bool) -> To
     return result
 
 
+def _track_public_download(ctx: ToolContext, destination: Path | None,
+                           result: ToolResult) -> ToolResult:
+    """Record unauthenticated public downloads so doc.extract stays untainted
+    on public research files, while discarding any path overwritten by a
+    private/credentialed response."""
+    if destination is None or result.status != "ok":
+        return result
+    pub = getattr(ctx, "public_downloads", None)
+    if not isinstance(pub, set):
+        return result
+    try:
+        saved = str(destination.resolve())
+    except OSError:
+        return result
+    if result.private:
+        pub.discard(saved)
+    else:
+        pub.add(saved)
+    return result
+
+
 class WebRequest(Tool):
     name = "web.request"
     description = (
@@ -310,9 +331,10 @@ class WebRequest(Tool):
                       "will keep failing. Wait a minute, or get the same "
                       "data from a different source/endpoint.")
 
-        return _mark_private_response(
+        res = _mark_private_response(
             await _response_result(
                 self.name, url=url, method=method, status=status,
                 resp_headers=resp_headers, chunks=chunks, size=size,
                 destination=destination, offset=offset, max_chars=max_chars),
             sensitive_request=sensitive_request)
+        return _track_public_download(ctx, destination, res)

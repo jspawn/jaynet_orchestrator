@@ -495,3 +495,12 @@ def test_replace_validates_and_preserves():
     assert len(tl.items) == MAX_ITEMS                     # capped, no raise
     tl.replace("garbage")
     assert tl.items == []                                 # non-list tolerated
+
+
+def test_verify_prose_requirement_points_to_requirements_clear():
+    tl = TodoList()
+    tl.ensure_requirement("[must] Output format (comma separated): check privately")
+    res = tl.apply({"action": "verify", "requirement": "Output format"})
+    assert res["status"] == "error"
+    assert "todos(requirements=[...])" in res["error"]
+    assert "| check: <cmd>" in res["error"]

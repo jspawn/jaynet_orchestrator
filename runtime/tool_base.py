@@ -280,6 +280,11 @@ class ToolContext:
     # non-project scratch workspace with no pre-existing files, extra host
     # roots, attachments, or prior taint. Fail-closed default True.
     has_private_files: bool = True
+    # Resolved paths saved during THIS run by unauthenticated public web
+    # downloads (web.request save_path with sensitive_request=False). Lets
+    # doc.extract read those public downloads untainted when the run has no
+    # private files or prior taint.
+    public_downloads: set[str] = field(default_factory=set)
     # Streaming hooks (set by the loop when a UI wants live output). A tool that
     # makes an LLM call (e.g. llm.call) may stream its tokens by awaiting
     # on_token(text, scope, model) for each delta. None on the CLI path.

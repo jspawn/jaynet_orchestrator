@@ -2319,17 +2319,18 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         if _has_council else "an independent recompute")
                 rs.todo_list.ensure_requirement(
                     f"[must] Exactness demanded: verify the answer before "
-                    f"finalizing — {_how}, not a single guess")
+                    f"finalizing — {_how}, not a single guess; then clear "
+                    f"via todos(requirements=[...])")
                 seeded = True
             if st.output_spec_gate:
                 spec_hit = detect_output_spec(user_message)
                 if spec_hit:
                     rs.todo_list.ensure_requirement(
                         f"[must] Output format ({spec_hit}): before finalizing, "
-                        "write 2 synthetic OK/NOT output examples using unrelated "
-                        "placeholder values matching the requested format, verify "
-                        "your candidate answer against them, then drop this "
-                        "requirement")
+                        "check your candidate answer privately against 2 "
+                        "synthetic OK/NOT placeholder examples (do not print "
+                        "examples in the final reply), then clear via "
+                        "todos(requirements=[...])")
                     seeded = True
             if seeded:
                 rs._last_reqs_emit[0] = list(rs.todo_list.requirements)

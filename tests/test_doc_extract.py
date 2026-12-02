@@ -142,3 +142,44 @@ def test_rag_index_converts_xlsx(ctx, project, tmp_path, monkeypatch):
         {"collection": "c", "path": "team.xlsx"}, c))
     assert r.status == "ok" and r.result["chunks_indexed"] >= 1
     assert any("orchestrator" in t for t in seen)
+
+
+def test_doc_extract_public_download_untainted_and_fail_closed(tmp_path):
+    """Public web.request downloads stay untainted in doc.extract when the run
+    has no private files or prior taint; every other case fails closed."""
+    from runtime.tool_base import ToolResult
+    from tools.web.request import _track_public_download
+
+    doc = tmp_path / "paper.pdf"
+    doc.write_bytes(b"%PDF-1.4\n")
+    tool = DocExtract()
+    ok_res = ToolResult(status="ok", tool_name="doc.extract",
+                        result={"path": str(doc), "text": "hello"})
+
+    # Default ToolContext fails closed (has_private_files=True)
+    c_default = _ctx(tmp_path)
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_default) is True
+
+    # Untainted scratch run, but file was NOT downloaded by web.request → private
+    c_pub = _ctx(tmp_path)
+    c_pub.has_private_files = False
+    c_pub.private_taint = False
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is True
+
+    # Tracked public download → untainted
+    _track_public_download(c_pub, doc, ToolResult(
+        status="ok", tool_name="web.request", result={"saved": str(doc)}, private=False))
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is False
+
+    # Prior taint, config override, or credentialed overwrite → fail closed
+    c_pub.private_taint = True
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is True
+    c_pub.private_taint = False
+
+    c_pub.config = {**c_pub.config, "privacy": {"private_tool_namespaces": ["doc"]}}
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is True
+    c_pub.config = _ctx(tmp_path).config
+
+    _track_public_download(c_pub, doc, ToolResult(
+        status="ok", tool_name="web.request", result={"saved": str(doc)}, private=True))
+    assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is True

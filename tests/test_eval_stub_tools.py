@@ -278,10 +278,28 @@ def test_run_case_stub_tools_restricts_and_grades(tmp_path, monkeypatch):
     assert row["judge_model"] == "none (judge: off)"
     # run saw ONLY the stub tool (BFCL single-turn condition)
     assert rt.calls[0][1]["tools"] == ["bfcl.calc"]
+    assert rt.calls[0][1]["budget_overrides"]["max_iterations"] == 6
     assert rt.calls[0][1]["guards_off"] == [
         "just_reply", "stall_check", "deliverable"]
     # and the stub was unregistered afterwards
     assert "bfcl.calc" not in [t.name for t in rt.registry.all()]
+
+
+def test_allowlist_gate_error_does_not_coerce_irrelevant_stub_calls():
+    from types import SimpleNamespace
+
+    from runtime.dispatch_guards import AllowlistGate
+
+    gate = AllowlistGate(SimpleNamespace())
+    plan = {"name": "web.search", "args": {}}
+    rs = SimpleNamespace(allowed=["bfcl.requests_get"])
+    blocked = run(gate.check(plan, rs))
+    assert blocked is True
+    err = plan["result"].error
+    assert "tool 'web.search' is not permitted in this run" in err
+    assert "bfcl.requests_get" in err
+    assert "use one of the declared tools instead" not in err
+    assert "reply directly without calling a tool" in err
 
 
 def test_run_case_stub_tools_preserves_variant_guards_off(tmp_path, monkeypatch):

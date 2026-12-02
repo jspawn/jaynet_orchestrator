@@ -5,6 +5,29 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.2 — 2026-12-02
+
+- **AllowlistGate neutral refusal & stub-run iteration cap
+  (`runtime/dispatch_guards.py`, `runtime/eval_runner.py`):** rewords
+  `AllowlistGate` so disallowed-tool errors never coerce the model into calling
+  unrelated declared tools (fixing BFCL irrelevance coercion), and caps default
+  `max_iterations` to `6` on `stub_tools` runs to prevent runaway echo-stub
+  spin loops.
+- **Turn-0 `requirements` & `todos.verify` guidance (`runtime/loop.py`,
+  `runtime/todos.py`):** instructs Turn-0 `output_spec_gate` and
+  `exactness_gate` checks to keep synthetic `OK/NOT` examples private (never
+  printed in the final answer) and clear via `todos(requirements=[...])`;
+  `todos(action="verify", requirement=...)` on prose-only requirements now
+  directs the model to `todos(requirements=[...])` instead of demanding a shell
+  `| check: <cmd>`.
+- **Untainted `doc.extract` on public `web.request` downloads
+  (`runtime/tool_base.py`, `tools/web/request.py`, `tools/doc/extract.py`):**
+  tracks unauthenticated `web.request(save_path=...)` downloads on
+  `ToolContext.public_downloads` and adds fail-closed `result_is_private()` to
+  `doc.extract`, keeping public web PDF/Office extraction untainted when a run
+  has no private files or prior taint while preserving full protection for
+  user/project/credentialed files.
+
 ## 1.58.1 — 2026-12-01
 
 - **Chat Mode conversational hygiene (`runtime/chat_mode.py`, `runtime/loop.py`,

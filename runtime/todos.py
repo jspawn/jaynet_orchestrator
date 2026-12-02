@@ -358,8 +358,11 @@ class TodoList:
                     + "; ".join(r[:40] for r in self.requirements))
             rc = self.req_checks.get(text)
             if not rc or not rc.get("check"):
-                return [], _err(f"requirement {text[:60]!r} has no check — "
-                                "declare one with '| check: <cmd>'")
+                return [], _err(
+                    f"requirement {text[:60]!r} has no shell check — "
+                    "if it is a prose/format requirement you verified yourself, "
+                    "clear it via todos(requirements=[...]) omitting it "
+                    "(or attach a shell check with '| check: <cmd>')")
             return [{"kind": "requirement", "text": text,
                      "check": rc["check"]}], None
         it = self._find(payload) or self._find_by_title(payload)

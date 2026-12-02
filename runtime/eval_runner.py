@@ -2155,8 +2155,12 @@ async def _setup_case_run(runtime, case: EvalCase,
         twc = (case.budget or {}).get("turn_wall_clock_s")
         if twc is None:
             twc = int(ecfg.get("turn_wall_clock_s") or 0)
-        budget = {"max_iterations":
-                  int((case.expect or {}).get("max_iterations") or 0),
+        max_it = int((case.expect or {}).get("max_iterations") or 0)
+        if stub_names and not max_it:
+            # Stub-only cases (BFCL) expose echo stubs with stall_check off;
+            # cap iterations so an echo-retry loop cannot burn 90 turns / 30 min.
+            max_it = 6
+        budget = {"max_iterations": max_it,
                   "max_wall_clock_s": int(twc),
                   "wall_clock_grace_s": int(ecfg.get("wall_clock_grace_s") or 0),
                   "wall_clock_max_extensions": int(

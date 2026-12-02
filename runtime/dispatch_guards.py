@@ -644,10 +644,13 @@ class AllowlistGate(DispatchGate):
         error = f"tool '{name}' is not permitted in this run"
         if rs.allowed:
             if len(rs.allowed) <= 15:
-                error += (f" — use one of the declared tools instead: "
-                          f"{', '.join(sorted(rs.allowed))}")
+                error += (f" — only these declared tools are available: "
+                          f"{', '.join(sorted(rs.allowed))} "
+                          f"(if none fit the request, reply directly without "
+                          f"calling a tool)")
             else:
-                error += " — use only the tools declared in this run"
+                error += (" — only tools declared in this run are available "
+                          "(if none fit, reply directly without calling a tool)")
         plan["result"] = ToolResult(
             status="error", result=None, tool_name=name, error=error)
         return True
