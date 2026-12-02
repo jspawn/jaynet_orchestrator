@@ -18,19 +18,27 @@ re-index on demand — an index is one rebuild from the source PDF).
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
-_DEFAULTS = {
+_DEFAULTS: dict[str, Any] = {
     "model": "openai/local-specialist",  # litellm model string; the alias after
                                          # openai/ is served by the JayNet proxy
     "storage_path": "",                  # "" = <data>/pageindex[/<owner>]
     "api_base": "",                      # "" = orchestrator.litellm_base
     "api_key": "",                       # "" = $LITELLM_MASTER_KEY or sk-local
+    "build_timeout_s": 600,              # killable subprocess cap for doc.index build
 }
+
+_BUILD_WORKER = Path(__file__).resolve().parent / "build_worker.py"
+_RESULT_PREFIX = "__PAGEINDEX_RESULT__:"
+_ERROR_PREFIX = "__PAGEINDEX_ERROR__:"
 
 
 def _owner_dir(owner: str) -> str:
@@ -81,6 +89,10 @@ def settings(config: dict, owner: str = "") -> dict:
 
 class PageIndexError(Exception):
     """Missing SDK, or the client can't be constructed."""
+
+
+class PageIndexTimeoutError(PageIndexError):
+    """doc.index build exceeded its wall-clock cap and its worker was killed."""
 
 
 def model_alias(config: dict) -> str:
@@ -142,3 +154,100 @@ def get_client(config: dict, owner: str = ""):
         })
         _CLIENTS[key] = client
     return client
+
+
+def build_timeout_s(config: dict, budget=None) -> float:
+    """Effective wall-clock cap (seconds) for one `doc.index` build pass.
+
+    Reads `plugins.pageindex.build_timeout_s` (default 600s) and clamps to the
+    run's remaining wall-clock budget when one is active, so a stalled PDF
+    parser can never outlive the run or hang the server.
+    """
+    raw = settings(config).get("build_timeout_s", _DEFAULTS["build_timeout_s"])
+    try:
+        cap = float(raw)
+    except (TypeError, ValueError):
+        cap = float(_DEFAULTS["build_timeout_s"])
+    if cap <= 0:
+        cap = float(_DEFAULTS["build_timeout_s"])
+    if budget is not None:
+        max_wc = float(getattr(budget, "max_wall_clock_s", 0) or 0)
+        if max_wc > 0:
+            remaining = max_wc - float(getattr(budget, "elapsed_s", 0) or 0)
+            if remaining > 0:
+                cap = min(cap, max(10.0, remaining))
+    return cap
+
+
+def _parse_worker_output(stdout_text: str, stderr_text: str, rc: int) -> dict:
+    for line in reversed(stdout_text.splitlines()):
+        if line.startswith(_RESULT_PREFIX):
+            data = json.loads(line[len(_RESULT_PREFIX):])
+            return data if isinstance(data, dict) else {}
+        if line.startswith(_ERROR_PREFIX):
+            err = json.loads(line[len(_ERROR_PREFIX):])
+            msg = err.get("error") if isinstance(err, dict) else str(err)
+            raise PageIndexError(str(msg or "pageindex worker failed"))
+    detail = (stderr_text or stdout_text).strip().splitlines()
+    tail = detail[-1][:300] if detail else f"exit code {rc}"
+    raise PageIndexError(f"pageindex worker exited abnormally ({tail})")
+
+
+async def _run_build_subprocess(s: dict, pdf_path: str, *,
+                                timeout_s: float,
+                                worker_script: Path | None = None) -> dict:
+    """Execute `submit_document` in a killable subprocess group."""
+    from runtime import proc as _proc
+
+    worker = worker_script or _BUILD_WORKER
+    Path(s["storage_path"]).mkdir(parents=True, exist_ok=True)
+    argv = [
+        sys.executable, str(worker),
+        "--model", str(s["model"]),
+        "--storage-path", str(s["storage_path"]),
+        "--api-base", str(s["api_base"]),
+        "--pdf", str(pdf_path),
+    ]
+    env = dict(os.environ)
+    # Pass api_key via env (never argv) so it stays out of ps listings.
+    env["PAGEINDEX_API_KEY"] = str(s["api_key"])
+    try:
+        rc, out_b, err_b = await _proc.run(argv, env=env, timeout=timeout_s)
+    except TimeoutError as exc:
+        raise PageIndexTimeoutError(
+            f"pageindex build timed out after {int(round(timeout_s))}s "
+            "(worker terminated) — for shorter PDFs or if indexing stalls on "
+            "this file, use doc.extract instead"
+        ) from exc
+    out_s = out_b.decode("utf-8", errors="replace")
+    err_s = err_b.decode("utf-8", errors="replace")
+    return _parse_worker_output(out_s, err_s, rc)
+
+
+async def submit_document_isolated(config: dict, owner: str, pdf_path: str, *,
+                                   budget=None) -> dict:
+    """Build a PageIndex tree with a killable subprocess and bounded timeout.
+
+    Validates SDK availability first via `get_client()`. When an in-memory
+    test stub sits in `sys.modules["pageindex"]` (no `__file__`), calls it
+    in-thread with the same timeout; for the real installed SDK, runs
+    `build_worker.py` via `runtime.proc.run` so timeouts/cancellations kill
+    the worker process group cleanly instead of leaking a spinning thread.
+    """
+    client = get_client(config, owner)
+    timeout_s = build_timeout_s(config, budget=budget)
+    sdk_mod = sys.modules.get("pageindex")
+    if sdk_mod is not None and not getattr(sdk_mod, "__file__", None):
+        try:
+            out = await asyncio.wait_for(
+                asyncio.to_thread(client.submit_document, str(pdf_path)),
+                timeout=timeout_s)
+        except TimeoutError as exc:
+            raise PageIndexTimeoutError(
+                f"pageindex build timed out after {int(round(timeout_s))}s — "
+                "for shorter PDFs or if indexing stalls on this file, use "
+                "doc.extract instead"
+            ) from exc
+        return out if isinstance(out, dict) else {}
+    return await _run_build_subprocess(
+        settings(config, owner), str(pdf_path), timeout_s=timeout_s)

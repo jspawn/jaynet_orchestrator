@@ -196,7 +196,11 @@ class DocIndex(Tool):
             return ToolResult(status="error", result=None,
                               tool_name=self.name, error=refusal)
         try:
-            out = await asyncio.to_thread(client.submit_document, str(p))
+            out = await mod.submit_document_isolated(
+                ctx.config, scoped_owner(ctx), str(p), budget=ctx.budget)
+        except mod.PageIndexTimeoutError as e:
+            return ToolResult(status="error", result=None,
+                              tool_name=self.name, error=str(e))
         except Exception as e:
             return ToolResult(status="error", result=None,
                               tool_name=self.name,

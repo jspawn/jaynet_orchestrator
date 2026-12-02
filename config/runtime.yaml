@@ -1152,7 +1152,7 @@ tools:
     browser.websec: 360
     browser.test: 360
     model.measure: 1800     # hibernates the box + loads + probes a big model (bounded work, not orchestrator-exempt)
-    doc.index: 0            # whole-document LLM indexing is intentionally unbounded (one pass, then persistent)
+    doc.index: 660          # above plugins.pageindex.build_timeout_s (600s); killable subprocess bounds stalled PDF parses
     # Sub-agent orchestrators: bounded by the BUDGET via their children (each
     # child's own tool calls are wrapped). A wrapper here would wrongly kill them
     # mid-run, so leave them un-timed.
@@ -1681,3 +1681,4 @@ plugins:
     # storage_path: ""                # "" = DATA/pageindex
     # api_base: ""                    # "" = orchestrator.litellm_base
     # api_key: ""                     # "" = $LITELLM_MASTER_KEY or sk-local
+    # build_timeout_s: 600            # wall-clock cap (s) for doc.index's killable build subprocess

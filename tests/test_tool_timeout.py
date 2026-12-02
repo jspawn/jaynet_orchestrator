@@ -110,9 +110,11 @@ def test_shipped_orchestrators_stay_untimed():
         assert overrides.get(name) == 0, f"{name} lost its 0 override"
 
 
-def test_shipped_document_indexing_stays_untimed():
-    """A whole-document indexing pass has no internal time bound; the generic
-    180s wrapper must not abandon it before the persistent index is built."""
+def test_shipped_document_indexing_has_bounded_override():
+    """doc.index runs in a killable subprocess with its own build_timeout_s
+    (600s default); the loop override must sit above that cap without being
+    unbounded (0 let a spinning PDF parser hang a run for hours)."""
     cfg = yaml.safe_load(SHIPPED.read_text(encoding="utf-8"))
     overrides = cfg["tools"]["call_timeout_overrides"]
-    assert overrides.get("doc.index") == 0
+    cap = float(overrides.get("doc.index") or 0)
+    assert cap > 600, f"doc.index override ({cap}s) must exceed its 600s build cap"

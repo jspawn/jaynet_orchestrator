@@ -5,6 +5,19 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.6 — 2026-12-02
+
+- **Killable subprocess & bounded timeout for `doc.index`
+  (`plugins/pageindex/build_worker.py`, `plugins/pageindex/client.py`,
+  `plugins/pageindex/tools/tree.py`, `config/runtime.yaml`):** runs
+  `PageIndexClient.submit_document()` in an isolated, process-group-killable
+  subprocess via `runtime.proc.run` (passing `PAGEINDEX_API_KEY` via env rather
+  than `argv`), adds `plugins.pageindex.build_timeout_s` (default `600s`,
+  clamped to the run's remaining `max_wall_clock_s`), and replaces the
+  unbounded `doc.index: 0` override with `doc.index: 660`. Prevents a spinning
+  PDF parser (seen live on `gaia-7673d772`) from wedging a run or pinning a
+  `jaynet-web` thread at 100% CPU indefinitely.
+
 ## 1.58.5 — 2026-12-02
 
 - **Live thinking-switch aliases & DB-preset concurrency

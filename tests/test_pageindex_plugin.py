@@ -354,3 +354,79 @@ def test_cloud_alias_untainted_build_proceeds_after_approval(sdk):
     res = asyncio.run(t.execute({"action": "build", "path": "report.pdf"}, ctx))
     assert res.status == "ok"
     assert ("submit", str((tmp / "ws" / "report.pdf").resolve())) in calls
+
+
+# ---- isolated killable subprocess & bounded timeout ------------------------
+
+def test_build_timeout_default_override_and_budget_clamp():
+    from types import SimpleNamespace
+    mod = _load("pageindex_client_timeout", "client.py")
+    assert mod.build_timeout_s({}) == 600.0
+    assert mod.build_timeout_s({"plugins": {"pageindex": {"build_timeout_s": 120}}}) == 120.0
+    # Remaining run wall-clock clamps the build cap.
+    budget = SimpleNamespace(max_wall_clock_s=300.0, elapsed_s=210.0)
+    assert mod.build_timeout_s({}, budget=budget) == pytest.approx(90.0)
+    # Very small positive remaining time keeps a 10s floor.
+    tight = SimpleNamespace(max_wall_clock_s=300.0, elapsed_s=297.0)
+    assert mod.build_timeout_s({}, budget=tight) == 10.0
+    sys.modules.pop("pageindex_client_timeout", None)
+
+
+def test_build_subprocess_returns_result_and_keeps_key_out_of_argv(tmp_path):
+    mod = _load("pageindex_client_sub_ok", "client.py")
+    worker = tmp_path / "worker_ok.py"
+    worker.write_text(
+        "import json, os, sys\n"
+        "print('noisy parser log on stdout')\n"
+        "assert 'secret-token-xyz' not in ' '.join(sys.argv)\n"
+        "assert os.environ.get('PAGEINDEX_API_KEY') == 'secret-token-xyz'\n"
+        "print('__PAGEINDEX_RESULT__:' + json.dumps({'doc_id': 'pi-sub', 'name': 'a.pdf', 'pages': 44}))\n",
+        encoding="utf-8",
+    )
+    s = {"model": "openai/local-specialist", "storage_path": str(tmp_path / "idx"),
+         "api_base": "http://127.0.0.1:4000", "api_key": "secret-token-xyz"}
+    out = asyncio.run(mod._run_build_subprocess(
+        s, str(tmp_path / "a.pdf"), timeout_s=10.0, worker_script=worker))
+    assert out == {"doc_id": "pi-sub", "name": "a.pdf", "pages": 44}
+    sys.modules.pop("pageindex_client_sub_ok", None)
+
+
+def test_build_subprocess_propagates_worker_error(tmp_path):
+    mod = _load("pageindex_client_sub_err", "client.py")
+    worker = tmp_path / "worker_err.py"
+    worker.write_text(
+        "import json\n"
+        "print('__PAGEINDEX_ERROR__:' + json.dumps({'error': 'corrupt pdf stream', 'type': 'ValueError'}))\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    s = {"model": "openai/local-specialist", "storage_path": str(tmp_path / "idx"),
+         "api_base": "http://127.0.0.1:4000", "api_key": "sk-local"}
+    with pytest.raises(mod.PageIndexError, match="corrupt pdf stream"):
+        asyncio.run(mod._run_build_subprocess(
+            s, str(tmp_path / "bad.pdf"), timeout_s=10.0, worker_script=worker))
+    sys.modules.pop("pageindex_client_sub_err", None)
+
+
+def test_build_subprocess_timeout_kills_spinning_worker(tmp_path):
+    import os
+    mod = _load("pageindex_client_sub_spin", "client.py")
+    pid_file = tmp_path / "spin.pid"
+    worker = tmp_path / "worker_spin.py"
+    worker.write_text(
+        f"import os, pathlib\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "x = 0\n"
+        "while True:\n"
+        "    x += 1\n",
+        encoding="utf-8",
+    )
+    s = {"model": "openai/local-specialist", "storage_path": str(tmp_path / "idx"),
+         "api_base": "http://127.0.0.1:4000", "api_key": "sk-local"}
+    with pytest.raises(mod.PageIndexTimeoutError, match="doc.extract"):
+        asyncio.run(mod._run_build_subprocess(
+            s, str(tmp_path / "spin.pdf"), timeout_s=0.4, worker_script=worker))
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    sys.modules.pop("pageindex_client_sub_spin", None)
