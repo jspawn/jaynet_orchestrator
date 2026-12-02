@@ -599,6 +599,41 @@ def _maybe_brain_gate_schema_notes(tools_schema: list[dict], active: bool,
             if active else tools_schema)
 
 
+def _reachable_tools(allowed: list[str] | None, *,
+                     explicit_tools: bool,
+                     tool_expansion: bool,
+                     tool_ceiling: list[str] | None,
+                     disabled: set[str] | None) -> set[str] | None:
+    """Finite set of tools reachable in this run, or None when unrestricted.
+
+    Returns None when the full toolset is reachable (`allowed is None`, or
+    `tools.load` can expand without a caller ceiling), preserving byte-identical
+    system prefixes across normal turns and prewarm. When the toolset is fixed
+    or bounded by `tool_ceiling`, returns the finite reachable set so prompt
+    blocks do not advertise unavailable tools.
+    """
+    if allowed is None:
+        return None
+    can_expand = ("tools.load" in allowed) and (not explicit_tools or tool_expansion)
+    if not can_expand:
+        return set(allowed)
+    if tool_ceiling is not None:
+        return set(allowed) | (set(tool_ceiling) - set(disabled or ()))
+    return None
+
+
+def _tool_reachable(reachable: set[str] | None, name: str,
+                    disabled: set[str] | None = None) -> bool:
+    if disabled and name in disabled:
+        return False
+    return reachable is None or name in reachable
+
+
+def _workspace_tools_reachable(reachable: set[str] | None) -> bool:
+    return reachable is None or any(
+        n.startswith(("fs.", "code.")) for n in reachable)
+
+
 def _brain_code_gate(config: dict, registry, allowed: list[str] | None,
                      depth: int, disabled: set[str] | None,
                      *, chat_mode: bool = False) -> list[str] | None:
@@ -1244,13 +1279,6 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         await emit("run_start", 0, {"message": user_message,
                                     "share_private": share_private})
 
-        # Message assembly (system prompt, history replay, datetime note,
-        # image blocks) lives in _assemble_messages — ordering there is
-        # prompt-cache-critical, don't inline-edit casually.
-        await self._assemble_messages(
-            rs, st, user_message=user_message, history=history, images=images,
-            depth=depth, extra_system=extra_system, work_root=work_root,
-            run_tmp=_run_tmp, base_system=base_system, run_config=run_config)
         # Per-run bookkeeping fields (private_taint, recent_calls,
         # trajectory, proc_*, ...) init via their RunState dataclass defaults
         # — see runtime/run_state.py.
@@ -1348,12 +1376,26 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             "diag": getattr(self.selector, "_diag", None),
         })
 
+        # Message assembly runs after tool selection so fixed/restricted
+        # toolsets omit prompt blocks advertising unavailable tools while
+        # unrestricted/expandable runs keep a byte-identical static prefix.
+        reachable_tools = _reachable_tools(
+            rs.allowed, explicit_tools=tools is not None,
+            tool_expansion=tool_expansion, tool_ceiling=tool_ceiling,
+            disabled=disabled_tools)
+        await self._assemble_messages(
+            rs, st, user_message=user_message, history=history, images=images,
+            depth=depth, extra_system=extra_system, work_root=work_root,
+            run_tmp=_run_tmp, base_system=base_system, run_config=run_config,
+            reachable_tools=reachable_tools, disabled_tools=disabled_tools)
+
         # Routing nudge, brain-gate toolset note, procedure autoload and
         # adaptive-thinking downgrade: _apply_brain_nudges (returns the
         # possibly-downgraded think flag).
         think = await self._apply_brain_nudges(
             rs, user_message=user_message, depth=depth, brain_gate=brain_gate,
-            think=think, emit=emit, run_overrides=_ro, run_config=run_config)
+            think=think, emit=emit, run_overrides=_ro, run_config=run_config,
+            reachable_tools=reachable_tools, disabled_tools=disabled_tools)
 
         # Token emitter: forwards streamed deltas as `token` events. scope is
         # "brain" for the orchestrator model, or a tool name (e.g. "llm.call").
@@ -2418,7 +2460,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
     async def _assemble_messages(self, rs, st, *, user_message, history,
                                  images, depth, extra_system, work_root,
-                                 run_tmp, base_system, run_config=None) -> None:
+                                 run_tmp, base_system, run_config=None,
+                                 reachable_tools: set[str] | None = None,
+                                 disabled_tools: set[str] | None = None) -> None:
         """Build rs.messages: system prompt, replayed history, datetime note,
         user turn (text or image blocks).
 
@@ -2430,7 +2474,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         system_content = await self._system_prompt(
             depth=depth, eff_threshold=st.architect_threshold,
             run_overrides=st.run_overrides, base_system=base_system,
-            run_config=run_config)
+            run_config=run_config, reachable_tools=reachable_tools,
+            disabled_tools=disabled_tools)
         rs.messages = [{"role": "system", "content": system_content}]
         # Prior turns (multi-turn memory) go after the system prompt so the
         # cacheable system+tools prefix is undisturbed. Only user/assistant text
@@ -2462,10 +2507,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if extra_system:
             rs.messages.append({"role": "system", "content": extra_system.strip()})
         from runtime.chat_mode import is_chat_mode as _is_chat_mode
-        _skip_ws = (_is_chat_mode(st.run_overrides) and not images
-                    and not (isinstance(user_message, str)
-                             and ("[Project:" in user_message
-                                  or "[Attached files" in user_message)))
+        _skip_ws = (
+            not _workspace_tools_reachable(reachable_tools)
+            or (_is_chat_mode(st.run_overrides) and not images
+                and not (isinstance(user_message, str)
+                         and ("[Project:" in user_message
+                              or "[Attached files" in user_message))))
         if work_root and not _skip_ws:
             from runtime.paths import HOME as _ORCH_HOME
             rs.messages.append({"role": "system", "content": (
@@ -2504,7 +2551,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
     async def _apply_brain_nudges(self, rs, *, user_message, depth,
                                   brain_gate, think, emit,
-                                  run_overrides=None, run_config=None) -> bool:
+                                  run_overrides=None, run_config=None,
+                                  reachable_tools: set[str] | None = None,
+                                  disabled_tools: set[str] | None = None) -> bool:
         """Depth-0 prompt-tail additions + the adaptive-thinking downgrade.
 
         Returns the (possibly downgraded) think flag.
@@ -2523,7 +2572,13 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if _is_chat_mode(run_overrides):
             return think
         if depth == 0:
-            if brain_gate:
+            _can_delegate = _tool_reachable(
+                reachable_tools, "specialist.delegate", disabled_tools)
+            _can_spawn = _tool_reachable(
+                reachable_tools, "agent.spawn", disabled_tools)
+            _can_code_check = _tool_reachable(
+                reachable_tools, "code.check", disabled_tools)
+            if brain_gate and (_can_delegate or _can_code_check):
                 # The standing prompt still names code.run in its verification
                 # bullets — one deterministic note maps those to the gated
                 # toolset instead of rewriting every bullet per mode.
@@ -2536,16 +2591,17 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     "build checks, small python computations). Building, "
                     "fixing, installing and long dev loops go to "
                     "specialist.delegate.")})
-            _nudge, _route_meta = await self._routing_nudge(
-                user_message, config=run_config)
-            if _route_meta:
-                # Route telemetry: every depth-0 run logs the routing
-                # source (plugin / keyword / none), the tag, confidence and
-                # latency, and what the keyword router WOULD have picked —
-                # the agreement question is answerable from trace.db — D023.
-                await emit("route_decision", 0, _route_meta)
-            if _nudge:
-                rs.messages.insert(-1, {"role": "system", "content": _nudge})
+            if _can_delegate or _can_spawn:
+                _nudge, _route_meta = await self._routing_nudge(
+                    user_message, config=run_config)
+                if _route_meta:
+                    # Route telemetry: every depth-0 run logs the routing
+                    # source (plugin / keyword / none), the tag, confidence and
+                    # latency, and what the keyword router WOULD have picked —
+                    # the agreement question is answerable from trace.db — D023.
+                    await emit("route_decision", 0, _route_meta)
+                if _nudge:
+                    rs.messages.insert(-1, {"role": "system", "content": _nudge})
             # Trusted attachment/size/diagnosis signals load instructions without
             # waiting for the brain to discover them. No tools are auto-executed.
             from runtime.skill_gate import autoload_payload, initial_skill_choices, render_autoload
@@ -2608,10 +2664,70 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 rs.messages.insert(-1, {"role": "system", "content": _instruction})
         return think
 
+    async def _routing_prompt_lines(self, config: dict, *,
+                                    can_delegate: bool,
+                                    can_spawn: bool) -> str:
+        """Render the semi-static specialist slot and strength-tag lines."""
+        if not (can_delegate or can_spawn):
+            return ""
+        _probe_results: list = []
+        try:
+            from tools.model.catalog import live_slot as _live_slot
+
+            async def _probe(slot=None):
+                try:
+                    return await (_live_slot(config) if slot is None
+                                  else _live_slot(config, slot=slot))
+                except Exception:
+                    return None
+
+            # Cold probes used to serialize run startup behind four health
+            # checks. Each keeps its own failure fallback; task cancellation
+            # still propagates through gather normally.
+            _probe_results = list(await asyncio.gather(
+                _probe("specialist"), _probe("specialist2"),
+                _probe("specialist3")))
+        except Exception:
+            _probe_results = []
+        out = ""
+        _slot = _probe_results[0] if _probe_results else None
+        if can_delegate and _slot:
+            _str = ", ".join(_slot.get("strengths") or []) or "unknown"
+            out += (f"\n\nSpecialist model: {_slot['serving']} "
+                    f"(strengths: {_str})")
+        # Strength-tag directory: what each registered tag means and who (if
+        # anyone) currently holds it — the brain asks for a capability by tag
+        # (agent.spawn strength="..."), the harness routes it mechanically.
+        # Same TTL-cached probes as the slot line: semi-static, cacheable.
+        try:
+            from tools.model.catalog import strength_registry as _sreg
+            _reg = _sreg(config) if can_spawn else None
+        except Exception:
+            _reg = None
+        if _reg:
+            _live: dict[str, str] = {}
+            for _s in _probe_results:
+                if _s and _s.get("alias"):
+                    for _tag in (_s.get("strengths") or []):
+                        _live.setdefault(_tag, _s["alias"])
+            _parts = []
+            for _tag, _desc in _reg.items():
+                _holder = _live.get(_tag)
+                _parts.append(f"{_tag} = {_desc}"
+                              + (f" (live: {_holder})" if _holder
+                                 else " (not live)"))
+            out += (
+                "\n\nStrength tags (route work with agent.spawn "
+                "strength=\"<tag>\"; the harness picks the model): "
+                + " · ".join(_parts))
+        return out
+
     async def _system_prompt(self, *, depth: int, eff_threshold: int,
                              run_overrides: dict,
                              base_system: str | None = None,
-                             run_config: dict | None = None) -> str:
+                             run_config: dict | None = None,
+                             reachable_tools: set[str] | None = None,
+                             disabled_tools: set[str] | None = None) -> str:
         """Assemble the system prompt for a run.
 
         Everything in here is reusable (base prompt, skill catalog, gate,
@@ -2647,17 +2763,22 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Per-run skill exclusion (eval A/B benchmark variants): the catalog
         # is re-rendered without the excluded skills; skill.load also refuses
         # them (ctx.disabled_skills). The cached full catalog is untouched.
-        # In Chat Mode we omit the full 30+ agent-skill catalog so greetings
-        # don't drown in j-space/tdd/fable doctrine; skill.load stays available.
+        # In Chat Mode (or runs where skill.load isn't reachable) we omit the
+        # 30+ agent-skill catalog so restricted/chat runs don't drown in
+        # unavailable playbooks.
+        _can_skill = _tool_reachable(
+            reachable_tools, "skill.load", disabled_tools)
         _ds = set((run_overrides or {}).get("disabled_skills") or [])
-        if chat_mode:
+        if chat_mode or not _can_skill:
             pass
         elif _ds:
             system_content += "\n\n" + render_catalog(
                 {k: v for k, v in self.skills.items() if k not in _ds})
         elif self.skill_catalog:
             system_content += "\n\n" + self.skill_catalog
-        if depth == 0 and not chat_mode and eff_threshold and 1 <= eff_threshold <= 4:
+        if (depth == 0 and not chat_mode and eff_threshold
+                and 1 <= eff_threshold <= 4
+                and _tool_reachable(reachable_tools, "architect", disabled_tools)):
             system_content += (
                 "\n\n— Complexity gate —\nBefore acting, rate this request's "
                 "complexity 1-4 (1 = trivial, one obvious step · 2 = simple, a few "
@@ -2670,69 +2791,21 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # Soft nudge, not an auto-load: the j-space gate only works when
             # the model classifies the task itself (and its own doctrine
             # forbids loading machinery the task didn't earn).
-            if "j-space" in self.skills:
+            if "j-space" in self.skills and _can_skill:
                 system_content += (
                     " Rated 3 or higher? That is loop-grade work — "
                     "`skill.load(\"j-space\")` earns its tokens there: gate, "
                     "ledger, and verification discipline for multi-stage tasks.")
-        # Which model actually sits on the specialist slot, and what it's
-        # good at — so the brain doesn't blindly specialist.delegate to a research
-        # model. Semi-static (live_slot is TTL-cached, and the line is stable
-        # while the slot is unchanged), so it belongs in the cacheable system
-        # prefix. Probe failure → omit the line entirely.
-        # Skipped in worker mode (base_system set): routing info is brain
-        # doctrine — a worker must never route, and skipping both blocks keeps
-        # the worker prefix stable across slot churn (cache-friendly).
-        _probe_results: list = []
-        try:
-            from tools.model.catalog import live_slot as _live_slot
-
-            async def _probe(slot=None):
-                try:
-                    return await (_live_slot(config) if slot is None
-                                  else _live_slot(config, slot=slot))
-                except Exception:
-                    return None
-
-            if not custom_base:
-                # Cold probes used to serialize run startup behind four health
-                # checks. Each keeps its own failure fallback; task cancellation
-                # still propagates through gather normally.
-                _probe_results = list(await asyncio.gather(
-                    _probe("specialist"), _probe("specialist2"),
-                    _probe("specialist3")))
-        except Exception:
-            _probe_results = []
-        _slot = _probe_results[0] if _probe_results else None
-        if _slot:
-            _str = ", ".join(_slot.get("strengths") or []) or "unknown"
-            system_content += (f"\n\nSpecialist model: {_slot['serving']} "
-                               f"(strengths: {_str})")
-        # Strength-tag directory: what each registered tag means and who (if
-        # anyone) currently holds it — the brain asks for a capability by tag
-        # (agent.spawn strength="..."), the harness routes it mechanically.
-        # Same TTL-cached probes as the slot line: semi-static, cacheable.
-        try:
-            from tools.model.catalog import strength_registry as _sreg
-            _reg = _sreg(config) if not custom_base else None
-        except Exception:
-            _reg = None
-        if _reg:
-            _live: dict[str, str] = {}
-            for _s in _probe_results:
-                if _s and _s.get("alias"):
-                    for _tag in (_s.get("strengths") or []):
-                        _live.setdefault(_tag, _s["alias"])
-            _parts = []
-            for _tag, _desc in _reg.items():
-                _holder = _live.get(_tag)
-                _parts.append(f"{_tag} = {_desc}"
-                              + (f" (live: {_holder})" if _holder
-                                 else " (not live)"))
-            system_content += (
-                "\n\nStrength tags (route work with agent.spawn "
-                "strength=\"<tag>\"; the harness picks the model): "
-                + " · ".join(_parts))
+        # Specialist slot + strength-tag directory: brain-only (skipped in
+        # worker/chat mode) and only injected when the corresponding routing
+        # tool is reachable in this run.
+        if not custom_base:
+            system_content += await self._routing_prompt_lines(
+                config,
+                can_delegate=_tool_reachable(
+                    reachable_tools, "specialist.delegate", disabled_tools),
+                can_spawn=_tool_reachable(
+                    reachable_tools, "agent.spawn", disabled_tools))
         # User location (orchestrator.location): semi-static, so it belongs in
         # the cacheable prefix. Set → local/travel/nearby queries can assume
         # it; unset → the model asks instead of guessing.

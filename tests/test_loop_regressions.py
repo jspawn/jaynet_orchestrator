@@ -5363,3 +5363,160 @@ def test_tools_used_marks_loop_guard_refusal_blocked(tmp_path):
     out = asyncio.run(rt.run("loop test", work_root=str(tmp_path)))
     assert out["status"] == "ok"
     assert out["tools_used"] == ["fs.read", "fs.read", "fs.read (blocked)"]
+
+
+# ---- reachable-tool prompt gating ------------------------------------------
+# Restricted runs (stub-tool evals, narrowed sub-agents, explicit --tools)
+# must not receive prompt blocks advertising tools that cannot be called.
+
+def test_restricted_toolset_omits_unavailable_prompt_blocks(monkeypatch, tmp_path):
+    from tools.model import catalog as model_catalog
+    probed = []
+
+    async def fake_live_slot(cfg, slot="specialist"):
+        probed.append(slot)
+        return {"alias": "local-specialist", "serving": "qwen-coder",
+                "strengths": ["coding"]}
+
+    monkeypatch.setattr(model_catalog, "live_slot", fake_live_slot)
+    reg = _Registry([
+        "bfcl.requests_get", "fs.read", "code.check", "skill.load",
+        "architect", "specialist.delegate", "agent.spawn",
+    ])
+    rt, seen = _runtime(reg, [_final("ok")])
+    rt.skill_catalog = "SKILLCATALOG_BODY"
+    rt.skills = {"j-space": object()}
+    rt.config = {
+        **rt.config,
+        "architect": {"threshold": 3, "mode": "auto"},
+        "tools": {"code": {"brain_mode": "verify"}},
+        "models": {"presets": {"s": {"alias": "local-specialist",
+                                     "strengths": ["coding"]}},
+                   "strengths": {"coding": "code synthesis"}},
+        "tool_selection": {"mode": "all",
+                           "routing_nudge": {"enabled": True,
+                                             "code_keywords": ["implement"]}},
+    }
+
+    out = asyncio.run(rt.run(
+        "Please implement an IP lookup client",
+        tools=["bfcl.requests_get"],
+        work_root=str(tmp_path),
+    ))
+    assert out["status"] == "ok"
+    all_sys = "\n".join(str(m.get("content") or "") for m in seen[0]
+                        if m.get("role") == "system")
+    assert "Your workspace" not in all_sys
+    assert "SKILLCATALOG_BODY" not in all_sys
+    assert "Complexity gate" not in all_sys
+    assert "Specialist model:" not in all_sys
+    assert "Strength tags" not in all_sys
+    assert "Toolset note for this run" not in all_sys
+    assert "specialist.delegate" not in all_sys
+    assert probed == []
+
+
+def test_restricted_toolset_keeps_matching_blocks_only(monkeypatch, tmp_path):
+    from tools.model import catalog as model_catalog
+
+    async def fake_live_slot(cfg, slot="specialist"):
+        if slot == "specialist":
+            return {"alias": "local-specialist", "serving": "qwen-coder",
+                    "strengths": ["coding"]}
+        return None
+
+    monkeypatch.setattr(model_catalog, "live_slot", fake_live_slot)
+    reg = _Registry([
+        "fs.read", "skill.load", "architect", "specialist.delegate", "agent.spawn",
+    ])
+    rt, seen = _runtime(reg, [_final("a"), _final("b"), _final("c"), _final("d")])
+    rt.skill_catalog = "SKILLCATALOG_BODY"
+    rt.skills = {"j-space": object()}
+    rt.config = {
+        **rt.config,
+        "architect": {"threshold": 3, "mode": "auto"},
+        "models": {"strengths": {"coding": "code synthesis"}},
+    }
+
+    # fs.read keeps workspace note, omits skills/architect/routing
+    asyncio.run(rt.run("check files", tools=["fs.read"], work_root=str(tmp_path)))
+    sys_fs = "\n".join(str(m.get("content") or "") for m in seen[-1]
+                       if m.get("role") == "system")
+    assert "Your workspace" in sys_fs
+    assert "SKILLCATALOG_BODY" not in sys_fs
+    assert "Complexity gate" not in sys_fs
+    assert "Specialist model:" not in sys_fs
+
+    # architect without skill.load keeps Complexity gate, omits j-space nudge
+    asyncio.run(rt.run("plan it", tools=["architect"]))
+    sys_arch = seen[-1][0]["content"]
+    assert "Complexity gate" in sys_arch
+    assert 'skill.load("j-space")' not in sys_arch
+    assert "SKILLCATALOG_BODY" not in sys_arch
+
+    # specialist.delegate alone gets Specialist model without Strength tags
+    asyncio.run(rt.run("route it", tools=["specialist.delegate"]))
+    sys_del = seen[-1][0]["content"]
+    assert "Specialist model: qwen-coder" in sys_del
+    assert "Strength tags" not in sys_del
+
+    # agent.spawn alone gets Strength tags without Specialist model
+    asyncio.run(rt.run("spawn it", tools=["agent.spawn"]))
+    sys_sp = seen[-1][0]["content"]
+    assert "Strength tags" in sys_sp
+    assert "Specialist model:" not in sys_sp
+
+
+def test_expandable_auto_mode_stays_byte_identical_with_prewarm(monkeypatch):
+    from runtime import prewarm
+    from tools.model import catalog as model_catalog
+
+    async def fake_live_slot(cfg, slot="specialist"):
+        if slot == "specialist":
+            return {"alias": "local-specialist", "serving": "qwen-coder",
+                    "strengths": ["coding"]}
+        return None
+
+    monkeypatch.setattr(model_catalog, "live_slot", fake_live_slot)
+    reg = _Registry([
+        "fs.list", "skill.load", "tools.load", "architect",
+        "specialist.delegate", "agent.spawn",
+    ])
+    rt, seen = _runtime(reg, [_final("ok")])
+    rt.skill_catalog = "SKILLCATALOG_BODY"
+    rt.skills = {"j-space": object()}
+    rt.config = {
+        **rt.config,
+        "architect": {"threshold": 3, "mode": "auto"},
+        "models": {"strengths": {"coding": "code synthesis"}},
+        "tool_selection": {"mode": "auto",
+                           "core_namespaces": ["fs.list", "skill.load", "tools.load"],
+                           "keyword_namespaces": {"architect": ["refactor"],
+                                                  "specialist": ["refactor"]}},
+    }
+    rt.selector = ToolSelector(rt.registry, rt.config)
+
+    pw_msgs, _ = asyncio.run(prewarm.prepare_turn(
+        rt, model="local-orchestrator", think=False, requested=None,
+        is_admin=True, disabled=set()))
+    asyncio.run(rt.run("refactor this helper"))
+    assert pw_msgs[0]["content"] == seen[0][0]["content"]
+    assert "SKILLCATALOG_BODY" in seen[0][0]["content"]
+    assert "Complexity gate" in seen[0][0]["content"]
+    assert "Specialist model: qwen-coder" in seen[0][0]["content"]
+    assert "Strength tags" in seen[0][0]["content"]
+
+
+def test_disabled_tools_omit_matching_prompt_blocks():
+    reg = _Registry(["fs.read", "skill.load", "architect", "tools.load"])
+    rt, seen = _runtime(reg, [_final("ok"), _final("ok")])
+    rt.skill_catalog = "SKILLCATALOG_BODY"
+    rt.skills = {"j-space": object()}
+    rt.config = {**rt.config, "architect": {"threshold": 3, "mode": "auto"}}
+    asyncio.run(rt.run("hi"))
+    assert "SKILLCATALOG_BODY" in seen[0][0]["content"]
+    assert "Complexity gate" in seen[0][0]["content"]
+    asyncio.run(rt.run("hi", disabled_tools={"skill.load", "architect"}))
+    sys0 = seen[1][0]["content"]
+    assert "SKILLCATALOG_BODY" not in sys0
+    assert "Complexity gate" not in sys0

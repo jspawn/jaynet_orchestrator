@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.4 — 2026-12-02
+
+- **Gate prompt blocks and brain nudges by tool reachability
+  (`runtime/loop.py`, `runtime/prewarm.py`):** computes a run's finite reachable
+  toolset after tool selection (`None` when unrestricted or expandable via
+  `tools.load` without a ceiling, preserving byte-identical Turn-1 pre-warm and
+  chat prefixes) and omits `— Your workspace —` (without `fs.*`/`code.*`),
+  `skill_catalog` / `j-space` nudge (without `skill.load`),
+  `— Complexity gate —` (without `architect`), `Specialist model:` /
+  `Strength tags` + live slot probes (without `specialist.delegate` /
+  `agent.spawn`), and `brain_gate` / `_routing_nudge` notes when those tools
+  cannot be called or are disabled.
+- **Security pin (`requirements-litellm.lock`):** bumps `semver` `3.1.2` →
+  `3.1.3` (`CVE-2026-140095`, keeps `scripts/check_dep_audit.sh` green).
+
 ## 1.58.3 — 2026-12-02
 
 - **Exclude deterministic (`judge: off`) checks from `avg_score`

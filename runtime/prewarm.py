@@ -26,6 +26,7 @@ async def prepare_turn(runtime, *, model: str, think: bool,
         _brain_gate_active,
         _maybe_brain_gate_schema_notes,
         _patch_run_config,
+        _reachable_tools,
         _tool_policy_match,
     )
     from runtime.preset_store import profile_for
@@ -67,9 +68,13 @@ async def prepare_turn(runtime, *, model: str, think: bool,
     threshold = ro.get("architect_threshold")
     if threshold is None:
         threshold = (run_config.get("architect") or {}).get("threshold", 0)
+    reachable = _reachable_tools(
+        allowed, explicit_tools=requested is not None,
+        tool_expansion=False, tool_ceiling=None, disabled=disabled)
     system = await runtime._system_prompt(
         depth=0, eff_threshold=int(threshold or 0), run_overrides=ro,
-        run_config=run_config)
+        run_config=run_config, reachable_tools=reachable,
+        disabled_tools=disabled)
     return ([{"role": "system", "content": system},
              {"role": "user", "content": " "}], schema)
 
