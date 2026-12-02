@@ -301,9 +301,21 @@ class ModelClientMixin:
 
     @property
     def _think_aliases(self) -> frozenset | None:
-        # Test harnesses and embedders that bypass AgentRuntime.__init__ get
-        # the legacy behavior (every local alias receives the thinking switch).
-        return getattr(self, "_think_switch_aliases", None)
+        # Explicit override (tests) wins; otherwise compute LIVE from
+        # self.config so DB presets loaded after AgentRuntime.__init__()
+        # (web/server.py load_into_config) and hot-applied Admin edits take
+        # effect immediately on both slot and local-preset-* aliases.
+        override = getattr(self, "_think_switch_aliases", None)
+        if override is not None:
+            return override
+        if not getattr(self, "_think_switch_live", False):
+            # Test harnesses and embedders that bypass AgentRuntime.__init__ get
+            # the legacy behavior (every local alias receives the thinking switch).
+            return None
+        from runtime.preset_store import think_switch_aliases
+        return think_switch_aliases(
+            getattr(self, "config", None) or {},
+            getattr(self, "_local_aliases", frozenset()))
 
     def _think_family(self, model: str | None) -> str:
         """The serving preset's think-markup family (profile.think_strip) —
@@ -340,7 +352,16 @@ class ModelClientMixin:
         cloud aliases are unset → None → real off-box parallelism is unthrottled.
         The gate wraps a single call only (not the agent loop), so a parent that
         spawns children has already released its slot before awaiting them."""
-        limit = self._local_concurrency.get(model)
+        conc = self._local_concurrency
+        limit = conc.get(model)
+        if not isinstance(limit, int) or limit <= 0:
+            from runtime.preset_store import INTERNAL_ALIAS_PREFIX
+            if isinstance(model, str) and model.startswith(INTERNAL_ALIAS_PREFIX):
+                pname = model[len(INTERNAL_ALIAS_PREFIX):]
+                p = (((getattr(self, "config", None) or {}).get("models") or {})
+                     .get("presets") or {}).get(pname)
+                if isinstance(p, dict) and p.get("alias"):
+                    limit = conc.get(p["alias"])
         if not isinstance(limit, int) or limit <= 0:
             return None
         sem = self._model_sems.get(model)

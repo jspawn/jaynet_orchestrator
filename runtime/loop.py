@@ -885,16 +885,14 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # local_concurrency keys are local backends by definition, so they get
         # the jinja thinking switch even without the prefix.
         self._local_aliases = frozenset(self._local_concurrency)
-        # Which of those aliases actually understand the jinja thinking switch
-        # (chat_template_kwargs). llama.cpp servers do; adopted vLLM/Ollama
-        # endpoints (remote presets with a non-llama backend) only when the
-        # admin opts in via the preset's caps.thinking — otherwise the kwarg
-        # would be forwarded to a server that may reject or misread it.
+        # Which local aliases actually understand the jinja thinking switch
+        # (chat_template_kwargs). Computed LIVE in ModelClientMixin._think_aliases
+        # from self.config so DB presets loaded via preset_store.load_into_config
+        # AFTER __init__ (web/server.py) and hot-edited caps.thinking apply
+        # immediately to both slot aliases and local-preset-* targets.
         from runtime.preset_store import resolve_slot as _resolve_slot
-        from runtime.preset_store import think_switch_aliases
         brain_p = _resolve_slot(self.config, "brain")
-        self._think_switch_aliases = think_switch_aliases(
-            self.config, self._local_aliases)
+        self._think_switch_live = True
         # NOTE: orchestrator.reasoning_budget_tokens is read live per turn in
         # model_client._reasoning_budget_for (Config-tab override hot-applies;
         # the brain preset's profile.reasoning_budget_tokens wins — §4b).

@@ -5,6 +5,19 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.58.5 — 2026-12-02
+
+- **Live thinking-switch aliases & DB-preset concurrency
+  (`runtime/model_client.py`, `runtime/loop.py`, `runtime/final_guards.py`):**
+  computes `_think_aliases` dynamically from `self.config` (instead of freezing
+  a boot-time snapshot in `AgentRuntime.__init__()` before
+  `preset_store.load_into_config()` runs in `web/server.py`), updates
+  `CompletionCapGuard` to read `rt._think_aliases`, and resolves
+  `local-preset-*` concurrency limits dynamically in `_model_sem()`. DB-only
+  presets (such as Saber specialists) and hot-edited `caps.thinking` changes
+  now receive `chat_template_kwargs.enable_thinking: false` on cap-out retries
+  and inherit their slot's concurrency gate immediately without a restart.
+
 ## 1.58.4 — 2026-12-02
 
 - **Gate prompt blocks and brain nudges by tool reachability

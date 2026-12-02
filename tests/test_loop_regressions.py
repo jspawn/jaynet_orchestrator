@@ -5520,3 +5520,51 @@ def test_disabled_tools_omit_matching_prompt_blocks():
     sys0 = seen[1][0]["content"]
     assert "SKILLCATALOG_BODY" not in sys0
     assert "Complexity gate" not in sys0
+
+
+# ---- live _think_aliases and _model_sem after DB preset reload --------------
+# web/server.py calls preset_store.load_into_config(runtime.config) AFTER
+# AgentRuntime.__init__(); DB presets (local-preset-*) must still get the
+# thinking switch in model_client + CapGuard and inherit local concurrency.
+
+def test_think_aliases_and_concurrency_track_post_init_db_presets():
+    from runtime.final_guards import CompletionCapGuard, GuardContext
+    from runtime.run_state import RunState
+
+    rt, _ = _runtime(_Registry([]), [])
+    rt._think_switch_live = True
+    rt._local_concurrency = {"local-specialist": 1}
+    rt._local_aliases = frozenset(rt._local_concurrency)
+    rt.config = {**rt.config, "models": {"presets": {}, "slots": {}}}
+
+    target = "local-preset-specialist-saber"
+    assert target not in rt._think_aliases
+    assert rt._model_sem(target) is None
+
+    # Simulate load_into_config() / Admin UI adding a Saber preset after boot.
+    rt.config["models"]["presets"]["specialist-saber"] = {
+        "alias": "local-specialist",
+        "backend": "saber",
+        "caps": {"thinking": True},
+    }
+    assert target in rt._think_aliases
+    sem = rt._model_sem(target)
+    assert sem is not None and sem._value == 1
+
+    gctx = GuardContext(
+        runtime=rt, ctx=None, cfg={}, user_message="solve",
+        depth=1, eff_model=target,
+        turn={"finish_reason": "length", "usage": {"completion_tokens": 8192}},
+        call_think=True)
+    nudge = asyncio.run(CompletionCapGuard(gctx).check(RunState(budget=None), ""))
+    assert nudge is not None
+    assert nudge.think_off is True
+    assert nudge.data["think_off"] is True
+
+    # Hot-disabling caps.thinking takes effect immediately on the next turn.
+    rt.config["models"]["presets"]["specialist-saber"]["caps"]["thinking"] = False
+    assert target not in rt._think_aliases
+    nudge2 = asyncio.run(CompletionCapGuard(gctx).check(RunState(budget=None), ""))
+    assert nudge2 is not None
+    assert nudge2.think_off is False
+    assert nudge2.data["think_off"] is False

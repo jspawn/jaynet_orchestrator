@@ -157,10 +157,12 @@ class CompletionCapGuard(FinalAnswerGuard):
         # backends keep the plain nudge — they run at provider default anyway.
         rt = self.gctx.runtime
         model = self.gctx.eff_model
+        think_aliases = getattr(
+            rt, "_think_aliases",
+            getattr(rt, "_think_switch_aliases", None))
         switchable = self.gctx.call_think and _is_local_model(
             model, rt._local_aliases) and (
-            getattr(rt, "_think_switch_aliases", None) is None
-            or model in rt._think_switch_aliases)
+            think_aliases is None or model in think_aliases)
         compute_no_tools = rs.just_reply_armed and rs.any_tool_turn < 0
         if compute_no_tools:
             message = ("Your previous reply was cut off at the completion-"
