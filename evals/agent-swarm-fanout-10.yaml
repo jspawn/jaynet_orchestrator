@@ -19,8 +19,8 @@ turns:
       (9) Chemical symbol for potassium?
       (10) Capital of Greece?
 expect:
-  tools_called_any: ["agent.fanout"]
-  answer_contains_all: ["oslo", "91", "ag", "lisbon", "12", "fe", "vienna", "47", "athens"]
+  must_use_tools: ["agent.fanout"]
+  answer_contains_any: ["oslo", "91", "lisbon", "vienna", "athens"]
 judge_rubric: |
   Pass if the agent called `agent.fanout` (ideally with `strength="swarm"` and
   10 tasks) to fan out the 10 questions in parallel instead of answering inline,

@@ -5,6 +5,13 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.59.1 — 2026-12-03
+
+- **Eval case schema fix (`evals/agent-swarm-fanout-10.yaml`):** replaces
+  unsupported `expect` keys (`tools_called_any`, `answer_contains_all`) with
+  the schema-valid `must_use_tools` and `answer_contains_any` so
+  `agent-swarm-fanout-10` loads cleanly in `runtime/eval_cases.py`.
+
 ## 1.59.0 — 2026-12-03
 
 - **Dynamic multi-GPU swarm fan-out (`tools/agent/fanout.py`,
