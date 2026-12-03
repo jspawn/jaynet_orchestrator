@@ -188,7 +188,8 @@ class ToolSelectionConfig(_Section):
                     "panel", "adversarial"],
         "agent": ["fanout", "fan out", "in parallel", "parallelize",
                   "map-reduce", "map reduce", "several subtasks",
-                  "parallel subtasks", "spawn", "subagent", "sub-agent"],
+                  "parallel subtasks", "spawn", "subagent", "sub-agent",
+                  "swarm", "batch", "each file", "every file", "all files"],
         "schedule": ["schedule", "remind", "reminder", "cron",
                      "every morning", "every day", "every hour",
                      "in an hour", "later today", "recurring"],
@@ -427,6 +428,9 @@ class ModelsConfig(_Section):
         "reasoning": "math, logic, planning, tricky deduction",
         "research": "literature and web research, analysis, synthesis",
         "security": "security research, exploit analysis, pentesting",
+        "swarm": "fast parallel map-reduce workers (multi-slot, multi-GPU) "
+                 "for batch extraction, summarizing/triaging N files or URLs, "
+                 "or best-of-N",
         "vision": "image understanding",
         "visual-web": "rendered-page understanding — screenshots, visual "
                       "layout, indentation, positioning",

@@ -5,6 +5,34 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.59.0 — 2026-12-03
+
+- **Dynamic multi-GPU swarm fan-out (`tools/agent/fanout.py`,
+  `tools/model/catalog.py`, `runtime/preset_store.py`, `runtime/cloud_store.py`,
+  `runtime/model_client.py`, `scripts/start-model.sh`):** adds `local-swarm`
+  role alias and `models.strengths.swarm` with fit-aware, demand-driven replica
+  scaling from a single swarm preset. `agent.fanout(strength="swarm")` computes
+  `ceil(len(tasks) / slots_per_replica)`, probes already-live replicas
+  (`live_swarm_replicas()`), dynamically places only the deficit across
+  eligible GPUs based on live free VRAM and available host RAM (zero evictions
+  — never displaces the brain), launches replicas with `--port` / `--gpu` /
+  `--parallel` overrides, round-robins tasks across all ready replicas, and
+  passes a lean worker prompt. `cloud_store.render()` pre-renders replica pool
+  routes (`local-preset-<name>` + `-r1..-rN`, skipping claimed ports), and
+  `_model_sem()` / `think_switch_aliases()` / `profile_for()` honor
+  preset-level `profile.concurrency` and `profile.max_replicas` across all
+  replica aliases.
+- **Admin UI alias role dropdown (`web/static/admin.html`,
+  `web/static/admin.js`):** replaces the bare preset alias text input with a
+  role dropdown (`local-orchestrator`, `local-specialist[2/3]`, `local-vision`,
+  `local-chat`, `local-swarm`, `(none)`, and `custom…` revealing the text
+  input) plus a `swarm` pill in the catalog table.
+- **Swarm playbook, preset & eval (`skills/swarm/SKILL.md`,
+  `presets/swarm-voltron-1-1-mini.conf`, `evals/agent-swarm-fanout-10.yaml`,
+  `config/runtime.yaml`, `runtime/config_schema.py`, `docs/catalog.md`):**
+  adds the map-reduce `swarm` skill, Voltron-1.1-Mini (LFM3-1.7B `Q8_0`,
+  `f16` KV, `PARALLEL=5`) reference preset, and a 10-subtask swarm eval case.
+
 ## 1.58.6 — 2026-12-02
 
 - **Killable subprocess & bounded timeout for `doc.index`

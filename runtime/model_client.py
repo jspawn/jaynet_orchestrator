@@ -348,20 +348,30 @@ class ModelClientMixin:
 
     def _model_sem(self, model: str):
         """Concurrency gate (asyncio.Semaphore) for in-flight calls to `model`,
-        or None if unbounded. Local backends map to their server's slot count;
-        cloud aliases are unset → None → real off-box parallelism is unthrottled.
-        The gate wraps a single call only (not the agent loop), so a parent that
-        spawns children has already released its slot before awaiting them."""
-        conc = self._local_concurrency
-        limit = conc.get(model)
-        if not isinstance(limit, int) or limit <= 0:
-            from runtime.preset_store import INTERNAL_ALIAS_PREFIX
-            if isinstance(model, str) and model.startswith(INTERNAL_ALIAS_PREFIX):
-                pname = model[len(INTERNAL_ALIAS_PREFIX):]
-                p = (((getattr(self, "config", None) or {}).get("models") or {})
-                     .get("presets") or {}).get(pname)
-                if isinstance(p, dict) and p.get("alias"):
-                    limit = conc.get(p["alias"])
+        or None if unbounded. Preset `profile.concurrency` wins (so multi-slot
+        swarm presets carry their own `--parallel` slot count cleanly); else
+        falls back to `orchestrator.local_concurrency` (inheriting the preset's
+        public alias limit for `local-preset-*` targets). Cloud aliases stay
+        unset → None → off-box parallelism is unthrottled."""
+        from runtime.preset_store import (
+            INTERNAL_ALIAS_PREFIX,
+            parse_internal_preset_alias,
+            profile_for,
+        )
+        cfg = getattr(self, "config", None) or {}
+        prof_limit = profile_for(cfg, model).get("concurrency")
+        if isinstance(prof_limit, int) and prof_limit > 0:
+            limit: int | None = prof_limit
+        else:
+            conc = self._local_concurrency
+            limit = conc.get(model)
+            if not isinstance(limit, int) or limit <= 0:
+                if isinstance(model, str) and model.startswith(INTERNAL_ALIAS_PREFIX):
+                    presets = (cfg.get("models") or {}).get("presets") or {}
+                    pname, _ = parse_internal_preset_alias(model, presets)
+                    p = presets.get(pname)
+                    if isinstance(p, dict) and p.get("alias"):
+                        limit = conc.get(p["alias"])
         if not isinstance(limit, int) or limit <= 0:
             return None
         sem = self._model_sems.get(model)

@@ -20,13 +20,187 @@ Two honest caveats, inherited from agent.spawn's physics:
 from __future__ import annotations
 
 import asyncio
+import math
 
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.agent.spawn import _resolve_spawn_model
 from tools.llm.cloud_models import valid_model_names
 
-_MAX_TASKS = 8
+_MAX_TASKS = 16
 _TASK_PREVIEW = 120       # chars of each task echoed back in the result
+_SWARM_STRENGTH = "swarm"
+_DEFAULT_SWARM_SLOTS = 4
+
+
+def _slots_per_replica(config: dict, preset_name: str) -> int:
+    """Concurrent request slots one replica of `preset_name` handles."""
+    from runtime.preset_store import profile_for
+    prof = profile_for(config, f"local-preset-{preset_name}")
+    raw = prof.get("concurrency")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    presets = ((config.get("models") or {}).get("presets") or {})
+    alias = str((presets.get(preset_name) or {}).get("alias") or "")
+    conc = ((config.get("orchestrator") or {}).get("local_concurrency") or {})
+    raw = conc.get(alias)
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    return _DEFAULT_SWARM_SLOTS
+
+
+async def _resolve_swarm_targets(
+    ctx: ToolContext, plans: list[dict], n_tasks: int,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Dynamically size and place swarm replicas for `n_tasks` based on live
+    free VRAM/RAM — never evicting the brain or any running model.
+
+    Works seamlessly with ONE multi-GPU swarm preset (spawning 1, 2, ... N
+    replicas dynamically on whichever GPUs have room) or multiple distinct
+    swarm presets.
+    """
+    from tools.model.catalog import (
+        launch_swarm_replica,
+        live_swarm_replicas,
+        plan_swarm_placements,
+    )
+    presets = ((ctx.config.get("models") or {}).get("presets") or {})
+    exact_names: list[str] = []
+    for p in plans:
+        if p.get("allround") or p.get("brain"):
+            continue
+        pname = str(p.get("preset") or "")
+        if pname and pname not in exact_names:
+            exact_names.append(pname)
+    if not exact_names:
+        return [], []
+
+    # 1. Discover already-running replicas across all swarm presets.
+    live_by_preset: dict[str, list[dict]] = {}
+    probe_results = await asyncio.gather(
+        *(live_swarm_replicas(ctx.config, n) for n in exact_names))
+    live_targets: list[tuple[str, str]] = []
+    for pname, reps in zip(exact_names, probe_results, strict=True):
+        live_by_preset[pname] = reps
+        for r in reps:
+            live_targets.append((str(r["target"]), pname))
+
+    # 2. Compute how many replicas `n_tasks` actually needs.
+    slots = _slots_per_replica(ctx.config, exact_names[0])
+    needed = max(1, math.ceil(n_tasks / max(1, slots)))
+    if len(live_targets) >= needed or not getattr(ctx, "is_admin", False):
+        return live_targets, []
+
+    # 3. Dynamically place and boot ONLY the deficit that fits in live VRAM/RAM.
+    deficit = needed - len(live_targets)
+    planned: list[tuple[dict, dict]] = []
+    for pname in exact_names:
+        if deficit <= 0:
+            break
+        pcfg = presets.get(pname) or {}
+        if not pcfg or (pcfg.get("remote_host") or "").strip():
+            continue
+        live_idx = {int(r["idx"]) for r in live_by_preset.get(pname, [])}
+        batch = await plan_swarm_placements(
+            ctx, pname, pcfg,
+            needed_replicas=len(live_idx) + deficit,
+            live_indices=live_idx)
+        for pl in batch:
+            planned.append((pl, pcfg))
+            deficit -= 1
+            if deficit <= 0:
+                break
+
+    if not planned:
+        return live_targets, []
+
+    booted = await asyncio.gather(
+        *(launch_swarm_replica(ctx, pl, pcfg) for pl, pcfg in planned))
+    started: list[str] = []
+    for item in booted:
+        if not item:
+            continue
+        live_targets.append((str(item["target"]), str(item["preset"])))
+        gpu_s = f"gpu{item['gpu']}" if item.get("gpu") else "cpu"
+        started.append(f"{item['preset']}@{gpu_s}:{item['port']}")
+    return live_targets, started
+
+
+async def _co_resident_boot_strength(
+    ctx: ToolContext, plans: list[dict],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Auto-boot one stopped non-swarm preset ONLY when it fits alongside
+    running models (zero evictions — never touches the brain)."""
+    if not getattr(ctx, "is_admin", False):
+        return [], []
+    from tools.model.catalog import ModelUse, plan_eviction
+    presets = ((ctx.config.get("models") or {}).get("presets") or {})
+    for plan in plans:
+        if plan.get("mode") != "swap" or plan.get("allround") or plan.get("brain"):
+            continue
+        pname = str(plan.get("preset") or "")
+        pcfg = presets.get(pname) or {}
+        if not pcfg or (pcfg.get("remote_host") or "").strip():
+            continue
+        if await plan_eviction(ctx, pcfg, include_brain=False):
+            continue
+        res = await ModelUse().execute({"preset": pname, "swap": False}, ctx)
+        if res.status == "ok":
+            tgt = str(plan.get("target") or plan.get("alias") or "")
+            if tgt:
+                return [(tgt, pname)], [pname]
+    return [], []
+
+
+async def _resolve_strength_targets(
+    ctx: ToolContext, strength: str, n_tasks: int = 1,
+) -> tuple[list[tuple[str, str]], list[str], str | None]:
+    """Resolve `strength` to `[(model_target, primary_preset), ...]`.
+
+    For `strength == "swarm"`, dynamically scales and spreads replicas across
+    eligible GPUs/RAM based on `n_tasks` and live headroom without evicting the
+    brain. For other strengths, preserves single-primary priority order.
+    """
+    from runtime.preset_store import slot_preset_name
+    from tools.model.catalog import (
+        live_slot,
+        preferred_brain,
+        route_strength,
+        strength_plans,
+    )
+    plans = await strength_plans(ctx.config, strength)
+    if strength == _SWARM_STRENGTH:
+        swarm_targets, started = await _resolve_swarm_targets(
+            ctx, plans, n_tasks)
+        if swarm_targets:
+            return swarm_targets, started, None
+
+    live_exact = [
+        p for p in plans
+        if p.get("mode") == "live" and not p.get("allround") and not p.get("brain")
+    ]
+    if not live_exact and strength != _SWARM_STRENGTH:
+        booted, started = await _co_resident_boot_strength(ctx, plans)
+        if booted:
+            return booted, started, None
+
+    model = await route_strength(ctx.config, strength)
+    plan = next((p for p in plans
+                 if p.get("mode") != "swap"
+                 and p.get("alias") == model), None)
+    if plan:
+        return [(str(plan["target"]), str(plan.get("preset") or ""))], [], None
+    if model:
+        return [(model, "")], [], None
+    brain = preferred_brain(ctx.config)
+    live = await live_slot(ctx.config, slot="brain")
+    if (brain and live and live.get("preset") == brain["preset"]
+            and slot_preset_name(ctx.config, "brain") == brain["preset"]):
+        return [("local-orchestrator", str(brain["preset"]))], [], None
+    return [], [], (
+        f"no live specialist tagged '{strength}' — boot it with model.ensure "
+        "first (or ensure enough free VRAM for co-resident launch), or pass "
+        "an explicit model"
+    )
 
 
 class AgentFanout(Tool):
@@ -39,12 +213,13 @@ class AgentFanout(Tool):
         "conversation. All children share one `tools` subset / `model` / "
         "`strength` routing (same rules as agent.spawn). You merge the "
         "returned reports — that's the reduce step. Use when a task splits "
-        "into independent pieces (summarize/audit/transform N things); "
-        "overkill for one subtask (use agent.spawn) or one tool call (just "
-        "call it). Note: children on the SAME local model serialize on its "
-        "GPU — parallel speedup needs different models (specialist/cloud); "
-        "context isolation you get either way. All spend counts against "
-        "your own budget ceilings."
+        "into independent pieces (summarize/audit/extract/transform N things, "
+        "or best-of-N); overkill for one subtask (use agent.spawn) or one "
+        "tool call (just call it). Pass `strength=\"swarm\"` to run truly in "
+        "parallel across multi-slot / multi-GPU swarm worker replicas (auto-"
+        "loaded alongside the brain when VRAM permits); single-slot local "
+        "models still serialize on their GPU. All spend counts against your "
+        "own budget ceilings."
     )
     private = True
 
@@ -119,10 +294,12 @@ class AgentFanout(Tool):
                                     f"fan out at most {_MAX_TASKS} children; "
                                     "batch the rest in a second call")
 
-        # Model/strength resolution mirrors agent.spawn exactly (friendly
-        # aliases, live serve aliases, strength-tag routing with actionable
-        # errors) — one resolution for all children.
+        # Model/strength resolution mirrors agent.spawn (friendly aliases,
+        # live serve aliases, strength-tag routing) plus multi-replica round-
+        # robin and co-resident auto-boot for `strength="swarm"`.
         model = args.get("model")
+        targets: list[tuple[str | None, str]] = []
+        started: list[str] = []
         if model:
             resolved = _resolve_spawn_model(model, ctx)
             if resolved is None:
@@ -130,54 +307,51 @@ class AgentFanout(Tool):
                                   tool_name=self.name,
                                   error=f"unknown model '{model}'. valid: "
                                         f"{', '.join(valid_model_names(ctx.config))}")
-            model = resolved
+            targets = [(resolved, "")]
         strength = (args.get("strength") or "").strip()
-        fallbacks = []
-        if model is None and strength:
-            from runtime.preset_store import slot_preset_name
-            from tools.model.catalog import (
-                live_slot,
-                live_strength_fallbacks,
-                preferred_brain,
-                route_strength,
-                strength_plans,
-            )
-            model = await route_strength(ctx.config, strength)
-            plan = next((p for p in await strength_plans(ctx.config, strength)
-                         if p.get("mode") != "swap"
-                         and p.get("alias") == model), None)
-            if plan:
-                model = plan["target"]
-            if model:
-                fallbacks = await live_strength_fallbacks(
-                    ctx.config, strength, model,
-                    primary_preset=(plan or {}).get("preset", ""))
-            else:
-                brain = preferred_brain(ctx.config)
-                live = await live_slot(ctx.config, slot="brain")
-                if brain and live and live.get("preset") == brain["preset"] \
-                        and slot_preset_name(ctx.config, "brain") == brain["preset"]:
-                    model = "local-orchestrator"
-            if model is None:
+        if not targets and strength:
+            resolved_targets, started, err = await _resolve_strength_targets(
+                ctx, strength, n_tasks=len(tasks))
+            if err:
                 return ToolResult(status="error", result=None,
-                                  tool_name=self.name,
-                                  error=f"no live specialist tagged "
-                                        f"'{strength}' — boot it with "
-                                        "model.ensure first, or pass an "
-                                        "explicit model")
+                                  tool_name=self.name, error=err)
+            targets = [(m, p) for m, p in resolved_targets]
+        if not targets:
+            targets = [(None, "")]
+
+        # Per-target fallback chains (verified live & payload-compatible).
+        fallbacks_by_target: dict[str, list[str]] = {}
+        if strength:
+            from tools.model.catalog import live_strength_fallbacks
+            for tgt, pname in targets:
+                if tgt and tgt not in fallbacks_by_target:
+                    fallbacks_by_target[tgt] = await live_strength_fallbacks(
+                        ctx.config, strength, tgt, primary_preset=pname)
+
+        # Lean worker prompt when agent.worker_prompt is on and strength routing
+        # targets specialized/swarm workers (keeps 1.7B swarm workers focused).
+        worker_base = None
+        if strength and bool((ctx.config.get("agent") or {}).get(
+                "worker_prompt", False)):
+            from runtime import worker_prompt as _worker_prompt
+            worker_base = _worker_prompt.resolve(strength, ctx.config)
+
         base = (args.get("name") or "fanout").strip() or "fanout"
 
         async def one(i: int, task: str) -> dict:
             entry = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
+            tgt, _ = targets[i % len(targets)]
+            fb = fallbacks_by_target.get(tgt or "", [])
             try:
                 child = await ctx.spawn(
                     task,
                     tools=args.get("tools"),
-                    model=model,
+                    model=tgt,
                     name=entry["name"],
                     budget=args.get("budget"),
-                    **({"sampling": {"fallbacks": [{model: fallbacks}]}}
-                       if model and fallbacks else {}),
+                    **({"base_system": worker_base} if worker_base else {}),
+                    **({"sampling": {"fallbacks": [{tgt: fb}]}}
+                       if tgt and fb else {}),
                 )
             except Exception as e:
                 entry.update(status="error",
@@ -195,14 +369,21 @@ class AgentFanout(Tool):
                                           for i, t in enumerate(tasks)])
         ok = sum(1 for c in children if c.get("status") == "ok")
         failed = len(children) - ok
+        unique_models = [m for m, _ in targets if m]
+        primary_model = unique_models[0] if unique_models else None
         result = {
             "children": children,
             "succeeded": ok,
             "failed": failed,
-            "model": model or "(default brain)",
+            "model": primary_model or "(default brain)",
         }
-        if strength and model:
-            result["routed"] = f"strength '{strength}' → {model}"
+        if len(unique_models) > 1:
+            result["models"] = unique_models
+        if started:
+            result["started"] = started
+        if strength and unique_models:
+            routed_str = ", ".join(unique_models)
+            result["routed"] = f"strength '{strength}' → {routed_str}"
         if failed == len(children):
             return ToolResult(status="error", result=result,
                               tool_name=self.name,

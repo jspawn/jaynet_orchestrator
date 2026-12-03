@@ -42,7 +42,7 @@ from runtime.env import env
 
 _LOCAL = ("local-orchestrator", "local-specialist",
           "local-specialist2", "local-specialist3", "local-vision",
-          "local-chat")
+          "local-chat", "local-swarm")
 _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _THINKING = ("on", "off")
@@ -346,35 +346,40 @@ def render(config: dict) -> str:
                 "cache": {"no-cache": True, "no-store": True},  # see above
             }})
 
-    # Chat-mode public alias (`local-chat`): resolves top-first among active
-    # (non-archived) presets with alias == "local-chat" in catalog priority
-    # order, matching the strength-routing priority rule.
-    chat_p = next(
-        (p for p in presets.values()
-         if isinstance(p, dict) and not p.get("archived")
-         and p.get("alias") == "local-chat"),
-        None,
-    )
-    if chat_p:
-        host = (chat_p.get("remote_host") or "").strip()
-        if host or chat_p.get("port"):
-            api_base = (remote_base(chat_p) if host
-                        else f"http://127.0.0.1:{chat_p.get('port')}") + "/v1"
-            key_env = (chat_p.get("api_key_env") or "").strip() if host else ""
-            model_list.append({
-                "model_name": "local-chat",
-                "litellm_params": {
-                    "model": f"openai/{chat_p.get('served_id') or 'local-chat'}",
-                    "api_base": api_base,
-                    "api_key": f"os.environ/{key_env}" if key_env else "not-needed",
-                    "max_tokens": 8192,
-                    "cache": {"no-cache": True, "no-store": True},
-                }})
+    # Public non-slot role aliases (`local-chat`, `local-swarm`): each resolves
+    # top-first among active (non-archived) presets carrying that alias in
+    # catalog priority order. Multi-replica swarm fan-out uses each replica's
+    # exact `local-preset-<name>` deployment below for parallel load balancing.
+    for role_alias in ("local-chat", "local-swarm"):
+        role_p = next(
+            (p for p in presets.values()
+             if isinstance(p, dict) and not p.get("archived")
+             and p.get("alias") == role_alias),
+            None,
+        )
+        if role_p:
+            host = (role_p.get("remote_host") or "").strip()
+            if host or role_p.get("port"):
+                api_base = (remote_base(role_p) if host
+                            else f"http://127.0.0.1:{role_p.get('port')}") + "/v1"
+                key_env = (role_p.get("api_key_env") or "").strip() if host else ""
+                model_list.append({
+                    "model_name": role_alias,
+                    "litellm_params": {
+                        "model": f"openai/{role_p.get('served_id') or role_alias}",
+                        "api_base": api_base,
+                        "api_key": f"os.environ/{key_env}" if key_env else "not-needed",
+                        "max_tokens": 8192,
+                        "cache": {"no-cache": True, "no-store": True},
+                    }})
 
-    # Exact-preset deployments used only by request-scoped strength fallback
-    # chains. Public slot aliases stay stable while the catalog order controls
-    # which of these deployments a run may fall back to.
-    from tools.model.catalog import internal_preset_alias
+    # Exact-preset deployments used by request-scoped strength fallback chains
+    # and multi-replica swarm scaling (local-preset-<name> + -r1..-rN).
+    from runtime.preset_store import (
+        internal_preset_alias,
+        swarm_replica_alias,
+        swarm_replica_ports,
+    )
     for name, p in presets.items():
         if p.get("archived") or not p.get("alias"):
             continue
@@ -393,6 +398,16 @@ def render(config: dict) -> str:
                 "max_tokens": 8192,
                 "cache": {"no-cache": True, "no-store": True},
             }})
+        for idx, rport in enumerate(swarm_replica_ports(presets, name)[1:], start=1):
+            model_list.append({
+                "model_name": swarm_replica_alias(name, idx),
+                "litellm_params": {
+                    "model": f"openai/{p.get('served_id') or p.get('alias')}",
+                    "api_base": f"http://127.0.0.1:{rport}/v1",
+                    "api_key": "not-needed",
+                    "max_tokens": 8192,
+                    "cache": {"no-cache": True, "no-store": True},
+                }})
 
     rows = CloudStore(db_path_for(config)).list()
     enabled = [r for r in rows if r["enabled"]]

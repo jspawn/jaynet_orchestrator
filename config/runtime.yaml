@@ -22,6 +22,7 @@ orchestrator:
     local-orchestrator: 4   # llama-server default: n_slots=4, kv_unified
     local-specialist: 4
     local-chat: 2
+    local-swarm: 10         # multi-slot / multi-GPU parallel swarm workers (override per preset via profile.concurrency)
   # Hard cap for ONE model turn (seconds). At ~40 tok/s local speed a legitimately
   # long generation (big diff, long report) needs many minutes — 900s ≈ 36k tokens —
   # so this is a hang backstop, not a pacing limit. On expiry the run ends
@@ -678,6 +679,7 @@ models:
     creative: "creative and everyday writing — stories, poems, emails, letters, messages, speeches, tone-sensitive rewrites"
     osint: "open-source intelligence, threat intel, investigative research — source grading, attribution, geolocation, passive recon"
     bugtrace: "bug tracing and root-cause analysis — stack traces, error/log forensics, crash triage, regression hunts"
+    swarm: "fast parallel map-reduce workers (multi-slot, multi-GPU) for batch extraction, summarizing/triaging N files or URLs, or best-of-N"
   presets:
     brain:                              # default brain (GPU 0 :8090, works on CPU)
       preset: presets/brain-qwen3-4b.conf   # relative to JAYNET_HOME
@@ -897,7 +899,7 @@ tool_selection:
     job:   [job, launch, detach, background, "long running", queue]
     eval:  [eval, compare, benchmark, "side by side", "model comparison", "self test", "self-test", "test yourself", "eval case", "behaviour test"]
     council: [council, debate, vote, "majority vote", self-consistency, "second opinion", "pros and cons", "trade-off", tradeoff, "should we", deliberate, panel, adversarial]
-    agent: [fanout, "fan out", "in parallel", parallelize, "map-reduce", "map reduce", "several subtasks", "parallel subtasks", spawn, subagent, "sub-agent"]
+    agent: [fanout, "fan out", "in parallel", parallelize, "map-reduce", "map reduce", "several subtasks", "parallel subtasks", spawn, subagent, "sub-agent", swarm, batch, "each file", "every file", "all files"]
     schedule: [schedule, remind, reminder, cron, "every morning", "every day", "every hour", "in an hour", "later today", recurring]
     # KNOWLEDGE — rag, kg, memory writes, docs
     rag:   [rag, "knowledge base", retrieve, retrieval, indexed, collection, embeddings, "vector store", ingest]

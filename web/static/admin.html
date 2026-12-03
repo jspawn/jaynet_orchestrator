@@ -225,7 +225,19 @@
     <h2 id="presetEditTitle">Edit preset</h2>
     <div class="brow"><label>name</label><input id="peName" placeholder="my-preset"></div>
     <div class="brow"><label>role (description)</label><input id="peRole" style="width:420px"></div>
-    <div class="brow"><label>alias (litellm)</label><input id="peAlias"></div>
+    <div class="brow"><label>alias (litellm)</label>
+      <select id="peAliasSel">
+        <option value="">(none)</option>
+        <option value="local-orchestrator">local-orchestrator — brain</option>
+        <option value="local-specialist">local-specialist — specialist</option>
+        <option value="local-specialist2">local-specialist2 — specialist 2</option>
+        <option value="local-specialist3">local-specialist3 — specialist 3</option>
+        <option value="local-vision">local-vision — vision</option>
+        <option value="local-chat">local-chat — chat mode</option>
+        <option value="local-swarm">local-swarm — parallel swarm workers</option>
+        <option value="__custom__">custom…</option>
+      </select>
+      <input id="peAlias" placeholder="custom-alias" style="display:none;width:210px"></div>
     <div class="brow"><label>port</label><input id="pePort" type="number" min="0" step="1"></div>
     <div class="brow"><label>remote</label><input id="peRemote" type="checkbox">
       <span class="muted" style="font-size:12px">adopt a server that is already running — JayNet only health-probes it, never launches or stops it</span></div>
@@ -1180,7 +1192,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=28"></script>
+<script src="/static/admin.js?v=29"></script>
 
 </body>
 </html>

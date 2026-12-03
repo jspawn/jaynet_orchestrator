@@ -27,13 +27,22 @@ MODE="name"
 PRESET_NAME=""
 _PRESET_FILE=""
 DRY_RUN=0
+_CLI_PORT=""
+_CLI_GPU=""
+_CLI_PARALLEL=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --preset)    MODE="file"; _PRESET_FILE="${2:?--preset needs a FILE}"; shift 2 ;;
-        --preset=*)  MODE="file"; _PRESET_FILE="${1#*=}"; shift ;;
-        --dry-run|-d) DRY_RUN=1; shift ;;
-        -h|--help)   sed -n '2,15p' "$0"; exit 0 ;;
-        *)           PRESET_NAME="$1"; shift ;;
+        --preset)      MODE="file"; _PRESET_FILE="${2:?--preset needs a FILE}"; shift 2 ;;
+        --preset=*)    MODE="file"; _PRESET_FILE="${1#*=}"; shift ;;
+        --port)        _CLI_PORT="${2:?--port needs a NUMBER}"; shift 2 ;;
+        --port=*)      _CLI_PORT="${1#*=}"; shift ;;
+        --gpu)         _CLI_GPU="${2:?--gpu needs a VALUE}"; shift 2 ;;
+        --gpu=*)       _CLI_GPU="${1#*=}"; shift ;;
+        --parallel)    _CLI_PARALLEL="${2:?--parallel needs a NUMBER}"; shift 2 ;;
+        --parallel=*)  _CLI_PARALLEL="${1#*=}"; shift ;;
+        --dry-run|-d)  DRY_RUN=1; shift ;;
+        -h|--help)     sed -n '2,15p' "$0"; exit 0 ;;
+        *)             PRESET_NAME="$1"; shift ;;
     esac
 done
 [[ "$MODE" == "name" && -z "$PRESET_NAME" ]] && PRESET_NAME="brain"
@@ -82,6 +91,7 @@ SPEC_DRAFT_N_MAX="2"
 TOOLS_TEMPLATE=""
 MODEL_PATH=""
 THREADS=""
+PARALLEL=""
 JINJA="yes"
 EMBEDDINGS=""
 RERANKING=""
@@ -115,7 +125,7 @@ if [[ -f "$_PRESET_FILE" ]]; then
             REPEAT_PENALTY|BATCH_SIZE|UBATCH_SIZE|FLASH_ATTN|SPLIT_MODE|TENSOR_SPLIT|\
             MMAP|\
             CACHE_TYPE_K|CACHE_TYPE_V|MMPROJ|MMPROJ_OFFLOAD|MTP|MTP_MODEL|SPEC_DRAFT_N_MAX|\
-            TOOLS_TEMPLATE|THREADS|JINJA|EMBEDDINGS|RERANKING|POOLING|EXTRA_ARGS|\
+            TOOLS_TEMPLATE|THREADS|PARALLEL|JINJA|EMBEDDINGS|RERANKING|POOLING|EXTRA_ARGS|\
             REASONING_FORMAT|REASONING_BUDGET|REASONING_EFFORT|WHISPER|MEDIA_MARKER)
                 printf -v "$key" "%s" "$val" ;;
             # SYSTEM_PROMPT in .conf files is intentionally ignored: llama-server
@@ -135,14 +145,18 @@ else
     exit 1
 fi
 
-# -- File mode: the .conf owns the slot -----------------------------------------
+# -- File mode: the .conf owns the slot (explicit CLI flags win for dynamic replicas) -
 if [[ "$MODE" == "file" ]]; then
-    PORT="${_F_PORT:-$PORT}"
+    PORT="${_CLI_PORT:-${_F_PORT:-$PORT}}"
     HOST="${_F_HOST:-$HOST}"
-    _GPU="$_F_VISIBLE_DEVICES"
+    _GPU="${_CLI_GPU:-$_F_VISIBLE_DEVICES}"
     _ALIAS="${_F_ALIAS:-$(basename "${MODEL_PATH:-model}" .gguf)}"
     PRESET_NAME="$(basename "$_PRESET_FILE" .conf)"
+else
+    [[ -n "$_CLI_PORT" ]] && PORT="$_CLI_PORT"
+    [[ -n "$_CLI_GPU" ]] && _GPU="$_CLI_GPU"
 fi
+[[ -n "$_CLI_PARALLEL" ]] && PARALLEL="$_CLI_PARALLEL"
 
 # -- Locate the llama-server binary --------------------------------------------
 # Precedence: LLAMA_BIN env > .conf LLAMA_BIN (FILE MODE ONLY) > preset's binary
@@ -340,6 +354,10 @@ export GPU_MAX_HW_QUEUES="${GPU_MAX_HW_QUEUES:-1}"
 THREAD_FLAGS=()
 [[ -n "$THREADS" && "$THREADS" != "-1" ]] && THREAD_FLAGS=(--threads "$THREADS")
 
+# -- Parallel slots (optional, e.g. swarm workers) -----------------------------------
+PARALLEL_FLAGS=()
+[[ -n "$PARALLEL" ]] && PARALLEL_FLAGS=(--parallel "$PARALLEL")
+
 # -- Alias ---------------------------------------------------------------------------
 ALIAS_FLAGS=(--alias "$_ALIAS")
 
@@ -379,6 +397,7 @@ CMD=("$LLAMA_BIN"
     "${TEMPLATE_FLAGS[@]}"
     "${EMBED_FLAGS[@]}"
     "${THREAD_FLAGS[@]}"
+    "${PARALLEL_FLAGS[@]}"
     "${ALIAS_FLAGS[@]}"
     --metrics
     $EXTRA_ARGS)

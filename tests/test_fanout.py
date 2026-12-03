@@ -132,3 +132,191 @@ def test_fanout_strength_shares_priority_fallback_chain(monkeypatch):
     assert all(c["sampling"] == {
         "fallbacks": [{"local-preset-saber": ["local-preset-turbo"]}]}
         for c in calls)
+
+
+def test_fanout_swarm_round_robins_across_live_multi_gpu_replicas(monkeypatch):
+    """Live replicas of a single swarm preset (e.g. :8083 on GPU 0 + :8084 on
+    GPU 1) split tasks round-robin so 5+5 = 10 workers run truly in parallel."""
+    async def fake_live_slot(config, gpu=None, slot="specialist"):
+        return None
+
+    async def fake_live_swarm_replicas(config, preset_name):
+        if preset_name == "swarm-voltron":
+            return [
+                {"idx": 0, "port": 8083, "target": "local-preset-swarm-voltron",
+                 "preset": "swarm-voltron", "alias": "local-swarm",
+                 "serving": "voltron", "strengths": ["swarm"]},
+                {"idx": 1, "port": 8084, "target": "local-preset-swarm-voltron-r1",
+                 "preset": "swarm-voltron", "alias": "local-swarm",
+                 "serving": "voltron", "strengths": ["swarm"]},
+            ]
+        return []
+
+    monkeypatch.setattr("tools.model.catalog.live_slot", fake_live_slot)
+    monkeypatch.setattr("tools.model.catalog.live_swarm_replicas",
+                        fake_live_swarm_replicas)
+    calls = []
+
+    async def fake_spawn(task, **kw):
+        calls.append({"task": task, **kw})
+        return {"status": "ok", "answer": f"ok:{task}"}
+
+    ctx = ToolContext(request_id="t", config={
+        "agent": {"worker_prompt": True},
+        "models": {"presets": {
+            "swarm-voltron": {"alias": "local-swarm", "port": 8083, "gpu": "0,1",
+                              "vram_gib": 5, "strengths": ["swarm"],
+                              "profile": {"concurrency": 5, "max_replicas": 4}},
+        }},
+    }, budget=None, spawn=fake_spawn)
+
+    tasks = [f"item-{i}" for i in range(10)]
+    r = asyncio.run(AgentFanout().execute(
+        {"tasks": tasks, "strength": "swarm", "tools": ["fs.read"]}, ctx))
+    assert r.status == "ok", r.error
+    assert r.result["succeeded"] == 10
+    assert r.result["models"] == [
+        "local-preset-swarm-voltron", "local-preset-swarm-voltron-r1"]
+    models_used = [c["model"] for c in calls]
+    assert models_used.count("local-preset-swarm-voltron") == 5
+    assert models_used.count("local-preset-swarm-voltron-r1") == 5
+    assert all(c.get("base_system") for c in calls)
+
+
+def test_fanout_swarm_scales_dynamically_by_demand_vram_and_ram(monkeypatch, tmp_path):
+    """One swarm preset dynamically spawns ONLY as many replicas as `len(tasks)`
+    needs AND live VRAM/RAM headroom allows — zero static 2x5 assumption."""
+    from tools.model import catalog as mc
+
+    async def fake_live_slot(config, gpu=None, slot="specialist"):
+        return None
+
+    async def fake_live_swarm_replicas(config, preset_name):
+        return []
+
+    free_vram = {"0": 14.0, "1": 19.0}
+    avail_ram = [64.0]
+    launched = []
+
+    monkeypatch.setattr(mc, "live_slot", fake_live_slot)
+    monkeypatch.setattr(mc, "live_swarm_replicas", fake_live_swarm_replicas)
+    monkeypatch.setattr(mc.S, "gpus_free_gib", lambda ctx, cards: {c: free_vram[c] for c in cards})
+    monkeypatch.setattr(mc.S, "taken_ports", lambda sd: set())
+    monkeypatch.setattr(mc, "_mem_available_gib", lambda: avail_ram[0])
+
+    async def fake_launch(ctx, placement, pcfg):
+        launched.append(dict(placement))
+        return placement
+
+    monkeypatch.setattr(mc, "launch_swarm_replica", fake_launch)
+
+    calls = []
+
+    async def fake_spawn(task, **kw):
+        calls.append(kw)
+        return {"status": "ok", "answer": "done"}
+
+    base_cfg = {
+        "tools": {"serve": {"state_dir": str(tmp_path)}},
+        "models": {"presets": {
+            "swarm-voltron": {"alias": "local-swarm", "port": 8083, "gpu": "0,1",
+                              "vram_gib": 5, "strengths": ["swarm"],
+                              "profile": {"concurrency": 5, "max_replicas": 4}},
+        }},
+    }
+
+    # Case 1: 3 tasks with 5 slots/replica -> needs ONLY 1 replica, on emptiest GPU (1)
+    ctx = ToolContext(request_id="t1", is_admin=True, config=base_cfg,
+                      budget=None, spawn=fake_spawn)
+    r1 = asyncio.run(AgentFanout().execute(
+        {"tasks": ["a", "b", "c"], "strength": "swarm"}, ctx))
+    assert r1.status == "ok", r1.error
+    assert [(p["gpu"], p["port"]) for p in launched] == [("1", 8083)]
+
+    # Case 2: 10 tasks -> needs 2 replicas -> spreads across GPU 1 then GPU 0
+    launched.clear()
+    r2 = asyncio.run(AgentFanout().execute(
+        {"tasks": [f"t{i}" for i in range(10)], "strength": "swarm"}, ctx))
+    assert r2.status == "ok", r2.error
+    assert [(p["gpu"], p["port"]) for p in launched] == [("1", 8083), ("0", 8084)]
+
+    # Case 3: 16 tasks, GPU 0 full (2 GiB free), GPU 1 has 19 GiB free -> fits 3 on GPU 1
+    launched.clear()
+    free_vram["0"] = 2.0
+    free_vram["1"] = 19.0
+    r3 = asyncio.run(AgentFanout().execute(
+        {"tasks": [f"t{i}" for i in range(16)], "strength": "swarm"}, ctx))
+    assert r3.status == "ok", r3.error
+    assert [(p["gpu"], p["port"]) for p in launched] == [
+        ("1", 8083), ("1", 8084), ("1", 8085)]
+
+    # Case 4: Host RAM tight (measured ram_gib=6, only 10 GiB available, floor=2) -> caps at 1
+    launched.clear()
+    free_vram["0"] = 30.0
+    free_vram["1"] = 30.0
+    avail_ram[0] = 10.0
+    ram_cfg = {
+        **base_cfg,
+        "models": {"presets": {
+            "swarm-voltron": {
+                **base_cfg["models"]["presets"]["swarm-voltron"],
+                "measured": {"total_vram_gib": 5.0, "ram_gib": 6.0},
+            },
+        }},
+    }
+    monkeypatch.setattr(mc, "_measured_current", lambda p: p.get("measured"))
+    ctx_ram = ToolContext(request_id="t4", is_admin=True, config=ram_cfg,
+                          budget=None, spawn=fake_spawn)
+    r4 = asyncio.run(AgentFanout().execute(
+        {"tasks": [f"t{i}" for i in range(10)], "strength": "swarm"}, ctx_ram))
+    assert r4.status == "ok", r4.error
+    assert len(launched) == 1
+
+
+def test_swarm_profile_concurrency_and_litellm_render(tmp_path):
+    """Single swarm preset pre-renders replica pool ports (skipping claimed
+    ports), inherits `profile.concurrency` & `caps.thinking` across all `-rN`
+    replica aliases."""
+    import yaml
+
+    from runtime.cloud_store import render
+    from runtime.loop import AgentRuntime
+    from runtime.preset_store import preset_name_for_alias, think_switch_aliases
+
+    cfg = {
+        "orchestrator": {"local_concurrency": {"local-orchestrator": 4}},
+        "models": {
+            "slots": {"brain": "brain"},
+            "presets": {
+                "brain": {"alias": "local-orchestrator", "port": 8090, "gpu": "0,1"},
+                "other": {"alias": "local-specialist", "port": 8084, "gpu": "1"},
+                "swarm-voltron": {"alias": "local-swarm", "port": 8083, "gpu": "0,1",
+                                  "served_id": "voltron", "strengths": ["swarm"],
+                                  "caps": {"thinking": True},
+                                  "profile": {"concurrency": 5, "max_replicas": 3}},
+            },
+            "presets_db": str(tmp_path / "presets.db"),
+        },
+    }
+    assert preset_name_for_alias(cfg, "local-swarm") == "swarm-voltron"
+    assert preset_name_for_alias(cfg, "local-preset-swarm-voltron-r1") == "swarm-voltron"
+    rendered = yaml.safe_load(render(cfg))
+    by_name = {m["model_name"]: m["litellm_params"]["api_base"]
+               for m in rendered["model_list"]}
+    assert by_name["local-swarm"] == "http://127.0.0.1:8083/v1"
+    assert by_name["local-preset-swarm-voltron"] == "http://127.0.0.1:8083/v1"
+    # Port 8084 is claimed by `other`, so -r1 skips to 8085 and -r2 gets 8086.
+    assert by_name["local-preset-swarm-voltron-r1"] == "http://127.0.0.1:8085/v1"
+    assert by_name["local-preset-swarm-voltron-r2"] == "http://127.0.0.1:8086/v1"
+
+    think_ok = think_switch_aliases(cfg, frozenset())
+    assert "local-preset-swarm-voltron-r1" in think_ok
+    assert "local-preset-swarm-voltron-r2" in think_ok
+
+    rt = AgentRuntime.__new__(AgentRuntime)
+    rt.config = cfg
+    rt._local_concurrency = {"local-orchestrator": 4}
+    rt._model_sems = {}
+    assert rt._model_sem("local-preset-swarm-voltron")._value == 5
+    assert rt._model_sem("local-preset-swarm-voltron-r1")._value == 5
+    assert rt._model_sem("local-swarm")._value == 5

@@ -786,7 +786,7 @@ function renderPresetRows(){
     const slots=slotOf(p.name).map(s=>`<span class="pill up">${esc(s)}</span>`).join(" ");
     const ranks=(p.strengths||[]).map(t=>presetStrengthRank(p,t));
     const priorityTip=`Global priority ${i+1}: matching strength routing and failover try this order. Boot model slots stay independent.${ranks.length?"\n"+ranks.join("\n"):""}`;
-    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}${chatTop&&chatTop.name===p.name?' <span class="pill up" title="First non-archived local-chat preset in catalog priority order">chat mode</span>':""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
+    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}${chatTop&&chatTop.name===p.name?' <span class="pill up" title="First non-archived local-chat preset in catalog priority order">chat mode</span>':""}${!p.archived&&p.alias==="local-swarm"?' <span class="pill up" title="Parallel swarm worker replica (routed via agent.fanout strength=swarm)">swarm</span>':""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
       <td class="muted">${esc(p.alias||"")}</td><td>${vramCell(p)}</td>
       <td>${(p.strengths||[]).map(t=>`<span class="pill" title="${esc(presetStrengthRank(p,t)+" — exact-tag holders in catalog order")}">${esc(t)}</span>`).join(" ")}</td>
       <td class="muted" style="font-size:12px">${esc(p.role||"")}</td>
@@ -924,7 +924,7 @@ async function hfPreset(j){
   if(!_presets) await loadPresets();
   goTab("models","presets");
   editPreset(null);
-  $("#peName").value=s.name; $("#peAlias").value=s.name; $("#peServed").value=s.name;
+  $("#peName").value=s.name; peAliasSet(s.name); $("#peServed").value=s.name;
   $("#pePort").value=s.port||""; $("#peVram").value=s.vram_gib!=null?s.vram_gib:"";
   peLoadConf(s.conf||"");
   if((s.strengths||[]).length){ peStrengthsRender(s.strengths);
@@ -1219,7 +1219,7 @@ $("#mfMake").onclick=()=>{
   editPreset(null);
   const base=path.split("/").pop().replace(/\.gguf$/i,"")
     .replace(/[^A-Za-z0-9]+/g,"-").replace(/^-+|-+$/g,"").toLowerCase();
-  $("#peName").value=base; $("#peAlias").value=base; $("#peServed").value=base;
+  $("#peName").value=base; peAliasSet(base); $("#peServed").value=base;
   const entry=(_modelTree.entries||[]).find(e=>e.path===path);
   if(entry&&entry.size) $("#peVram").value=Math.ceil(entry.size/1073741824*1.1);
   peLoadConf("MODEL_PATH=$ORCH_MODELS/"+path+"\n");
@@ -1329,6 +1329,27 @@ function peRemoteSync(){
 }
 $("#peRemote").onchange=peRemoteSync;
 $("#peRemoteHost").oninput=peRemoteSync;
+  const _PE_ALIASES=new Set(["","local-orchestrator","local-specialist",
+    "local-specialist2","local-specialist3","local-vision","local-chat","local-swarm"]);
+function peAliasSet(val){
+  const v=(val||"").trim();
+  const sel=$("#peAliasSel"), inp=$("#peAlias");
+  if(!sel){ inp.value=v; return; }
+  if(_PE_ALIASES.has(v)){
+    sel.value=v; inp.value=v; inp.style.display="none";
+  }else{
+    sel.value="__custom__"; inp.value=v; inp.style.display="";
+  }
+}
+if($("#peAliasSel")) $("#peAliasSel").onchange=()=>{
+  const sel=$("#peAliasSel"), inp=$("#peAlias");
+  if(sel.value==="__custom__"){
+    if(_PE_ALIASES.has(inp.value.trim())) inp.value="";
+    inp.style.display=""; inp.focus();
+  }else{
+    inp.value=sel.value; inp.style.display="none";
+  }
+};
 function editPreset(name, duplicate){
   const p=name?_presets.presets.find(x=>x.name===name):null;
   _peTarget=(p&&!duplicate)?p.name:null;
@@ -1337,7 +1358,7 @@ function editPreset(name, duplicate){
     while(_presets.presets.some(x=>x.name===nn)) nn=p.name+"-copy"+(i++); }
   $("#presetEditTitle").textContent=p?(duplicate?("Duplicate preset: "+p.name):"Edit preset: "+p.name):"New preset";
   $("#peName").value=p?(duplicate?nn:p.name):""; $("#peName").disabled=!!(p&&!duplicate);
-  $("#peRole").value=(p&&p.role)||""; $("#peAlias").value=(p&&p.alias)||"";
+  $("#peRole").value=(p&&p.role)||""; peAliasSet((p&&p.alias)||"");
   $("#pePort").value=p&&p.port!=null?p.port:"";
   $("#peRemote").checked=!!(p&&p.remote_host);
   $("#peRemoteHost").value=(p&&p.remote_host)||"";

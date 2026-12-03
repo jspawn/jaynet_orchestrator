@@ -98,7 +98,7 @@ CAP_KEYS = ("vision", "thinking")
 # unconfigured preset behaves exactly as before profiles existed.
 PROFILE_KEYS = ("think_strip", "reasoning_budget_tokens", "compaction",
                 "anchor", "sampling", "role_temperature", "system_first",
-                "tool_selection")
+                "tool_selection", "concurrency", "max_replicas")
 # think_strip values: which chain-of-thought markup family the harness
 # strips/splits for this model — qwen3 <think>…</think>, gemma4 channel
 # frames, both (the historical default), none (pass through untouched).
@@ -265,6 +265,13 @@ def _clean_profile(v) -> dict:
             pv = str(pv or "").strip().lower()
             if pv not in ("all", "static", "auto"):
                 raise ValueError("profile.tool_selection must be all, static or auto")
+        elif pk in ("concurrency", "max_replicas"):
+            try:
+                pv = int(pv)
+            except (TypeError, ValueError):
+                raise ValueError(f"profile.{pk} must be a positive integer") from None
+            if pv < 1:
+                raise ValueError(f"profile.{pk} must be >= 1")
         elif not isinstance(pv, dict):
             raise ValueError(f"profile.{pk} must be an object")
         out[pk] = pv
@@ -282,7 +289,8 @@ def profile_for(config: dict, alias: str | None) -> dict:
     models = ((config or {}).get("models") or {})
     presets = models.get("presets") or {}
     if str(alias).startswith(INTERNAL_ALIAS_PREFIX):
-        p = presets.get(str(alias)[len(INTERNAL_ALIAS_PREFIX):]) or {}
+        pname, _ = parse_internal_preset_alias(str(alias), presets)
+        p = presets.get(pname) or {}
         prof = p.get("profile")
         return prof if isinstance(prof, dict) else {}
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
@@ -357,11 +365,64 @@ SLOT_ALIASES = (("brain", "local-orchestrator"),
                 ("specialist3", "local-specialist3"),
                 ("vision", "local-vision"))
 INTERNAL_ALIAS_PREFIX = "local-preset-"
+DEFAULT_SWARM_MAX_REPLICAS = 4
+_REPLICA_SUFFIX_RE = re.compile(r"^(.*)-r([1-9][0-9]*)$")
 
 
 def internal_preset_alias(name: str) -> str:
     """Exact-preset proxy model group, safe for primary and fallback targets."""
     return INTERNAL_ALIAS_PREFIX + name
+
+
+def swarm_replica_alias(name: str, idx: int) -> str:
+    """Exact proxy alias for replica `idx` of a swarm preset (`idx=0` is base)."""
+    base = internal_preset_alias(name)
+    return base if idx <= 0 else f"{base}-r{idx}"
+
+
+def parse_internal_preset_alias(alias: str, presets: dict) -> tuple[str, int]:
+    """Resolve `local-preset-<name>` or `local-preset-<name>-r<k>` to `(name, k)`."""
+    if not str(alias).startswith(INTERNAL_ALIAS_PREFIX):
+        return "", 0
+    raw = str(alias)[len(INTERNAL_ALIAS_PREFIX):]
+    if raw in presets:
+        return raw, 0
+    m = _REPLICA_SUFFIX_RE.match(raw)
+    if m and m.group(1) in presets:
+        return m.group(1), int(m.group(2))
+    return "", 0
+
+
+def swarm_replica_ports(presets: dict, name: str) -> list[int]:
+    """Static port pool `[p0, p1, ...]` for dynamic replicas of a `local-swarm`
+    preset. Replica 0 uses the preset's configured port; replicas `1..N-1`
+    allocate consecutive ports skipping any port claimed by another preset."""
+    p = presets.get(name)
+    if not isinstance(p, dict) or p.get("archived") or p.get("alias") != "local-swarm":
+        return []
+    if (p.get("remote_host") or "").strip():
+        return []
+    base_port = int(p.get("port") or 0)
+    if base_port <= 0:
+        return []
+    raw_prof = p.get("profile")
+    prof: dict = raw_prof if isinstance(raw_prof, dict) else {}
+    try:
+        max_rep = int(prof.get("max_replicas") or DEFAULT_SWARM_MAX_REPLICAS)
+    except (TypeError, ValueError):
+        max_rep = DEFAULT_SWARM_MAX_REPLICAS
+    max_rep = max(1, min(16, max_rep))
+    claimed = {
+        int(q["port"]) for other, q in presets.items()
+        if other != name and isinstance(q, dict) and q.get("port")
+    }
+    ports = [base_port]
+    cand = base_port + 1
+    while len(ports) < max_rep and cand < 65535:
+        if cand not in claimed and cand not in ports:
+            ports.append(cand)
+        cand += 1
+    return ports
 
 
 def route_target(presets: dict, name: str) -> str:
@@ -383,15 +444,15 @@ def preset_name_for_alias(config: dict, alias: str | None) -> str:
         return ""
     presets = ((config or {}).get("models") or {}).get("presets") or {}
     if str(alias).startswith(INTERNAL_ALIAS_PREFIX):
-        name = str(alias)[len(INTERNAL_ALIAS_PREFIX):]
-        return name if name in presets else ""
+        name, _ = parse_internal_preset_alias(str(alias), presets)
+        return name
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
     if slot:
         return slot_preset_name(config, slot)
-    if str(alias) == "local-chat":
+    if str(alias) in ("local-chat", "local-swarm"):
         for name, preset in presets.items():
             if (isinstance(preset, dict) and not preset.get("archived")
-                    and preset.get("alias") == "local-chat"):
+                    and preset.get("alias") == str(alias)):
                 return name
         return ""
     matches = [name for name, preset in presets.items()
@@ -438,16 +499,16 @@ def brain_overlay_for(config: dict, alias: str | None) -> dict:
     presets = ((config or {}).get("models") or {}).get("presets") or {}
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
     if str(alias).startswith(INTERNAL_ALIAS_PREFIX):
-        name = str(alias)[len(INTERNAL_ALIAS_PREFIX):]
+        name, _ = parse_internal_preset_alias(str(alias), presets)
         preset = presets.get(name) or {}
     elif slot:
         name = slot_preset_name(config, slot)
         preset = presets.get(name) or {}
-    elif str(alias) == "local-chat":
+    elif str(alias) in ("local-chat", "local-swarm"):
         name, preset = next(
             ((n, p) for n, p in presets.items()
              if isinstance(p, dict) and not p.get("archived")
-             and p.get("alias") == "local-chat"),
+             and p.get("alias") == str(alias)),
             ("", {}),
         )
     else:
@@ -531,12 +592,17 @@ def think_switch_aliases(config: dict, base_aliases) -> frozenset:
     presets = ((config or {}).get("models") or {}).get("presets") or {}
     for name, p in presets.items():
         think_cap = (p.get("caps") or {}).get("thinking")
-        alias = internal_preset_alias(name)
-        if think_cap is True or (think_cap is None
-                                 and (p.get("backend") or "llama") == "llama"):
-            ok.add(alias)
-        else:
-            ok.discard(alias)
+        allow_think = think_cap is True or (
+            think_cap is None and (p.get("backend") or "llama") == "llama")
+        replica_ports = swarm_replica_ports(presets, name)
+        aliases = [internal_preset_alias(name)] + [
+            swarm_replica_alias(name, i) for i in range(1, len(replica_ports))
+        ]
+        for alias in aliases:
+            if allow_think:
+                ok.add(alias)
+            else:
+                ok.discard(alias)
     return frozenset(ok)
 
 

@@ -150,6 +150,22 @@ async def _live_routes(config: dict) -> list[dict]:
         if p.get("archived") or p.get("alias") in ("local-orchestrator", "local-chat"):
             continue
         found.setdefault(name, slot)
+    # Non-slot swarm replicas (`alias == "local-swarm"`): probe their own
+    # ports directly so live co-resident swarm workers (e.g. GPU 0 + GPU 1)
+    # surface in strength routing without occupying specialist boot slots.
+    from runtime.preset_store import preset_allowed
+    swarm_names = [
+        name for name, p in presets.items()
+        if name not in found and isinstance(p, dict)
+        and not p.get("archived") and p.get("alias") == "local-swarm"
+        and preset_allowed(config, name)
+    ]
+    if swarm_names:
+        swarm_hits = await asyncio.gather(
+            *(live_preset(config, n) for n in swarm_names))
+        for name, hit in zip(swarm_names, swarm_hits, strict=True):
+            if hit and _route_slot_allowed(config, hit):
+                found.setdefault(name, hit)
     return sorted(found.values(), key=lambda s: rank.get(s.get("preset"), len(rank)))
 
 
@@ -522,6 +538,160 @@ async def live_preset(config: dict, preset_name: str) -> dict | None:
                     "alias": p.get("alias")}
     except Exception:
         return None
+    return None
+
+
+async def live_swarm_replicas(config: dict, preset_name: str) -> list[dict]:
+    """Probe every configured replica port of a `local-swarm` preset in
+    parallel. Returns `[{idx, port, target, preset, serving, strengths, alias}]`
+    for each replica currently answering with a matching served_id."""
+    from runtime.preset_store import (
+        remote_key,
+        swarm_replica_alias,
+        swarm_replica_ports,
+    )
+    presets = ((config.get("models") or {}).get("presets") or {})
+    p = presets.get(preset_name)
+    if not isinstance(p, dict) or p.get("archived"):
+        return []
+    ports = swarm_replica_ports(presets, preset_name)
+    if not ports:
+        hit = await live_preset(config, preset_name)
+        if not hit:
+            return []
+        return [{**hit, "idx": 0, "port": int(p.get("port") or 0),
+                 "target": swarm_replica_alias(preset_name, 0)}]
+
+    async def _one(idx: int, port: int) -> dict | None:
+        try:
+            mids = await S.query_model_ids(
+                f"http://127.0.0.1:{port}", api_key=remote_key(p))
+            hit = _match_served(mids, p) if mids else None
+            if hit:
+                return {"idx": idx, "port": port,
+                        "target": swarm_replica_alias(preset_name, idx),
+                        "preset": preset_name, "serving": hit,
+                        "strengths": list(p.get("strengths") or []),
+                        "alias": p.get("alias")}
+        except Exception:
+            return None
+        return None
+
+    hits = await asyncio.gather(*(_one(i, port) for i, port in enumerate(ports)))
+    return [h for h in hits if h]
+
+
+async def plan_swarm_placements(
+    ctx: ToolContext, preset_name: str, pcfg: dict, *,
+    needed_replicas: int, live_indices: set[int] | None = None,
+) -> list[dict]:
+    """Dynamically place up to `needed_replicas - len(live_indices)` new swarm
+    replicas based on live free VRAM per card and live host RAM — never
+    evicting any running model (brain or specialist).
+
+    Spreads replicas across eligible GPUs (highest remaining free VRAM first),
+    deducting each replica's VRAM/RAM estimate as it is placed so concurrent
+    launches never oversubscribe a card or host memory.
+    """
+    from runtime.preset_store import (
+        gpu_list,
+        swarm_replica_alias,
+        swarm_replica_ports,
+    )
+    live_idx = set(live_indices or ())
+    deficit = max(0, int(needed_replicas) - len(live_idx))
+    if deficit <= 0 or (pcfg.get("remote_host") or "").strip():
+        return []
+    presets = ((ctx.config.get("models") or {}).get("presets") or {})
+    ports = swarm_replica_ports(presets, preset_name)
+    if not ports:
+        return []
+    state_dir = _state_dir(ctx)
+    taken = S.taken_ports(state_dir)
+    free_slots = [(i, port) for i, port in enumerate(ports)
+                  if i not in live_idx and port not in taken]
+    if not free_slots:
+        return []
+
+    m = _measured_current(pcfg)
+    try:
+        need_vram = float((m or {}).get("total_vram_gib")
+                          or pcfg.get("vram_gib") or 4.0)
+    except (TypeError, ValueError):
+        need_vram = 4.0
+    try:
+        need_ram = float((m or {}).get("ram_gib") or 0.0)
+    except (TypeError, ValueError):
+        need_ram = 0.0
+    vram_floor = float(_cfg(ctx).get("min_free_vram_gib", 1.0))
+    ram_floor = float((_catalog(ctx).get("min_free_ram_gib", 2.0)) or 2.0)
+
+    cards = gpu_list(pcfg)
+    if not cards and pcfg.get("gpu") is None:
+        cards = [str(g) for g in ((ctx.config.get("models") or {}).get("gpus") or [])]
+    rem_vram: dict[str, float | None] = (
+        await asyncio.to_thread(S.gpus_free_gib, ctx, cards) if cards else {}
+    )
+    rem_ram = _mem_available_gib()
+
+    placements: list[dict] = []
+    for idx, port in free_slots[:deficit]:
+        if rem_ram is not None and (need_ram > 0 or not cards):
+            effective_ram = need_ram if need_ram > 0 else need_vram
+            if rem_ram < effective_ram + ram_floor:
+                break
+        chosen_gpu = ""
+        if cards:
+            fit_cards = [
+                g for g in cards
+                if rem_vram.get(g) is not None
+                and float(rem_vram[g] or 0.0) >= need_vram + vram_floor
+            ]
+            if not fit_cards:
+                break
+            chosen_gpu = max(fit_cards, key=lambda g: float(rem_vram[g] or 0.0))
+            rem_vram[chosen_gpu] = float(rem_vram[chosen_gpu] or 0.0) - need_vram
+        if rem_ram is not None:
+            effective_ram = need_ram if need_ram > 0 else (0.0 if cards else need_vram)
+            rem_ram -= effective_ram
+        placements.append({
+            "idx": idx,
+            "port": port,
+            "gpu": chosen_gpu,
+            "target": swarm_replica_alias(preset_name, idx),
+            "preset": preset_name,
+            "est_vram_gib": need_vram,
+        })
+    return placements
+
+
+async def launch_swarm_replica(
+    ctx: ToolContext, placement: dict, pcfg: dict,
+) -> dict | None:
+    """Boot one dynamically placed swarm replica via ServeStart (no eviction)."""
+    from tools.serve.lifecycle import ServeStart
+    pname = str(placement["preset"])
+    idx = int(placement["idx"])
+    port = int(placement["port"])
+    gpu = str(placement.get("gpu") or "")
+    extra = f"--port {port}" + (f" --gpu {gpu}" if gpu else "")
+    serve_args: dict = {
+        "name": f"{S_slug(pname)}-r{idx}" if idx > 0 else S_slug(pname),
+        "preset": pcfg.get("preset"),
+        "gpu": gpu,
+        "port": port,
+        "kind": "llm",
+        "register": False,
+        "est_vram_gib": float(placement.get("est_vram_gib") or 0),
+        "extra_args": extra,
+    }
+    _bin = _serve_binary(ctx, pcfg)
+    if _bin:
+        serve_args["llama_bin"] = _bin
+    res = await ServeStart().execute(serve_args, ctx)
+    if res.status == "ok":
+        invalidate_live_slots()
+        return placement
     return None
 
 
