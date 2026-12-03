@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-BACKUP_DIRS = ("wiki", "custom", "uploads", "projects", "presets")
+BACKUP_DIRS = ("wiki", "custom", "user-custom", "uploads", "projects", "presets")
 BACKUP_FILES = ("budget-defaults.json", "schedules.json", "litellm.yaml")
 BACKUP_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "tmp", ".cache")
 

@@ -51,9 +51,11 @@ class McpCall(Tool):
     def needs_confirmation(self, args: dict, ctx: ToolContext) -> bool:
         # Per-server policy: confirm defaults ON; a trusted read-only server
         # can opt out in runtime.yaml (tools.mcp.servers.<name>.confirm: false).
-        try:
-            cfg = client.get_server(ctx.config, args.get("server") or "")
-        except client.McpError:
+        # Personal HTTP servers always require confirmation.
+        owner = getattr(ctx, "owner", None) or ""
+        name = (args.get("server") or "").strip()
+        cfg = client.effective_servers(ctx.config, owner=owner, include_global=True).get(name)
+        if cfg is None:
             return True                     # unknown server: gate it anyway
         return bool(cfg.get("confirm", True))
 
@@ -68,10 +70,16 @@ class McpCall(Tool):
             return ToolResult(status="error", result=None,
                               error="arguments must be a JSON object")
         try:
-            cfg = client.get_server(ctx.config, server)
-            text = await client.call_tool(
-                ctx.config, server, tool, arguments,
-                client.timeout_s(ctx.config, cfg))
+            owner = getattr(ctx, "owner", None) or ""
+            cfg = (client.effective_servers(ctx.config, owner=owner, include_global=True).get(server)
+                   or client.get_server(ctx.config, server))
+            timeout = client.timeout_s(ctx.config, cfg)
+            if cfg.get("_personal"):
+                text = await client.call_tool(
+                    ctx.config, server, tool, arguments, timeout, server_cfg=cfg)
+            else:
+                text = await client.call_tool(
+                    ctx.config, server, tool, arguments, timeout)
         except client.McpError as e:
             return ToolResult(status="error", result=None, error=str(e))
         return ToolResult(status="ok", result=text)

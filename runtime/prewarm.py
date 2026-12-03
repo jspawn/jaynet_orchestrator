@@ -16,6 +16,10 @@ async def prepare_turn(runtime, *, model: str, think: bool,
                        disabled: set[str], force_tools: list[str] | None = None,
                        architect_threshold: int | None = None,
                        chat_mode: bool = False,
+                       owner: str | None = None,
+                       user_instructions: dict | None = None,
+                       project_instructions: str | None = None,
+                       timezone: str | None = None,
                        ) -> tuple[list[dict], list[dict]]:
     """Build the same initial system prompt and schemas as an empty chat run."""
     from runtime import brain_overlays
@@ -35,6 +39,13 @@ async def prepare_turn(runtime, *, model: str, think: bool,
     ro: dict = {"architect_threshold": architect_threshold}
     if chat_mode:
         ro["chat_mode"] = True
+    if timezone:
+        ro["timezone"] = timezone
+    if user_instructions and (
+            user_instructions.get("about") or user_instructions.get("style")):
+        ro["user_instructions"] = user_instructions
+    if project_instructions and str(project_instructions).strip():
+        ro["project_instructions"] = str(project_instructions).strip()
     ro, run_config, _ = brain_overlays.prepare_run(
         runtime.config, model, ro, None, _patch_run_config)
     disabled = set(disabled)
@@ -74,7 +85,7 @@ async def prepare_turn(runtime, *, model: str, think: bool,
     system = await runtime._system_prompt(
         depth=0, eff_threshold=int(threshold or 0), run_overrides=ro,
         run_config=run_config, reachable_tools=reachable,
-        disabled_tools=disabled)
+        disabled_tools=disabled, owner=owner)
     return ([{"role": "system", "content": system},
              {"role": "user", "content": " "}], schema)
 

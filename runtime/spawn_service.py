@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +167,52 @@ class SpawnService:
     is_admin: bool
     think: bool
     parent_tool_ceiling: list[str] | None = None
+    # Reservation ledger for concurrent sub-agents (audit B1): prevents N
+    # parallel children from each claiming 100% of the parent's remaining
+    # token/cost ceiling before siblings finish.
+    _budget_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _reserved_cost: float = field(default=0.0, init=False, repr=False)
+    _reserved_tokens: int = field(default=0, init=False, repr=False)
+
+    async def _reserve_budget(
+        self, pb, req: dict,
+    ) -> tuple[dict | None, float, int, dict | None]:
+        """Atomically carve and reserve a sub-budget from remaining allowance."""
+        db = {**(self.agent_cfg.get("default_budget") or {}),
+              **(self.run_overrides.get("sub_budget") or {})}
+        async with self._budget_lock:
+            rem_cost = max(0.0, pb.max_cost_usd - pb.cost_usd - self._reserved_cost)
+            rem_tok = max(0, pb.max_total_tokens - pb.total_tokens - self._reserved_tokens)
+            raw_wall = (pb.max_wall_clock_s - pb.elapsed_s) if pb.max_wall_clock_s else 0.0
+            if pb.max_cost_usd and rem_cost <= 0:
+                return None, 0.0, 0, {
+                    "status": "error", "answer": "",
+                    "error": f"parent cost budget is exhausted or reserved "
+                             f"(${pb.cost_usd:.4f} spent + ${self._reserved_cost:.4f} reserved "
+                             f"of ${pb.max_cost_usd:.4f}); refused"}
+            if pb.max_total_tokens and rem_tok <= 0:
+                return None, 0.0, 0, {
+                    "status": "error", "answer": "",
+                    "error": f"parent token budget is exhausted or reserved "
+                             f"({pb.total_tokens} spent + {self._reserved_tokens} reserved "
+                             f"of {pb.max_total_tokens}); refused"}
+            if pb.max_wall_clock_s and raw_wall <= 0:
+                return None, 0.0, 0, {
+                    "status": "error", "answer": "",
+                    "error": f"parent wall-clock budget is exhausted "
+                             f"({pb.elapsed_s:.0f}s of {pb.max_wall_clock_s:.0f}s "
+                             f"spent); a sub-agent would run with no time "
+                             f"allowance — refused"}
+            rem_wall = max(1.0, raw_wall) if pb.max_wall_clock_s else 0.0
+            child_overrides = _child_budget(
+                req, db,
+                self.agent_cfg.get("default_sub_iterations", 16),
+                rem_cost, rem_tok, rem_wall)
+            res_cost = float(child_overrides.get("max_cost_usd") or 0.0) if pb.max_cost_usd else 0.0
+            res_tok = int(child_overrides.get("max_total_tokens") or 0) if pb.max_total_tokens else 0
+            self._reserved_cost += res_cost
+            self._reserved_tokens += res_tok
+            return child_overrides, res_cost, res_tok, None
 
     async def spawn(self, task: str, *, tools: list[str] | None = None,
                     model: str | None = None, name: str | None = None,
@@ -243,51 +289,6 @@ class SpawnService:
                     "error": f"none of the requested tools {tools} are "
                              f"permitted in this run — permitted: "
                              f"{', '.join(sorted(permitted or []))}"}
-        # Carve a sub-budget clamped to the parent's REMAINING allowance.
-        pb = budget_obj
-        req = budget or {}
-        rem_cost = max(0.0, pb.max_cost_usd - pb.cost_usd)
-        rem_tok = max(0, pb.max_total_tokens - pb.total_tokens)
-        # Wall 0 = disabled: the child inherits "no ceiling" (0) rather than a
-        # bogus 1s clamp that would kill it on its second tick.
-        raw_wall = (pb.max_wall_clock_s - pb.elapsed_s) if pb.max_wall_clock_s else 0.0
-        # An ENABLED parent ceiling that is fully spent computes a remaining
-        # allowance of 0 — and Budget.check reads a 0 ceiling as "no ceiling",
-        # so carving now would hand the child an UNLIMITED budget. Refuse the
-        # spawn instead. A DISABLED parent dimension (0) legitimately stays
-        # unlimited below. Wall gets the same refusal as cost/tokens: the old
-        # max(1.0, …) floor handed the child a ONE-SECOND ceiling that killed
-        # it on its second tick — the stall hard-stop's auto-delegate died at
-        # 5.6s with limit 1.0 after burning a 125s model swap to get there
-        # (eval gaia-cca530fc, 2026-10-08).
-        if pb.max_cost_usd and rem_cost <= 0:
-            return {"status": "error", "answer": "",
-                    "error": f"parent cost budget is exhausted "
-                             f"(${pb.cost_usd:.4f} of ${pb.max_cost_usd:.4f} spent); "
-                             f"a sub-agent would run with no cost ceiling — refused"}
-        if pb.max_total_tokens and rem_tok <= 0:
-            return {"status": "error", "answer": "",
-                    "error": f"parent token budget is exhausted "
-                             f"({pb.total_tokens} of {pb.max_total_tokens} spent); "
-                             f"a sub-agent would run with no token ceiling — refused"}
-        if pb.max_wall_clock_s and raw_wall <= 0:
-            return {"status": "error", "answer": "",
-                    "error": f"parent wall-clock budget is exhausted "
-                             f"({pb.elapsed_s:.0f}s of {pb.max_wall_clock_s:.0f}s "
-                             f"spent); a sub-agent would run with no time "
-                             f"allowance — refused"}
-        rem_wall = max(1.0, raw_wall) if pb.max_wall_clock_s else 0.0
-        # Config defaults (agent.default_budget) fill in any dimension the spawn
-        # call didn't set, with a per-run UI override (_ro.sub_budget) layered on
-        # top of config; cost/tokens/wall then fall back to the parent's remaining
-        # allowance, iterations to default_sub_iterations. Every dim is still capped
-        # at the parent's remaining — a child can never out-spend its parent.
-        db = {**(self.agent_cfg.get("default_budget") or {}),
-              **(self.run_overrides.get("sub_budget") or {})}
-        child_overrides = _child_budget(
-            req, db,
-            self.agent_cfg.get("default_sub_iterations", 16),
-            rem_cost, rem_tok, rem_wall)
         child_confirm = (_NestedConfirm(self.confirm_provider, emit, self.run_id)
                          if self.confirm_provider is not None else None)
         child_ask = (_NestedAsk(self.ask_provider, emit, self.run_id)
@@ -324,33 +325,8 @@ class SpawnService:
                     return {"status": "error", "answer": "",
                             "error": f"declined: human did not approve spawning a "
                                      f"sub-agent on cloud model '{model}'"}
-        await emit("subagent_start", budget_obj.iterations, {
-            "name": name or "sub-agent", "depth": self.depth + 1,
-            "model": model or self.runtime.model, "tools": child_tools,
-            "task": task[:500],
-        })
-        # Surface a spawned agent's live steps in the parent's tool box:
-        # forward each child event as a concise, typed progress line
-        # (shared mapping with the slash path's spawn). A child's todos
-        # snapshots forward/sync ONLY when the child is meant to take over
-        # the parent's list (todos_sync=True — the architect's executor);
-        # a plain sub-agent's internal list stays its own (audit T3).
-        async def _child_emit(t, d):
-            await emit(t, budget_obj.iterations, d)
-
-        def _sync_child_todos(items):
-            # Validated wholesale replace (caps + status vocabulary
-            # enforced) — never write a child snapshot straight into the
-            # parent state (defense-in-depth, audit T2).
-            rs.todo_list.replace(items)
-        _child_progress = _child_progress_fwd(
-            _child_emit,
-            on_todos=_sync_child_todos if todos_sync else None,
-            forward_todos=todos_sync)
         # Optional per-child workspace override (e.g. specialist.delegate's
-        # isolated worktree). Must resolve INSIDE this run's existing roots
-        # — anything else would be a confinement escape from a model-chosen
-        # path.
+        # isolated worktree). Must resolve INSIDE this run's existing roots.
         _child_wr = self.work_root
         if work_root_path:
             cand = Path(work_root_path).resolve()
@@ -363,66 +339,102 @@ class SpawnService:
                         "error": f"work_root_path {cand} is outside this "
                                  "run's allowed roots — refused"}
             _child_wr = str(cand)
-        # Router controls are harness-generated, never user sampler overrides.
-        # Keep them in a separate run-override channel so a request cannot
-        # smuggle an allowlist-bypassing fallback chain through `sampling`.
-        sampling = dict(sampling or {})
-        router_controls = {k: sampling.pop(k) for k in
-                           ("fallbacks", "disable_fallbacks") if k in sampling}
-        # Keep sandbox boundaries and store/container redirections across the
-        # child boundary. Without these, an eval child silently falls back to
-        # the live memory/RAG/project stores instead of its per-case sandbox.
-        child_run_overrides = {
-            k: self.run_overrides[k] for k in ("tools_patch", "config_patch")
-            if k in (self.run_overrides or {})}
-        if sampling or router_controls:
-            child_run_overrides.update({
-                "sampling": sampling, "sampling_force": True,
-                **({"router_controls": router_controls}
-                   if router_controls else {})})
-        child = await self.runtime.run(
-            task, share_private=child_share, tools=child_tools,
-            disabled_tools=self.disabled_tools,
-            auto_confirm=self.auto_confirm, on_event=_child_progress,
-            confirm_provider=child_confirm, ask_provider=child_ask, model=model,
-            depth=self.depth + 1, budget_overrides=child_overrides,
-            # Children run STREAMED so their model turns are covered by the
-            # stall watchdog — the non-streaming path has only the coarse
-            # total turn timeout, so a hung child backend would otherwise
-            # sit for up to turn_timeout_s. The child's token events are
-            # simply ignored by the _child_progress handler above.
-            owner=self.owner, work_root=_child_wr,
-            extra_roots=self.extra_roots,
-            project_id=self.project_id,
-            # Role policy inherits: a non-admin run's children stay non-admin.
-            is_admin=self.is_admin,
-            think=self.think, stream=True,
-            verify=verify,
-            # Worker mode (agent.worker_prompt via specialist.delegate):
-            # swap the child's base prompt from the full gate prompt to
-            # the lean worker prompt — None keeps the gate prompt.
-            base_system=base_system,
-            # Per-role sampling (agent.role_temperature): pinned onto the
-            # child even when it runs on a specialist alias — the whole
-            # point is to override that preset's server-side defaults for
-            # this kind of work (execution cold, ideation warm).
-            run_overrides=child_run_overrides or None,
-            # Per-run vision override (specialist.delegate looks up the
-            # target slot's caps.vision): None = inherit the brain flag.
-            vision=vision,
-            initial_private_taint=bool(rs.private_taint),
-            # tools.load may widen the child's initial focus only up to the
-            # parent's permitted ceiling; direct caller-fixed runs stay fixed.
-            tool_expansion=tool_expansion, tool_ceiling=child_ceiling,
-        )
-        # Reconcile the child's spend into the parent so the parent's ceilings
-        # account for it (enforced on the parent's next tick).
-        cs = child.get("budget", {})
-        ct = cs.get("tokens", {})
-        budget_obj.cost_usd += cs.get("cost_usd", 0.0)
-        budget_obj.tokens_prompt += ct.get("prompt", 0)
-        budget_obj.tokens_completion += ct.get("completion", 0)
-        budget_obj.tokens_cached += ct.get("cached", 0)
+        # Carve and RESERVE a sub-budget clamped to the parent's REMAINING
+        # unreserved allowance (audit B1). Parallel children cannot oversubscribe
+        # the parent's cost or token ceilings; unused reservation is released
+        # unconditionally in `finally` when the child returns, errors, or cancels.
+        pb = budget_obj
+        child_overrides, res_cost, res_tok, budget_err = await self._reserve_budget(
+            pb, budget or {})
+        if budget_err is not None or child_overrides is None:
+            return budget_err or {"status": "error", "answer": "", "error": "budget refused"}
+
+        async def _release_reservation(child_res: dict | None = None) -> None:
+            nonlocal res_cost, res_tok
+            async with self._budget_lock:
+                self._reserved_cost = max(0.0, self._reserved_cost - res_cost)
+                self._reserved_tokens = max(0, self._reserved_tokens - res_tok)
+                res_cost = 0.0
+                res_tok = 0
+                if isinstance(child_res, dict):
+                    cs_ = child_res.get("budget", {})
+                    ct_ = cs_.get("tokens", {})
+                    budget_obj.cost_usd += cs_.get("cost_usd", 0.0)
+                    budget_obj.tokens_prompt += ct_.get("prompt", 0)
+                    budget_obj.tokens_completion += ct_.get("completion", 0)
+                    budget_obj.tokens_cached += ct_.get("cached", 0)
+
+        child = None
+        try:
+            await emit("subagent_start", budget_obj.iterations, {
+                "name": name or "sub-agent", "depth": self.depth + 1,
+                "model": model or self.runtime.model, "tools": child_tools,
+                "task": task[:500],
+            })
+            async def _child_emit(t, d):
+                await emit(t, budget_obj.iterations, d)
+
+            def _sync_child_todos(items):
+                rs.todo_list.replace(items)
+            _child_progress = _child_progress_fwd(
+                _child_emit,
+                on_todos=_sync_child_todos if todos_sync else None,
+                forward_todos=todos_sync)
+            # Router controls are harness-generated, never user sampler overrides.
+            # Keep them in a separate run-override channel so a request cannot
+            # smuggle an allowlist-bypassing fallback chain through `sampling`.
+            sampling = dict(sampling or {})
+            router_controls = {k: sampling.pop(k) for k in
+                               ("fallbacks", "disable_fallbacks") if k in sampling}
+            # Keep sandbox boundaries and store/container redirections across the
+            # child boundary. Without these, an eval child silently falls back to
+            # the live memory/RAG/project stores instead of its per-case sandbox.
+            child_run_overrides = {
+                k: self.run_overrides[k] for k in ("tools_patch", "config_patch")
+                if k in (self.run_overrides or {})}
+            if sampling or router_controls:
+                child_run_overrides.update({
+                    "sampling": sampling, "sampling_force": True,
+                    **({"router_controls": router_controls}
+                       if router_controls else {})})
+            child = await self.runtime.run(
+                task, share_private=child_share, tools=child_tools,
+                disabled_tools=self.disabled_tools,
+                auto_confirm=self.auto_confirm, on_event=_child_progress,
+                confirm_provider=child_confirm, ask_provider=child_ask, model=model,
+                depth=self.depth + 1, budget_overrides=child_overrides,
+                # Children run STREAMED so their model turns are covered by the
+                # stall watchdog — the non-streaming path has only the coarse
+                # total turn timeout, so a hung child backend would otherwise
+                # sit for up to turn_timeout_s. The child's token events are
+                # simply ignored by the _child_progress handler above.
+                owner=self.owner, work_root=_child_wr,
+                extra_roots=self.extra_roots,
+                project_id=self.project_id,
+                # Role policy inherits: a non-admin run's children stay non-admin.
+                is_admin=self.is_admin,
+                think=self.think, stream=True,
+                verify=verify,
+                # Worker mode (agent.worker_prompt via specialist.delegate):
+                # swap the child's base prompt from the full gate prompt to
+                # the lean worker prompt — None keeps the gate prompt.
+                base_system=base_system,
+                # Per-role sampling (agent.role_temperature): pinned onto the
+                # child even when it runs on a specialist alias — the whole
+                # point is to override that preset's server-side defaults for
+                # this kind of work (execution cold, ideation warm).
+                run_overrides=child_run_overrides or None,
+                # Per-run vision override (specialist.delegate looks up the
+                # target slot's caps.vision): None = inherit the brain flag.
+                vision=vision,
+                initial_private_taint=bool(rs.private_taint),
+                # tools.load may widen the child's initial focus only up to the
+                # parent's permitted ceiling; direct caller-fixed runs stay fixed.
+                tool_expansion=tool_expansion, tool_ceiling=child_ceiling,
+            )
+        finally:
+            await _release_reservation(child)
+        cs = child.get("budget", {}) if isinstance(child, dict) else {}
         await emit("subagent_finish", budget_obj.iterations, {
             "name": name or "sub-agent", "depth": self.depth + 1,
             "status": child.get("status"), "sub_run_id": child.get("run_id"),

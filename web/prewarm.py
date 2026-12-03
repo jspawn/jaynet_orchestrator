@@ -99,10 +99,26 @@ class ChatPrewarmer:
             return {"ok": False, "reason": "busy"}
         allow, disabled = self.tool_request(username, is_admin, None)
         forced = self.project_forced_tools(owner, req.project_id)
+        user_instr = None
+        tz = None
+        if username != "_token":
+            get_ui = getattr(self.users, "get_custom_instructions", None)
+            if callable(get_ui):
+                user_instr = get_ui(username)
+            get_tz = getattr(self.users, "get_timezone", None)
+            if callable(get_tz):
+                tz = get_tz(username) or None
+        proj_instr = None
+        if req.project_id:
+            pmeta = PJ.read_meta(
+                self.projects_dir, owner, os.path.basename(req.project_id))
+            proj_instr = str((pmeta or {}).get("instructions") or "").strip() or None
         messages, schema = await prewarm_mod.prepare_turn(
             self.runtime, model=model, think=req.think, requested=allow,
             is_admin=is_admin, disabled=disabled, force_tools=forced,
-            architect_threshold=req.architect_threshold, chat_mode=chat_mode)
+            architect_threshold=req.architect_threshold, chat_mode=chat_mode,
+            owner=owner, user_instructions=user_instr,
+            project_instructions=proj_instr, timezone=tz)
         fp = prewarm_mod.fingerprint(self.runtime, model=model, messages=messages,
                                      tools_schema=schema, think=req.think)
         current = self._state.get("task")

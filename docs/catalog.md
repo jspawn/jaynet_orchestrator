@@ -25,7 +25,7 @@ into that namespace's tools, Tab completes.
 | `/persona` | activate a saved persona — /persona <name|off> |
 | `/goal` | pursue an objective across runs — /goal <objective> [| done when: …] |
 
-## Tools (122 advertised + 6 hidden legacy aliases)
+## Tools (124 advertised + 6 hidden legacy aliases)
 
 `private` = results taint the conversation for cloud calls; `confirm` = asks before running. `hidden` = legacy alias kept callable for old prompts/skills but not advertised to the model.
 
@@ -352,6 +352,13 @@ into that namespace's tools, Tab completes.
 | `trace.coverage` | Generate an evidence-based self-test coverage table from trace.db: every available tool is marked ok, ok_after_retry, failed, or n… | private |
 | `trace.mine` | Mine past run traces (trace.db) for recurring CONSECUTIVE tool-call sequences - the hot paths worth compiling into composite 'meta… | private |
 | `trace.query` | Read your own run history back (read-only): view=runs lists recent runs with status/cost; view=events replays one run's tool calls… | private |
+
+### user_mcp
+
+| Tool | Description | Flags |
+|---|---|---|
+| `user_mcp.call` | Invoke a tool on one of your personal remote HTTP MCP servers (discover servers/tools with user_mcp.list first). Always requires h… | private, confirm |
+| `user_mcp.list` | List your personal remote HTTP MCP servers (configured in Account → Library), or pass `server` to fetch the tools offered by one o… | private |
 
 ### verify
 

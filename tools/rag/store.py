@@ -25,6 +25,7 @@ see runtime/owner_scope.py.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import sqlite3
@@ -42,6 +43,9 @@ from runtime.tool_base import (
     resolve_in_roots,
     work_roots,
 )
+
+_MAX_RAG_CHARS = 500_000
+_MAX_RAG_CHUNKS = 500
 
 
 def _cfg(ctx: ToolContext) -> dict:
@@ -282,24 +286,34 @@ class RagIndex(Tool):
                 return ToolResult(status="error", result=None, error=str(e))
             if p.suffix.lower() in (".pdf", ".xlsx", ".docx"):
                 # Documents convert to text first (doc.extract's light lane) —
-                # read_text on a PDF would chunk binary garbage into the store.
+                # offloaded to a worker thread with bounded extraction caps.
                 try:
                     from tools.doc.extract import extract_text
-                    text, meta = extract_text(p)
+                    text, meta = await asyncio.to_thread(
+                        extract_text, p, max_chars=_MAX_RAG_CHARS)
                 except ValueError as e:
                     return ToolResult(status="error", result=None, error=str(e))
                 if meta.get("warning"):
                     return ToolResult(status="error", result=None,
                                       error=meta["warning"])
             else:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                def _read_bounded(path: Path) -> str:
+                    with path.open("rb") as f:
+                        return f.read(_MAX_RAG_CHARS + 1).decode("utf-8", errors="replace")
+                text = await asyncio.to_thread(_read_bounded, p)
             source = source or str(p)
         if not text:
             return ToolResult(status="error", result=None, error="provide text or path")
+        text_truncated = len(text) > _MAX_RAG_CHARS
+        if text_truncated:
+            text = text[:_MAX_RAG_CHARS]
 
         chunks = _chunk(text, int(cfg.get("chunk_size", 1200)), int(cfg.get("chunk_overlap", 150)))
         if not chunks:
             return ToolResult(status="error", result=None, error="nothing to index")
+        if len(chunks) > _MAX_RAG_CHUNKS:
+            chunks = chunks[:_MAX_RAG_CHUNKS]
+            text_truncated = True
 
         # Dedup by content hash BEFORE embedding: re-indexing identical text
         # must not burn CPU embed calls or store duplicate rows. (Rows from
@@ -345,6 +359,7 @@ class RagIndex(Tool):
             return ToolResult(status="ok", result={
                 "collection": args["collection"], "chunks_indexed": len(keep),
                 "skipped_duplicates": skipped,
+                "truncated": text_truncated,
                 "source": source, "dim": int(np.asarray(vecs[0]).shape[0])})
         finally:
             conn.close()

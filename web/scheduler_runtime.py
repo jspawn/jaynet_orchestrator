@@ -67,11 +67,42 @@ def _record_run(sched_runs, sched_store, entry: dict, run_id: str | None,
         print(f"[scheduler] history record for {sid} failed: {e}")
 
 
+def _is_admin_planted(entry: dict) -> bool:
+    """Only explicit admin-planted schedules survive user schedule revocation."""
+    return str(entry.get("created_by") or "") == "admin"
+
+
+def _tighter_budget(key: str, cur, new):
+    if cur is None or new is None:
+        return new if cur is None else cur
+    if key == "max_wall_clock_s" and cur == 0:
+        return new
+    if key == "max_wall_clock_s" and new == 0:
+        return cur
+    return min(cur, new)
+
+
+def _layered_schedule_budget(runtime_config: dict, users, owner: str | None,
+                             sched_budget: dict | None) -> dict | None:
+    """Layer global < per-user account defaults < schedule-specific budget
+    (tighten-only, matching web/routes_run.py — audit B5)."""
+    keys = ("max_iterations", "max_wall_clock_s", "max_cost_usd", "max_total_tokens")
+    global_b = runtime_config.get("budgets") or {}
+    merged: dict = {k: global_b[k] for k in keys if k in global_b and global_b[k] is not None}
+    get_bd = getattr(users, "get_budget_defaults", None)
+    user_b = (get_bd(owner) if callable(get_bd) and owner and owner != "_token" else {}) or {}
+    for layer in (user_b, sched_budget or {}):
+        for k in keys:
+            v = layer.get(k)
+            if v is not None:
+                merged[k] = _tighter_budget(k, merged.get(k), v)
+    return merged or None
+
+
 def _drop_revoked(sched_runs, sched_store, users, entries: list) -> list:
     out = []
     for entry in entries:
-        planted = entry.get("created_by")
-        if planted and planted != entry.get("owner"):
+        if _is_admin_planted(entry):
             out.append(entry)
             continue
         if not _schedule_owner_revoked(users, entry.get("owner")):
@@ -142,8 +173,7 @@ class ScheduledRunner:
                 == float(work["attempt"]["scheduled_for"]))
             if not consumed_once:
                 return "schedule disabled before launch"
-        planted = entry.get("created_by")
-        if (not (planted and planted != owner)
+        if (not _is_admin_planted(entry)
                 and _schedule_owner_revoked(self.users, owner)):
             return "schedules revoked before launch"
         return None
@@ -205,7 +235,8 @@ class ScheduledRunner:
             # named on this schedule; legacy/empty lists deny every gated call.
             auto_confirm=False,
             confirm_provider=_ScheduleConfirm(auto_approved),
-            budget_overrides=self.config.get("budget") or None,
+            budget_overrides=_layered_schedule_budget(
+                self.runtime.config, self.users, owner, self.config.get("budget")),
             disabled_tools=(set(self.users.get_global_disabled_tools())
                             | _schedule_tool_gate(self.users, owner or "", is_admin)),
             stream=True))

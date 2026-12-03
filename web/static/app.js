@@ -548,11 +548,25 @@ $("#tempBtn")?.addEventListener("click", ()=>{
   const b=$("#tempBtn");
   b.classList.toggle("on", temporaryChat);
   b.setAttribute("aria-pressed", String(temporaryChat));
+  const st=$("#tempState"); if(st) st.textContent=temporaryChat?"on":"off";
+  $("#chatMenuBtn")?.classList.toggle("has-state", temporaryChat);
   b.title=temporaryChat
     ? "Temporary chat ON — no auto-save, no server sync, no memory writes"
-    : "Temporary chat (off) — click to disable auto-save, cross-device sync, and memory writes";
+    : "Temporary chat (off) — disable auto-save, cross-device sync, and memory writes";
   toast(temporaryChat ? "temporary chat on (private, not auto-saved)" : "temporary chat off");
 });
+
+/* Header chat-actions submenu (next to always-visible New chat button) */
+(function initChatMenu(){
+  const btn=$("#chatMenuBtn"), pop=$("#chatMenuPop"); if(!btn||!pop) return;
+  const close=()=>{ pop.hidden=true; btn.setAttribute("aria-expanded","false"); };
+  btn.addEventListener("click",(e)=>{ e.stopPropagation();
+    pop.hidden=!pop.hidden; btn.setAttribute("aria-expanded",String(!pop.hidden)); });
+  pop.addEventListener("click",()=>{ close(); });
+  document.addEventListener("click",(e)=>{
+    if(!pop.hidden && e.target!==btn && !btn.contains(e.target) && !pop.contains(e.target)) close(); });
+  document.addEventListener("keydown",(e)=>{ if(e.key==="Escape" && !pop.hidden) close(); });
+})();
 
 $("#exportBtn")?.addEventListener("click", async ()=>{
   if(!chat.turns.length){ toast("nothing to export yet"); return; }
@@ -1732,7 +1746,13 @@ $("#chatBulkDel")?.addEventListener("click", ()=>_runBulk("delete"));
     }
   });
 })();
-function updateSaveBtn(){ const b=$("#saveBtn"); b.classList.toggle("on",chat.saved); b.title=chat.saved?"Saved — click to unsave":"Save this chat"; }
+function updateSaveBtn(){
+  const b=$("#saveBtn"); if(!b) return;
+  b.classList.toggle("on",chat.saved);
+  b.title=chat.saved?"Saved — click to unsave":"Save this chat";
+  const lbl=b.querySelector(".cm-lbl"); if(lbl) lbl.textContent=chat.saved?"Saved chat":"Save chat";
+  const st=$("#saveState"); if(st) st.textContent=chat.saved?"✓":"";
+}
 let saveChatsDefault=false;   // per-user server pref (Account → Settings): auto-save each finished run
 async function saveChat(){
   if(!chat.turns.length) return;

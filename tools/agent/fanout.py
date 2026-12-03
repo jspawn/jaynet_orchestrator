@@ -203,6 +203,22 @@ async def _resolve_strength_targets(
     )
 
 
+def _fanout_per_child_budget(args_budget: dict | None, pb, n_tasks: int) -> dict:
+    """Evenly slice remaining parent token/cost caps across N parallel workers."""
+    per_budget = dict(args_budget or {})
+    if pb is None or n_tasks <= 1:
+        return per_budget
+    if pb.max_total_tokens and "max_total_tokens" not in per_budget:
+        rem_t = max(0, pb.max_total_tokens - pb.total_tokens)
+        if rem_t >= n_tasks:
+            per_budget["max_total_tokens"] = rem_t // n_tasks
+    if pb.max_cost_usd and "max_cost_usd" not in per_budget:
+        rem_c = max(0.0, pb.max_cost_usd - pb.cost_usd)
+        if rem_c > 0:
+            per_budget["max_cost_usd"] = rem_c / n_tasks
+    return per_budget
+
+
 class AgentFanout(Tool):
     name = "agent.fanout"
     description = (
@@ -348,6 +364,9 @@ class AgentFanout(Tool):
             # schema dump (~32k tokens) unless the caller passes `tools=[...]`.
             child_tools = []
 
+        per_budget = _fanout_per_child_budget(
+            args.get("budget"), getattr(ctx, "budget", None), max(1, len(tasks)))
+
         async def one(i: int, task: str) -> dict:
             entry = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
             tgt, _ = targets[i % len(targets)]
@@ -358,7 +377,7 @@ class AgentFanout(Tool):
                     tools=child_tools,
                     model=tgt,
                     name=entry["name"],
-                    budget=args.get("budget"),
+                    budget=per_budget or None,
                     **({"base_system": worker_base} if worker_base else {}),
                     **({"sampling": {"fallbacks": [{tgt: fb}]}}
                        if tgt and fb else {}),

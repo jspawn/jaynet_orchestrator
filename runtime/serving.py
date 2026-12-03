@@ -317,12 +317,34 @@ def stop_server(entry: dict, grace_s: float = 6.0) -> bool:
         os.killpg(pgid, signal.SIGTERM)
     except OSError:
         return False
+    def _pgroup_alive() -> bool:
+        """True if any non-zombie process still belongs to `pgid`."""
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return False
+        for name in entries:
+            if not name.isdigit():
+                continue
+            try:
+                fields = Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[1].split()
+                if fields[0] != "Z" and int(fields[2]) == pgid:
+                    return True
+            except (OSError, ValueError, IndexError):
+                continue
+        return False
+
     deadline = time.time() + grace_s
     while time.time() < deadline:
-        if not pid_alive(pid):
+        if not pid_alive(pid) and not _pgroup_alive():
             return True
         time.sleep(0.2)
-    if identity_ok():   # re-verify before escalating — the pid may have changed hands
+    # Escalate to SIGKILL on the whole process group when either the leader is
+    # still verified ours OR the leader exited while grandchildren remain in
+    # the leaderless group (audit B8 — never skip SIGKILL just because the
+    # leader died cleanly on SIGTERM). Skip only if the PID was recycled by an
+    # unrelated process (pid_alive(pid) and not identity_ok()).
+    if identity_ok() or (not pid_alive(pid) and _pgroup_alive()):
         try:
             os.killpg(pgid, signal.SIGKILL)
         except OSError:

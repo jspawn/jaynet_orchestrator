@@ -25,6 +25,7 @@ from runtime.skills import (
     skills_cache_clear,
 )
 from runtime.tool_base import ToolContext
+from runtime.user_library import atomic_write_text
 from tools.chain import engine as chain_engine
 from tools.llm.cloud_models import _call_via_litellm
 from tools.memory import store as memory_store
@@ -213,7 +214,7 @@ def _register_library_routes(app, s) -> None:
         assert udir is not None
         target = udir / name
         target.mkdir(parents=True, exist_ok=True)
-        (target / "SKILL.md").write_text(content, encoding="utf-8")
+        atomic_write_text(target / "SKILL.md", content)
         skills_cache_clear()
         return {"ok": True, "name": name, "origin": "user"}
 
@@ -279,7 +280,7 @@ def _register_library_routes(app, s) -> None:
         udir = paths.user_chains_dir(owner)
         assert udir is not None
         udir.mkdir(parents=True, exist_ok=True)
-        (udir / f"{name}.yaml").write_text(content, encoding="utf-8")
+        atomic_write_text(udir / f"{name}.yaml", content)
         return {"ok": True, "name": name, "origin": "user"}
 
     @app.delete("/api/user/chains/{name}")

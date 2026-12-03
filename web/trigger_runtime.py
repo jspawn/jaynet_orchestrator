@@ -80,8 +80,7 @@ class ArxivObserver:
         account = self.runner.users.get(owner) if owner else None
         if account is None:
             return "owner no longer exists"
-        planted = entry.get("created_by")
-        if (not (planted and planted != owner)
+        if (str(entry.get("created_by") or "") != "admin"
                 and _schedule_owner_revoked(self.runner.users, owner)):
             return "schedules revoked"
         pid = entry.get("project_id")

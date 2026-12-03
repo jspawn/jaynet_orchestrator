@@ -62,6 +62,85 @@ async def _read_capped(stream, cap: int) -> bytes:
     return bytes(buf)
 
 
+async def _read_capped_tail(stream, cap: int, out_buf: bytearray | None = None) -> bytes:
+    """Drain a stream fully while bounding memory to at most `cap` bytes,
+    retaining the TAIL bytes (for test/code runners where errors sit at the end)."""
+    buf = out_buf if out_buf is not None else bytearray()
+    total = 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if len(chunk) >= cap:
+            buf[:] = chunk[-cap:]
+        else:
+            buf += chunk
+            if len(buf) > cap:
+                del buf[: len(buf) - cap]
+    if total > cap:
+        prefix = f"[earlier output truncated; kept last {cap} bytes]\n".encode()
+        return prefix + bytes(buf)
+    return bytes(buf)
+
+
+async def communicate_capped(
+    proc: asyncio.subprocess.Process,
+    timeout: float | None,
+    *,
+    cap: int = 2 * 1024 * 1024,
+    keep_tail: bool = True,
+) -> tuple[bytes, bytes, bool]:
+    """Bounded replacement for `proc.communicate()` with process-group cleanup
+    on BOTH timeout and `asyncio.CancelledError`.
+
+    Returns `(stdout_bytes, stderr_bytes, timed_out)`. Memory stays bounded to
+    `cap` bytes per stream even if the child floods stdout/stderr continuously.
+    """
+    out_buf = bytearray()
+    err_buf = bytearray()
+
+    async def _read_one(stream, buf: bytearray) -> bytes:
+        if stream is None:
+            return b""
+        if keep_tail:
+            return await _read_capped_tail(stream, cap, buf)
+        return await _read_capped(stream, cap)
+
+    def _cap_bytes(raw: bytes | None) -> bytes:
+        data = raw or b""
+        if len(data) <= cap:
+            return data
+        if keep_tail:
+            prefix = f"[earlier output truncated; kept last {cap} bytes]\n".encode()
+            return prefix + data[-cap:]
+        return data[:cap]
+
+    async def _collect() -> tuple[bytes, bytes]:
+        if not hasattr(proc, "stdout") and not hasattr(proc, "stderr"):
+            # Lightweight test doubles may only expose proc.communicate().
+            raw_out, raw_err = await proc.communicate()
+            return _cap_bytes(raw_out), _cap_bytes(raw_err)
+        out, err = await asyncio.gather(
+            _read_one(proc.stdout, out_buf),
+            _read_one(proc.stderr, err_buf),
+        )
+        await proc.wait()
+        return out, err
+
+    try:
+        out, err = await asyncio.wait_for(_collect(), timeout=timeout)
+        return out, err, False
+    except TimeoutError:
+        await _kill_group(proc)
+        await _reap(proc, cap)
+        return bytes(out_buf), bytes(err_buf), True
+    except asyncio.CancelledError:
+        await _kill_group(proc)
+        await _reap(proc, cap)
+        raise
+
+
 async def _kill_group(proc: asyncio.subprocess.Process) -> None:
     """SIGTERM, then SIGKILL the child's whole process group. Best-effort:
     a race with a natural exit (ProcessLookupError) or a foreign group

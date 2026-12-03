@@ -557,22 +557,10 @@ class CodeRun(Tool):
                 env=env,
                 start_new_session=True,
             )
-            try:
-                # Backstop grace over the in-container `timeout` so a wedged
-                # podman exec can't hang the run forever.
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=timeout + 15)
-            except TimeoutError:
-                if getattr(proc, "pid", None) is not None:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), 15)
-                        await asyncio.sleep(0.5)
-                        os.killpg(os.getpgid(proc.pid), 9)
-                    except (ProcessLookupError, PermissionError):
-                        pass
-                else:
-                    proc.kill()
-                await proc.wait()
+            from runtime.proc import communicate_capped
+            stdout, stderr, timed_out = await communicate_capped(
+                proc, timeout=timeout + 15)
+            if timed_out:
                 return ToolResult(status="error", result=None,
                                   error=f"execution timeout after {timeout}s")
 
@@ -689,21 +677,8 @@ class CodeRun(Tool):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=f"failed to launch command: {e}")
 
-        timed_out = False
-        try:
-            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except TimeoutError:
-            timed_out = True
-            try:
-                os.killpg(os.getpgid(proc.pid), 15)
-                await asyncio.sleep(0.5)
-                os.killpg(os.getpgid(proc.pid), 9)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=5)
-            except (TimeoutError, Exception):
-                out_b, err_b = b"", b""
+        from runtime.proc import communicate_capped
+        out_b, err_b, timed_out = await communicate_capped(proc, timeout=timeout)
 
         full_stdout = out_b.decode("utf-8", "replace")
         full_stderr = err_b.decode("utf-8", "replace")
@@ -818,24 +793,8 @@ class CodeRun(Tool):
                 env=env,
                 start_new_session=True,   # own process group so we can kill the tree
             )
-            timed_out = False
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            except TimeoutError:
-                timed_out = True
-                # Kill the whole process group, not just the direct child —
-                # sandbox grandchildren would otherwise survive the timeout.
-                if getattr(proc, "pid", None) is not None:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), 15)
-                        await asyncio.sleep(0.5)
-                        os.killpg(os.getpgid(proc.pid), 9)
-                    except (ProcessLookupError, PermissionError):
-                        pass
-                else:
-                    proc.kill()
-                await proc.wait()
-                stdout, stderr = b"", b""
+            from runtime.proc import communicate_capped
+            stdout, stderr, timed_out = await communicate_capped(proc, timeout=timeout)
 
             out = stdout.decode("utf-8", errors="replace")
             err = stderr.decode("utf-8", errors="replace")

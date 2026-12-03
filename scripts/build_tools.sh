@@ -527,12 +527,30 @@ if [[ $DELETE -eq 1 ]]; then
     # ---- stale-prefix prune: old versioned dirs, keep current targets ----
     if [[ $STALE -eq 1 ]]; then
         STALE_DIRS=()
+        ACTIVE_TARGETS=()
         for link in "$BIN_DIR"/*; do
             [[ -L "$link" ]] || continue
-            tgt="$(readlink "$link")"; base="${link##*/}"
-            [[ "${tgt##*/}" == "$base"-* ]] || continue
+            rtgt="$(readlink -f "$link" 2>/dev/null || true)"
+            [[ -n "$rtgt" ]] && ACTIVE_TARGETS+=("$rtgt")
+        done
+        for link in "$BIN_DIR"/*; do
+            [[ -L "$link" ]] || continue
+            rtgt="$(readlink -f "$link" 2>/dev/null || true)"
+            base="${link##*/}"
+            [[ -n "$rtgt" && "${rtgt##*/}" == "$base"-* ]] || continue
             for d in "$BIN_DIR/$base"-*/; do
-                [[ -d "$d" && "${d%/}" != "$tgt" ]] && STALE_DIRS+=("${d%/}")
+                [[ -d "$d" ]] || continue
+                rd="$(readlink -f "${d%/}" 2>/dev/null || echo "${d%/}")"
+                is_active=0
+                for at in "${ACTIVE_TARGETS[@]}"; do
+                    [[ "$rd" == "$at" ]] && { is_active=1; break; }
+                done
+                [[ $is_active -eq 1 ]] && continue
+                if [[ -n "$(procs_using "$rd")" ]]; then
+                    warn "skipping in-use prefix $rd"
+                    continue
+                fi
+                STALE_DIRS+=("${d%/}")
             done
         done
         [[ ${#STALE_DIRS[@]} -eq 0 ]] && { ok "no stale versioned prefixes under $BIN_DIR"; exit 0; }

@@ -15,7 +15,9 @@ ToDos_for_later.md), not this tool's.
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 import zipfile
 from contextlib import suppress
 from pathlib import Path
@@ -25,14 +27,16 @@ from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, w
 
 CONVERTIBLE = (".pdf", ".xlsx", ".docx")
 _MAX_CHARS = 200_000     # a bounded excerpt; the file stays for deeper slicing
+_MAX_PDF_PAGES = 500
+_MAX_PDF_SECONDS = 30.0
 
 
-def extract_text(p: Path) -> tuple[str, dict]:
+def extract_text(p: Path, *, max_chars: int = _MAX_CHARS) -> tuple[str, dict]:
     """(text, meta) for a convertible document. Raises ValueError with a
     clear, model-actionable message on missing deps / unreadable files."""
     suffix = p.suffix.lower()
     if suffix == ".pdf":
-        return _pdf_text(p)
+        return _pdf_text(p, max_chars=max_chars)
     if suffix == ".xlsx":
         return _xlsx_text(p)
     if suffix == ".docx":
@@ -41,20 +45,44 @@ def extract_text(p: Path) -> tuple[str, dict]:
                      + ", ".join(CONVERTIBLE))
 
 
-def _pdf_text(p: Path) -> tuple[str, dict]:
+def _pdf_text(p: Path, *, max_chars: int = _MAX_CHARS,
+              max_pages: int = _MAX_PDF_PAGES,
+              max_seconds: float = _MAX_PDF_SECONDS) -> tuple[str, dict]:
     try:
         from pypdf import PdfReader
     except ImportError:
         raise ValueError("pypdf not installed — add it with `uv pip install "
-                         "--python .venv/bin/python -r requirements-tools.txt`")
+                         "--python .venv/bin/python -r requirements-tools.txt`") from None
+    t0 = time.monotonic()
+    parts: list[str] = []
+    total_chars = 0
+    text_chars = 0
+    pages_read = 0
+    capped = False
     try:
         reader = PdfReader(str(p))
-        pages = [(pg.extract_text() or "").strip() for pg in reader.pages]
+        total_pages = len(reader.pages)
+        for i, pg in enumerate(reader.pages):
+            if i >= max_pages or total_chars >= max_chars or (time.monotonic() - t0) >= max_seconds:
+                capped = True
+                break
+            chunk = (pg.extract_text() or "").strip()
+            pages_read += 1
+            text_chars += len(chunk)
+            header = f"── page {i + 1} ──\n"
+            remaining = max_chars - total_chars
+            piece = (header + chunk)[:remaining]
+            parts.append(piece)
+            total_chars += len(piece) + 2
+            if len(header) + len(chunk) > remaining:
+                capped = True
+                break
     except Exception as e:
-        raise ValueError(f"PDF unreadable: {type(e).__name__}: {e}")
-    meta = {"pages": len(pages)}
-    text = "\n\n".join(f"── page {i + 1} ──\n{t}" for i, t in enumerate(pages))
-    if len(pages) and sum(len(t) for t in pages) / len(pages) < 40:
+        raise ValueError(f"PDF unreadable: {type(e).__name__}: {e}") from None
+    meta: dict = {"pages": total_pages, "pages_read": pages_read,
+                  "excerpt_capped": capped}
+    text = "\n\n".join(parts)
+    if pages_read and text_chars / pages_read < 40 and not capped:
         meta["warning"] = ("almost no text layer — likely a scanned PDF. "
                            "Load the `pdf` skill for the OCR path instead.")
     return text, meta
@@ -185,7 +213,7 @@ class DocExtract(Tool):
         except (PermissionError, FileNotFoundError) as e:
             return ToolResult(status="error", result=None, error=str(e))
         try:
-            text, meta = extract_text(p)
+            text, meta = await asyncio.to_thread(extract_text, p)
         except ValueError as e:
             return ToolResult(status="error", result=None, error=str(e))
         truncated = len(text) > _MAX_CHARS or bool(meta.pop("excerpt_capped", False))

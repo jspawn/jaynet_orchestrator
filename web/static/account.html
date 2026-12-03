@@ -1114,9 +1114,13 @@ async function loadScheduleHistory(sid){
   if(!runs.length){ tb.innerHTML='<tr><td colspan="3" class="muted">No runs recorded yet.</td></tr>'; return; }
   for(const r of runs){
     const tr=document.createElement("tr");
-    const tdT=document.createElement("td"); tdT.textContent=r.started_at?new Date(r.started_at*1000).toLocaleString():(r.created_at||"—");
+    const rawTs=r.fired_at??r.started_at??r.created_at;
+    let tsLabel="—";
+    if(typeof rawTs==="number"){ tsLabel=new Date(rawTs*1000).toLocaleString(); }
+    else if(rawTs){ const parsed=Date.parse(rawTs); tsLabel=Number.isNaN(parsed)?String(rawTs):new Date(parsed).toLocaleString(); }
+    const tdT=document.createElement("td"); tdT.textContent=tsLabel;
     const tdS=document.createElement("td"); tdS.textContent=r.status||"—";
-    const tdM=document.createElement("td"); tdM.className="muted"; tdM.textContent=(r.error||r.summary||"").slice(0,160);
+    const tdM=document.createElement("td"); tdM.className="muted"; tdM.textContent=(r.error||r.excerpt||r.summary||"").slice(0,160);
     tr.append(tdT,tdS,tdM); tb.appendChild(tr);
   }
 }

@@ -112,13 +112,32 @@
   .skill-pin.persona{border-color:var(--ok);background:rgba(90,209,154,.12)}
   .skill-pin.persona b{color:var(--ok)}
 
-  /* header model switcher + temporary chat indicator */
-  .model-select{background:var(--panel2);color:var(--fg);border:1px solid var(--border);
-    border-radius:var(--r-sm);padding:4px 8px;font:inherit;font-size:12px;max-width:190px;
-    cursor:pointer;transition:var(--tr)}
+  /* sidebar brain switcher (above loaded-models footer) + header chat-actions submenu */
+  .model-pick-foot{border-top:1px solid var(--border-soft);padding:8px 10px 4px;
+    display:flex;align-items:center;gap:7px;flex:none}
+  .model-pick-foot + .models-foot{border-top:0;padding-top:4px}
+  .model-pick-foot .mp-label{font-size:10px;text-transform:uppercase;letter-spacing:.5px;
+    color:var(--muted);flex:none}
+  .model-select{flex:1;min-width:0;width:100%;background:var(--panel2);color:var(--fg);
+    border:1px solid var(--border);border-radius:var(--r-sm);padding:4px 8px;
+    font:inherit;font-size:11.5px;cursor:pointer;transition:var(--tr)}
   .model-select:hover,.model-select:focus{border-color:var(--accent);outline:none}
-  #tempBtn.on{color:var(--accent);border-color:var(--accent);background:var(--accent-weak)}
-  @media (max-width:900px){ .model-select{max-width:125px;font-size:11px} }
+  .chat-menu-wrap{position:relative;display:inline-flex;align-items:center}
+  #chatMenuBtn.has-state{color:var(--accent);border-color:var(--accent)}
+  .chat-menu-pop{position:absolute;top:calc(100% + 7px);left:0;z-index:45;min-width:205px;
+    display:flex;flex-direction:column;gap:2px;padding:6px;background:var(--panel);
+    border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--sh-pop)}
+  .chat-menu-pop[hidden]{display:none}
+  .chat-menu-item{display:flex;align-items:center;gap:9px;width:100%;background:none;border:0;
+    border-radius:var(--r-sm);padding:7px 9px;color:var(--fg);font:inherit;font-size:12.5px;
+    cursor:pointer;text-align:left;transition:background var(--tr),color var(--tr)}
+  .chat-menu-item:hover{background:var(--panel2)}
+  .chat-menu-item svg{flex:none;color:var(--muted)}
+  .chat-menu-item:hover svg{color:var(--fg)}
+  .chat-menu-item .cm-lbl{flex:1}
+  .chat-menu-item .cm-state{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+  .chat-menu-item.on{color:var(--accent)}
+  .chat-menu-item.on svg,.chat-menu-item.on .cm-state{color:var(--accent)}
 
   /* chat sidebar: search snippets, pin, folder/tag, archive, bulk select */
   .chat-tools-row{display:flex;gap:4px;align-items:center;margin-top:5px;flex-wrap:wrap}
@@ -823,7 +842,7 @@
        less-used action buttons move into the ⋮ popover (#morePop);
        new-chat, guided start and save stay beside the compass */
     header #status,header b,header .who,
-    header #flagBtn,header #adminLink,header #accountLink,header #logout{display:none}
+    header #adminLink,header #accountLink,header #logout{display:none}
     .more-wrap{display:block}
     /* chips stay, but compact so they don't crowd the bar */
     .proj-chip{max-width:132px;padding:3px 9px;font-size:11px;gap:4px}

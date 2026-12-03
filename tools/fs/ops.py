@@ -196,6 +196,51 @@ class _FsReadResult(ToolResult):
         return s
 
 
+def _read_line_slice(
+    path: Path, start: int, end: int | None, max_bytes: int, size: int,
+) -> tuple[list[tuple[int, str]], int, bool, bool]:
+    """Stream lines [start..end], capping output bytes rather than file prefix."""
+    selected: list[tuple[int, str]] = []
+    used_bytes = 0
+    truncated_bytes = False
+    total_lines = 0
+    stopped_early = False
+    # Count exact total lines on typical files; avoid scanning huge files past slice.
+    count_rest = size <= 20_000_000
+    with path.open("rb") as f:
+        for raw_line in f:
+            total_lines += 1
+            if total_lines < start:
+                continue
+            if end is not None and total_lines > end:
+                if not count_rest:
+                    total_lines -= 1
+                    stopped_early = True
+                    break
+                continue
+            if truncated_bytes:
+                if not count_rest:
+                    stopped_early = True
+                    break
+                continue
+            remaining = max_bytes - used_bytes
+            if remaining <= 0:
+                truncated_bytes = True
+                if not count_rest:
+                    stopped_early = True
+                    break
+                continue
+            if len(raw_line) > remaining:
+                chunk = raw_line[:remaining]
+                truncated_bytes = True
+            else:
+                chunk = raw_line
+            used_bytes += len(chunk)
+            selected.append((
+                total_lines, chunk.decode("utf-8", "replace").rstrip("\r\n")))
+    return selected, total_lines, truncated_bytes, stopped_early
+
+
 class FsRead(Tool):
     name = "fs.read"
     description = ("Read a text file. Returns plain text with line numbers. Use "
@@ -223,20 +268,20 @@ class FsRead(Tool):
         except (PermissionError, FileNotFoundError) as e:
             return ToolResult(status="error", result=None, error=str(e))
         max_bytes = min(int(args.get("max_bytes", 100000)), 1_000_000)
+        start = max(1, int(args.get("start_line", 1)))
+        req_end = int(args["end_line"]) if args.get("end_line") is not None else None
         size = p.stat().st_size
-        with p.open("rb") as f:
-            raw = f.read(max_bytes)
-        text = raw.decode("utf-8", "replace")
-        lines = text.splitlines()
-        start = int(args.get("start_line", 1))
-        end = int(args.get("end_line", len(lines)))
-        start = max(1, start)
-        end = min(len(lines), end)
-        numbered = "\n".join(f"{i:>6}\t{lines[i - 1]}" for i in range(start, end + 1))
+        selected, total_lines, truncated_bytes, stopped_early = _read_line_slice(
+            p, start, req_end, max_bytes, size)
+        actual_start = selected[0][0] if selected else start
+        actual_end = selected[-1][0] if selected else (
+            min(req_end, total_lines) if req_end is not None else total_lines)
+        total_label = f"{total_lines}+" if stopped_early else str(total_lines)
+        numbered = "\n".join(f"{ln:>6}\t{text}" for ln, text in selected)
         return _FsReadResult(status="ok", result={
             "path": str(p),
-            "lines": f"{start}-{end} of {len(lines)}",
-            "truncated_bytes": size > max_bytes,
+            "lines": f"{actual_start}-{actual_end} of {total_label}",
+            "truncated_bytes": truncated_bytes,
             "content": numbered,
         })
 

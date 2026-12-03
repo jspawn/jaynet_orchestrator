@@ -11,6 +11,7 @@ All endpoints require an authenticated user and are strictly scoped to
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import time
@@ -93,7 +94,8 @@ def _register_rag_routes(app, s) -> None:
                     tf.write(raw)
                     tmp_path = Path(tf.name)
                 try:
-                    content_text, meta = extract_text(tmp_path)
+                    content_text, meta = await asyncio.to_thread(
+                        extract_text, tmp_path, max_chars=rag_store._MAX_RAG_CHARS)
                     if meta.get("warning"):
                         raise HTTPException(status_code=400, detail=str(meta["warning"]))
                 except ValueError as e:
@@ -101,7 +103,7 @@ def _register_rag_routes(app, s) -> None:
                 finally:
                     tmp_path.unlink(missing_ok=True)
             else:
-                content_text = raw.decode("utf-8", errors="replace")
+                content_text = raw[:rag_store._MAX_RAG_CHARS].decode("utf-8", errors="replace")
         if not content_text.strip():
             raise HTTPException(status_code=400, detail="provide text or a readable file")
         ctx = ToolContext(
@@ -182,7 +184,7 @@ def _register_user_schedule_routes(app, s) -> None:
         entry: dict = {
             "owner": owner, "prompt": prompt[:4000], "kind": kind,
             "project_id": None, "enabled": bool(body.get("enabled", True)),
-            "created_by": "user", "auto_approve_tools": [],
+            "created_by": owner, "auto_approve_tools": [],
         }
         try:
             if kind == "once":
@@ -322,19 +324,23 @@ def _register_prompts_personas_mcp(app, s) -> None:
                 raise HTTPException(status_code=400, detail=f"URL refused: {why}")
         item = ulib.save_user_mcp(
             owner, slug, url=url, description=str(body.get("description") or ""))
+        mcp_client.reset_cache(slug, owner=owner)
         return {"ok": True, "server": item}
 
     @app.delete("/api/user/mcp/{name}")
     async def user_delete_mcp(name: str, request: Request):
         owner = _require_named_user(_owner(request))
-        if not ulib.delete_user_mcp(owner, _check_slug("mcp server", name)):
+        slug = _check_slug("mcp server", name)
+        if not ulib.delete_user_mcp(owner, slug):
             raise HTTPException(status_code=404, detail="no such MCP server")
+        mcp_client.reset_cache(slug, owner=owner)
         return {"ok": True, "deleted": name}
 
     @app.post("/api/user/mcp/{name}/test")
     async def user_test_mcp(name: str, request: Request):
         owner = _require_named_user(_owner(request))
-        entry = ulib.get_user_mcp(owner, _check_slug("mcp server", name))
+        slug = _check_slug("mcp server", name)
+        entry = ulib.get_user_mcp(owner, slug)
         if entry is None:
             raise HTTPException(status_code=404, detail="no such MCP server")
         parsed = urlparse(entry["url"])
@@ -342,10 +348,13 @@ def _register_prompts_personas_mcp(app, s) -> None:
             why = await ssrf_refusal(parsed.hostname)
             if why:
                 raise HTTPException(status_code=400, detail=f"URL refused: {why}")
+        mcp_client.reset_cache(slug, owner=owner)
         try:
-            mcp_cfg = {**runtime.config, "tools": {"mcp": {"servers": {name: entry}}}}
+            http_only = {"url": entry["url"], "confirm": True}
             tools_list = await mcp_client.list_tools(
-                mcp_cfg, name, mcp_client.timeout_s(mcp_cfg, entry))
+                runtime.config, slug,
+                mcp_client.timeout_s(runtime.config, http_only),
+                owner=owner, server_cfg=http_only)
         except mcp_client.McpError as e:
             raise HTTPException(status_code=502, detail=str(e)) from None
         return {"ok": True, "tools": tools_list}
@@ -383,16 +392,25 @@ def _register_model_switcher(app, s) -> None:
             spec = {"alias": alias, "label": target, "kind": "local", "preset": target}
             live = await _srv._imp_local_alive(runtime, spec)
             if not live:
+                if not bool(u.get("is_admin")):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"local preset '{target}' is not currently running — "
+                               "only administrators can load or swap models on this host")
                 ctx = ToolContext(
                     request_id="model-switcher", config=runtime.config,
                     budget=Budget(max_iterations=1, max_wall_clock_s=180.0,
                                   max_cost_usd=0.0, max_total_tokens=0),
-                    owner=username, is_admin=bool(u.get("is_admin")))
+                    owner=username, is_admin=True)
                 res = await _srv.ModelUse().execute({"preset": target}, ctx)
-                if res.status != "ok":
+                rdict = res.result if isinstance(res.result, dict) else {}
+                bad_status = str(rdict.get("status") or "").lower() in (
+                    "busy", "error", "refused", "failed")
+                if res.status != "ok" or bad_status or not await _srv._imp_local_alive(runtime, spec):
+                    why = res.error or rdict.get("hint") or rdict.get("message") or "preset did not become live"
                     raise HTTPException(
                         status_code=502,
-                        detail=f"could not start local preset '{target}': {res.error}")
+                        detail=f"could not start local preset '{target}': {why}")
             users.set_brain_override(username, spec)
             return {"ok": True, "override": users.get_brain_override(username)}
 

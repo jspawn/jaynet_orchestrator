@@ -30,7 +30,8 @@ class McpList(Tool):
     }
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        cfg = client.servers(ctx.config)
+        owner = getattr(ctx, "owner", None) or ""
+        cfg = client.effective_servers(ctx.config, owner=owner, include_global=True)
         if not cfg:
             return ToolResult(
                 status="ok",
@@ -49,9 +50,14 @@ class McpList(Tool):
                 "hint": "call mcp.list with server='<name>' to see its tools",
             })
         try:
-            server_cfg = client.get_server(ctx.config, name)
-            tools = await client.list_tools(
-                ctx.config, name, client.timeout_s(ctx.config, server_cfg))
+            server_cfg = cfg.get(name) or client.get_server(ctx.config, name)
+            timeout = client.timeout_s(ctx.config, server_cfg)
+            if server_cfg.get("_personal"):
+                tools = await client.list_tools(
+                    ctx.config, name, timeout,
+                    owner=owner, server_cfg=server_cfg)
+            else:
+                tools = await client.list_tools(ctx.config, name, timeout)
         except client.McpError as e:
             return ToolResult(status="error", result=None, error=str(e))
         return ToolResult(status="ok", result={"server": name, "tools": tools})

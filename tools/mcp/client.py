@@ -34,10 +34,36 @@ _INSTALL_HINT = (
     "the 'mcp' package is not installed. Install the optional tools extras: "
     ".venv/bin/pip install -r requirements-tools.txt")
 
-# Discovery cache: {server_name: (fetched_at, [tool descriptors])}. Tool lists
-# are near-static; refetching on every mcp.list would spawn the server each time.
-_CACHE: dict[str, tuple[float, list[dict]]] = {}
+# Discovery cache: {(owner, name, url, command, args): (fetched_at, [tool descriptors])}.
+# Keyed by canonical identity (audit L1) so distinct owners or edited server URLs
+# never share cached descriptors across accounts or configurations.
+_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
 _CACHE_TTL_S = 300
+
+
+def _cache_key(name: str, server_cfg: dict, owner: str = "") -> tuple:
+    return (
+        str(owner or ""),
+        str(name),
+        str(server_cfg.get("url") or ""),
+        str(server_cfg.get("command") or ""),
+        tuple(str(a) for a in (server_cfg.get("args") or ())),
+    )
+
+
+def effective_servers(config: dict, *, owner: str | None = None,
+                      include_global: bool = True) -> dict[str, dict]:
+    """Merge configured global MCP servers (admin) with the owner's personal
+    HTTP-only MCP servers (audit B4). Global names win on collision; colliding
+    personal servers stay addressable as `user:<name>`."""
+    merged: dict[str, dict] = dict(servers(config)) if include_global else {}
+    if owner:
+        from runtime import user_library as ulib
+        for entry in ulib.list_user_mcp(owner):
+            nm = str(entry["name"])
+            key = f"user:{nm}" if (include_global and nm in merged) else nm
+            merged[key] = {**entry, "confirm": True, "transport": "http", "_owner": owner}
+    return merged
 
 
 class McpError(Exception):
@@ -125,9 +151,12 @@ async def _with_session(server_cfg: dict, timeout: float, fn):
         raise McpError(f"{type(e).__name__}: {e}") from e
 
 
-async def list_tools(config: dict, name: str, timeout: float) -> list[dict]:
+async def list_tools(config: dict, name: str, timeout: float, *,
+                     owner: str = "", server_cfg: dict | None = None) -> list[dict]:
     """Tool descriptors for one server, cached for _CACHE_TTL_S."""
-    cached = _CACHE.get(name)
+    cfg = server_cfg if server_cfg is not None else get_server(config, name)
+    ck = _cache_key(name, cfg, owner=owner)
+    cached = _CACHE.get(ck)
     if cached and time.monotonic() - cached[0] < _CACHE_TTL_S:
         return cached[1]
 
@@ -137,14 +166,17 @@ async def list_tools(config: dict, name: str, timeout: float) -> list[dict]:
                  "description": (t.description or "")[:200]}
                 for t in res.tools]
 
-    tools = await _with_session(get_server(config, name), timeout, _list)
-    _CACHE[name] = (time.monotonic(), tools)
+    tools = await _with_session(cfg, timeout, _list)
+    _CACHE[ck] = (time.monotonic(), tools)
     return tools
 
 
 async def call_tool(config: dict, name: str, tool: str,
-                    arguments: dict, timeout: float) -> str:
+                    arguments: dict, timeout: float, *,
+                    server_cfg: dict | None = None) -> str:
     """Call one tool on one server; returns the text content joined."""
+    cfg = server_cfg if server_cfg is not None else get_server(config, name)
+
     async def _call(session):
         res = await session.call_tool(tool, arguments or {})
         parts = [c.text for c in (res.content or [])
@@ -154,13 +186,18 @@ async def call_tool(config: dict, name: str, tool: str,
             raise McpError(f"MCP tool '{tool}' failed: {text[:500] or 'unknown error'}")
         return text
 
-    return await _with_session(get_server(config, name), timeout, _call)
+    return await _with_session(cfg, timeout, _call)
 
 
-def reset_cache(name: str | None = None) -> None:
-    """Drop the discovery cache (tests, admin reloads). With `name`, only
-    that server's entry — e.g. the admin Test button probing fresh."""
-    if name is None:
+def reset_cache(name: str | None = None, owner: str | None = None) -> None:
+    """Drop the discovery cache (tests, admin reloads, user MCP edits)."""
+    if name is None and owner is None:
         _CACHE.clear()
-    else:
-        _CACHE.pop(name, None)
+        return
+    drop = [
+        k for k in list(_CACHE)
+        if (name is None or k[1] == name)
+        and (owner is None or k[0] == owner)
+    ]
+    for k in drop:
+        _CACHE.pop(k, None)

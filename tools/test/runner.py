@@ -237,16 +237,9 @@ class TestRun(Tool):
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
             )
-            try:
-                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            except TimeoutError:
-                import os as _os
-                import signal
-                try:
-                    _os.killpg(_os.getpgid(proc.pid), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await proc.wait()
+            from runtime.proc import communicate_capped
+            out_b, err_b, timed_out = await communicate_capped(proc, timeout=timeout)
+            if timed_out:
                 return ToolResult(status="error", result={"timeout_s": timeout},
                                   error=f"test run timed out after {timeout}s")
             out = out_b.decode("utf-8", "replace")
