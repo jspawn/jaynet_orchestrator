@@ -67,8 +67,28 @@ def create_project(projects_dir, owner, name: str) -> dict:
     pid = f"{_slug(name)}-{secrets.token_hex(3)}"
     d = _proj_dir(projects_dir, owner, pid)
     (d / "files").mkdir(parents=True, exist_ok=True)
-    meta = {"id": pid, "name": (name or pid).strip()[:120], "created_at": _now()}
+    meta = {"id": pid, "name": (name or pid).strip()[:120],
+            "instructions": "", "created_at": _now()}
     (d / "project.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
+
+
+def update_project(projects_dir, owner, pid: str, *,
+                   name: str | None = None,
+                   instructions: str | None = None) -> dict | None:
+    """Update a project's name and/or per-project custom instructions."""
+    d = _proj_dir(projects_dir, owner, pid)
+    meta_file = d / "project.json"
+    meta = read_meta(projects_dir, owner, pid)
+    if meta is None:
+        return None
+    if name is not None:
+        clean_name = str(name).strip()[:120]
+        if clean_name:
+            meta["name"] = clean_name
+    if instructions is not None:
+        meta["instructions"] = str(instructions).strip()[:4000]
+    meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return meta
 
 

@@ -19,6 +19,10 @@ into that namespace's tools, Tab completes.
 | `/selftest` | scoped tool/skill checks — all, tools, skills, or exact names |
 | `/llmwiki` | view/grow/prune your LLM-maintained wiki (project or global) |
 | `/charter` | charter interview: seed the active project's wiki with its charter |
+| `/skill` | force-load a personal or built-in skill — /skill <name> <request> |
+| `/chain` | run a personal or built-in chain — /chain <name> <input> |
+| `/prompt` | insert a saved prompt template — /prompt <name> |
+| `/persona` | activate a saved persona — /persona <name|off> |
 | `/goal` | pursue an objective across runs — /goal <objective> [| done when: …] |
 
 ## Tools (122 advertised + 6 hidden legacy aliases)

@@ -249,6 +249,116 @@ def delete_owner(db_path: str, owner: str) -> int:
         conn.close()
 
 
+def _open_for_user(db_path: str, legacy: str = "") -> sqlite3.Connection:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    _ensure_schema(conn, legacy)
+    return conn
+
+
+def list_for_owner(db_path: str, owner: str, *, query: str = "",
+                   kind: str = "", limit: int = 100, offset: int = 0,
+                   legacy: str = "") -> dict:
+    """Owner-scoped memory listing & search for the web Memory UI."""
+    if not Path(db_path).exists():
+        return {"items": [], "total": 0, "kinds": []}
+    conn = _open_for_user(db_path, legacy)
+    try:
+        where = ["owner = ?"]
+        params: list = [owner]
+        if kind:
+            where.append("kind = ?")
+            params.append(kind)
+        q = (query or "").strip()
+        if q:
+            like = f"%{q}%"
+            where.append("(content LIKE ? OR tags LIKE ? OR source LIKE ?)")
+            params.extend([like, like, like])
+        clause = " AND ".join(where)
+        total = int(conn.execute(
+            f"SELECT COUNT(*) FROM memory WHERE {clause}", params).fetchone()[0])
+        rows = conn.execute(
+            "SELECT id, ts, epoch, kind, tags, content, source FROM memory "
+            f"WHERE {clause} ORDER BY epoch DESC LIMIT ? OFFSET ?",
+            (*params, max(1, min(limit, 500)), max(0, offset)),
+        ).fetchall()
+        kinds = [str(r[0]) for r in conn.execute(
+            "SELECT DISTINCT kind FROM memory WHERE owner = ? AND kind != '' "
+            "ORDER BY kind", (owner,)).fetchall()]
+        return {"items": [dict(r) for r in rows], "total": total, "kinds": kinds}
+    finally:
+        conn.close()
+
+
+def create_for_owner(db_path: str, owner: str, *, content: str,
+                     kind: str = "note", tags: str = "",
+                     source: str = "user", legacy: str = "") -> dict:
+    """Create one owner-scoped memory entry from the web Memory UI."""
+    ts, epoch = _now()
+    conn = _open_for_user(db_path, legacy)
+    try:
+        cur = conn.execute(
+            "INSERT INTO memory(ts, epoch, kind, tags, content, source, owner) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (ts, epoch, (kind or "note").strip()[:40] or "note",
+             (tags or "").strip()[:300], content.strip()[:8000],
+             (source or "user").strip()[:200], owner),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, ts, epoch, kind, tags, content, source FROM memory "
+            "WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def update_for_owner(db_path: str, owner: str, entry_id: int, *,
+                     content: str, kind: str | None = None,
+                     tags: str | None = None, legacy: str = "") -> dict | None:
+    """Update an existing memory entry owned by `owner`. None if missing."""
+    if not Path(db_path).exists():
+        return None
+    conn = _open_for_user(db_path, legacy)
+    try:
+        cur_row = conn.execute(
+            "SELECT id, kind, tags FROM memory WHERE id = ? AND owner = ?",
+            (entry_id, owner)).fetchone()
+        if not cur_row:
+            return None
+        new_kind = ((kind or "note").strip()[:40] or "note") if kind is not None else cur_row["kind"]
+        new_tags = (tags or "").strip()[:300] if tags is not None else cur_row["tags"]
+        conn.execute(
+            "UPDATE memory SET content = ?, kind = ?, tags = ? "
+            "WHERE id = ? AND owner = ?",
+            (content.strip()[:8000], new_kind, new_tags, entry_id, owner),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, ts, epoch, kind, tags, content, source FROM memory "
+            "WHERE id = ? AND owner = ?", (entry_id, owner)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def delete_for_owner(db_path: str, owner: str, entry_id: int,
+                     legacy: str = "") -> bool:
+    """Delete one memory entry owned by `owner`."""
+    if not Path(db_path).exists():
+        return False
+    conn = _open_for_user(db_path, legacy)
+    try:
+        cur = conn.execute(
+            "DELETE FROM memory WHERE id = ? AND owner = ?", (entry_id, owner))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
 class MemoryAppend(Tool):
     name = "memory.append"
     description = ("Save a note/fact/decision to persistent memory for recall in "

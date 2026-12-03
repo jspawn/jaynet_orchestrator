@@ -47,8 +47,18 @@
     padding:7px 12px;cursor:pointer;font-weight:600}
   button.primary{background:var(--accent);color:#241a05;border:0}
   button.danger{color:var(--err);border-color:var(--err)}
-  input,select{background:var(--panel2);color:var(--fg);border:1px solid var(--border);border-radius:10px;
+  input,select,textarea{background:var(--panel2);color:var(--fg);border:1px solid var(--border);border-radius:10px;
     padding:7px 10px;font:inherit;min-width:200px}
+  textarea{width:100%;min-height:110px;resize:vertical;line-height:1.5}
+  .pill.mine{color:var(--accent);border-color:var(--accent)}
+  .mem-item{background:var(--panel2);border:1px solid var(--border);border-radius:12px;
+    padding:12px 14px;display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+  .mem-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+  .mem-head .sp{margin-left:auto}
+  .mem-body{white-space:pre-wrap;word-break:break-word;font-size:13.5px}
+  .mem-form{background:var(--panel2);border:1px solid var(--border);border-radius:12px;
+    padding:14px;display:flex;flex-direction:column;gap:10px;margin:10px 0 14px}
+  .char-count{font-family:var(--mono);font-size:11px;color:var(--muted);margin-left:auto}
   table{width:100%;border-collapse:collapse;font-size:13px}
   th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border)}
   th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.5px}
@@ -108,6 +118,11 @@
 </header>
   <nav id="tabs">
     <button class="tab active" data-tab="usage">Usage</button>
+    <button class="tab" data-tab="instructions">Instructions</button>
+    <button class="tab" data-tab="library">Library</button>
+    <button class="tab" data-tab="memory">Memory</button>
+    <button class="tab" data-tab="knowledge">Knowledge</button>
+    <button class="tab" data-tab="schedules">Schedules</button>
     <button class="tab" data-tab="settings">Settings</button>
     <button class="tab" data-tab="security">Security</button>
   </nav>
@@ -140,6 +155,218 @@
   </section>
 
   </div><!-- /tab-usage -->
+
+  <div class="tabpane" id="tab-instructions">
+  <section>
+    <h2>Custom instructions</h2>
+    <p class="sub">Stored on your account and applied automatically to your new chats across
+       devices (in both Orchestrator and Chat mode). Per-project instructions can also be set
+       from the project bar in the chat sidebar.</p>
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div>
+        <div class="row" style="margin-bottom:5px">
+          <label for="ciAbout" style="font-weight:600;font-size:13px">About you</label>
+          <span class="char-count" id="ciAboutCount">0 / 2000</span>
+        </div>
+        <textarea id="ciAbout" maxlength="2000" placeholder="Your role, background, preferred tech stack, languages, or context you'd like JayNet to keep in mind…"></textarea>
+      </div>
+      <div>
+        <div class="row" style="margin-bottom:5px">
+          <label for="ciStyle" style="font-weight:600;font-size:13px">How JayNet should respond</label>
+          <span class="char-count" id="ciStyleCount">0 / 2000</span>
+        </div>
+        <textarea id="ciStyle" maxlength="2000" placeholder="Tone, verbosity, formatting rules, preferred language (e.g. concise bullet points, direct code first, metric units)…"></textarea>
+      </div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="ciSave">Save instructions</button>
+      <button id="ciClear">Clear</button>
+      <span class="note" id="ciNote"></span>
+    </div>
+  </section>
+  </div><!-- /tab-instructions -->
+
+  <div class="tabpane" id="tab-library">
+  <section>
+    <h2>Personal &amp; shared skills
+      <button class="primary" id="uNewSkill" style="float:right;font-weight:600">+ new skill</button>
+      <button id="uLibRefresh" style="float:right;font-weight:600;margin-right:8px">Refresh</button>
+    </h2>
+    <p class="sub">Personal skills live only on your account and layer over shared/built-in
+       skills. Pin one from the chat sidebar or run <code>/skill &lt;name&gt;</code> in chat.
+       Duplicate any shared skill to customize your own copy.</p>
+    <table>
+      <thead><tr><th>Name</th><th>Scope</th><th>When to use</th><th></th></tr></thead>
+      <tbody id="uSkillRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Personal &amp; shared chains
+      <button class="primary" id="uNewChain" style="float:right;font-weight:600">+ new chain</button>
+    </h2>
+    <p class="sub">Reusable multi-step pipelines built with visual step cards — no raw YAML
+       required. Run from the chat sidebar or type <code>/chain &lt;name&gt; &lt;input&gt;</code>.</p>
+    <table>
+      <thead><tr><th>Name</th><th>Scope</th><th class="num">Steps</th><th>Description</th><th></th></tr></thead>
+      <tbody id="uChainRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Prompt templates
+      <button class="primary" id="uNewPrompt" style="float:right;font-weight:600">+ new prompt</button>
+    </h2>
+    <p class="sub">Reusable prompt snippets with <code>{{variables}}</code>. Trigger with
+       <code>/prompt &lt;name&gt;</code> or click in the chat sidebar Library.</p>
+    <table>
+      <thead><tr><th>Name</th><th>Variables</th><th>Description</th><th></th></tr></thead>
+      <tbody id="uPromptRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Personas / Assistants
+      <button class="primary" id="uNewPersona" style="float:right;font-weight:600">+ new persona</button>
+    </h2>
+    <p class="sub">Named bundles of instructions, preferred local model, skills, and optional tool
+       subsets. Activate from the sidebar, <code>/persona &lt;name&gt;</code>, or via OpenAI API
+       as <code>persona:&lt;name&gt;</code>.</p>
+    <table>
+      <thead><tr><th>Persona</th><th>Model</th><th>Description</th><th></th></tr></thead>
+      <tbody id="uPersonaRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Personal remote MCP servers
+      <button class="primary" id="uNewMcp" style="float:right;font-weight:600">+ add MCP server</button>
+    </h2>
+    <p class="sub">Public HTTPS/HTTP streamable MCP endpoints scoped to your account (SSRF-checked;
+       local stdio servers remain admin-only).</p>
+    <table>
+      <thead><tr><th>Name</th><th>URL</th><th>Description</th><th></th></tr></thead>
+      <tbody id="uMcpRows"></tbody>
+    </table>
+    <span class="note" id="uMcpNote"></span>
+  </section>
+  </div><!-- /tab-library -->
+
+  <div class="tabpane" id="tab-memory">
+  <section>
+    <h2>Persistent memory
+      <button class="primary" id="memAddBtn" style="float:right;font-weight:600">+ add memory</button>
+      <button class="danger" id="memClearBtn" style="float:right;font-weight:600;margin-right:8px">Clear all</button>
+    </h2>
+    <p class="sub">Facts, notes, and decisions JayNet remembered for your account (scoped strictly
+       to you). Search, edit, add, or delete entries anytime.</p>
+    <div class="row" style="margin-bottom:12px">
+      <input id="memSearch" type="search" placeholder="search memories, tags, sources…" style="flex:1;min-width:200px">
+      <select id="memKindFilter" style="min-width:140px"><option value="">all kinds</option></select>
+      <button id="memRefreshBtn">Refresh</button>
+      <span class="note" id="memNote"></span>
+    </div>
+    <div id="memForm" class="mem-form" hidden>
+      <div class="row">
+        <label class="field">kind
+          <select id="memKind">
+            <option value="note">note</option>
+            <option value="fact">fact</option>
+            <option value="decision">decision</option>
+            <option value="todo">todo</option>
+            <option value="config">config</option>
+          </select>
+        </label>
+        <label class="field" style="flex:1">tags
+          <input id="memTags" type="text" placeholder="comma or space separated tags (optional)">
+        </label>
+      </div>
+      <textarea id="memContent" placeholder="What should JayNet remember?"></textarea>
+      <div class="row">
+        <button class="primary" id="memSaveBtn">Save memory</button>
+        <button id="memCancelBtn">Cancel</button>
+      </div>
+    </div>
+    <div id="memList"></div>
+  </section>
+  </div><!-- /tab-memory -->
+
+  <div class="tabpane" id="tab-knowledge">
+  <section>
+    <h2>Knowledge collections (RAG)
+      <button id="ragRefreshBtn" style="float:right;font-weight:600">Refresh</button>
+    </h2>
+    <p class="sub">Upload documents (<code>.md</code>, <code>.txt</code>, <code>.pdf</code>,
+       <code>.docx</code>, <code>.xlsx</code>) or paste text into personal RAG collections. Strictly
+       scoped to your account — JayNet searches them via <code>rag.search</code>.</p>
+    <div class="mem-form">
+      <div class="row">
+        <label class="field">collection<input id="ragColl" placeholder="e.g. product-docs"></label>
+        <label class="field">source label (optional)<input id="ragSrc" placeholder="filename or title"></label>
+        <label class="field">upload file<input id="ragFile" type="file"></label>
+      </div>
+      <textarea id="ragText" placeholder="Or paste text / markdown to index directly (ignored if a file is chosen above)…"></textarea>
+      <div class="row">
+        <button class="primary" id="ragIndexBtn">Index into collection</button>
+        <span class="note" id="ragNote"></span>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Collection</th><th class="num">Sources</th><th class="num">Chunks</th><th>Updated</th><th></th></tr></thead>
+      <tbody id="ragCollRows"></tbody>
+    </table>
+    <div id="ragDetail" style="margin-top:16px" hidden>
+      <h3 class="grp" id="ragDetailTitle">Sources</h3>
+      <table>
+        <thead><tr><th>Source</th><th class="num">Chunks</th><th>Updated</th><th></th></tr></thead>
+        <tbody id="ragSrcRows"></tbody>
+      </table>
+    </div>
+  </section>
+  </div><!-- /tab-knowledge -->
+
+  <div class="tabpane" id="tab-schedules">
+  <section>
+    <h2>Your scheduled runs
+      <button id="schRefreshBtn" style="float:right;font-weight:600">Refresh</button>
+    </h2>
+    <p class="sub" id="schSub">Recurring or one-shot prompts that run automatically under your
+       account and deliver results into your <em>⏰ Scheduled runs</em> chat.</p>
+    <div id="schForm" class="mem-form" hidden>
+      <div class="row">
+        <label class="field">schedule type
+          <select id="schKind">
+            <option value="every">every (interval)</option>
+            <option value="cron">cron expression</option>
+            <option value="once">once (timestamp)</option>
+          </select>
+        </label>
+        <label class="field" style="flex:1">when / interval / cron
+          <input id="schSpec" placeholder="e.g. 6h, 30m, 0 8 * * 1-5, or 2026-12-05T09:00">
+        </label>
+        <label class="field">project (optional)
+          <select id="schProj"><option value="">— none —</option></select>
+        </label>
+      </div>
+      <textarea id="schPrompt" placeholder="Prompt to run on schedule…"></textarea>
+      <div class="row">
+        <button class="primary" id="schCreateBtn">Create schedule</button>
+        <span class="note" id="schNote"></span>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Schedule</th><th>Prompt</th><th>Status</th><th>Last run</th><th></th></tr></thead>
+      <tbody id="schRows"></tbody>
+    </table>
+    <div id="schHistBox" style="margin-top:14px" hidden>
+      <h3 class="grp" id="schHistTitle">Run history</h3>
+      <table>
+        <thead><tr><th>Started</th><th>Status</th><th>Summary</th></tr></thead>
+        <tbody id="schHistRows"></tbody>
+      </table>
+    </div>
+  </section>
+  </div><!-- /tab-schedules -->
 
   <div class="tabpane" id="tab-settings">
   <!-- Budget defaults (server-side, per user — follows you across devices) -->
@@ -288,6 +515,15 @@
     <table style="margin-top:12px"><thead><tr><th>Name</th><th>Prefix</th><th>Created</th><th>Last used</th><th></th></tr></thead>
       <tbody id="tokens"></tbody></table>
 
+    <h3 class="grp">OpenAI-compatible API</h3>
+    <p class="sub">Connect Cursor, Continue, Obsidian, Raycast, or any OpenAI SDK using your
+       personal <code>jn_…</code> token. Models: <code>jaynet</code> (orchestrator),
+       <code>jaynet-chat</code> (chat mode), local preset names, or <code>persona:&lt;name&gt;</code>:</p>
+    <div class="pre">curl -H "Authorization: Bearer jn_…" \
+     -H "Content-Type: application/json" \
+     -d '{"model":"jaynet","messages":[{"role":"user","content":"Hello!"}]}' \
+     https://&lt;host&gt;:8071/v1/chat/completions</div>
+
     <h3 class="grp">Using a token</h3>
     <p class="sub">Send it as a bearer token — works on every <code>/api/*</code> endpoint, with
        your account's rights (admin endpoints only if you're an admin):</p>
@@ -345,6 +581,7 @@
   </div><!-- /tab-security -->
 </main>
 
+<script src="/static/library.js?v=2"></script>
 <script>
 const $=s=>document.querySelector(s);
 async function api(path,opts){ const r=await fetch(path,opts); if(r.status===401){ location.href="/login"; throw new Error("unauth"); } return r; }
@@ -613,6 +850,380 @@ $("#aStyle").addEventListener("change",()=>{ try{ localStorage.setItem("nerdMode
 $("#aBgOff").addEventListener("change",()=>{ try{ localStorage.setItem(BG_KEY,$("#aBgOff").checked?"1":"0"); }catch(e){} appearSaved(); });
 window.addEventListener("storage",e=>{ if(e.key===THEME_KEY||e.key==="nerdMode"||e.key===BG_KEY){ loadAppearance(); applyTheme(); } });
 
+/* custom instructions */
+function syncInstrCounts(){
+  const a=$("#ciAbout"), s=$("#ciStyle");
+  if(a) $("#ciAboutCount").textContent=a.value.length+" / 2000";
+  if(s) $("#ciStyleCount").textContent=s.value.length+" / 2000";
+}
+$("#ciAbout")?.addEventListener("input", syncInstrCounts);
+$("#ciStyle")?.addEventListener("input", syncInstrCounts);
+async function loadInstructions(){
+  let d; try{ d=await (await api("/api/account/instructions")).json(); }catch(e){ return; }
+  $("#ciAbout").value=d.about||"";
+  $("#ciStyle").value=d.style||"";
+  syncInstrCounts();
+}
+$("#ciSave").onclick=async()=>{
+  const note=$("#ciNote"); note.className="note";
+  const r=await api("/api/account/instructions",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({about:$("#ciAbout").value, style:$("#ciStyle").value})});
+  if(r.ok){ note.className="note ok"; note.textContent="saved — applies to new runs"; loadInstructions(); }
+  else { const j=await r.json().catch(()=>({})); note.className="note err"; note.textContent=j.detail||"could not save"; }
+};
+$("#ciClear").onclick=async()=>{
+  $("#ciAbout").value=""; $("#ciStyle").value=""; syncInstrCounts();
+  const r=await api("/api/account/instructions",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({about:"", style:""})});
+  const note=$("#ciNote");
+  note.className=r.ok?"note ok":"note err";
+  note.textContent=r.ok?"cleared":"could not clear";
+};
+
+/* personal & shared library (skills + chains) */
+async function loadLibrary(){
+  let d; try{ d=await (await api("/api/user/library")).json(); }catch(e){ return; }
+  const sortFn=(a,b)=>(b.editable?1:0)-(a.editable?1:0) || a.name.localeCompare(b.name);
+  const skBody=$("#uSkillRows"); skBody.innerHTML="";
+  const skills=(d.skills||[]).slice().sort(sortFn);
+  if(!skills.length){
+    const tr=document.createElement("tr");
+    tr.innerHTML='<td colspan="4" class="muted">No skills yet. Click + new skill to create one.</td>';
+    skBody.appendChild(tr);
+  } else {
+    for(const s of skills){
+      const tr=document.createElement("tr");
+      const tdN=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=s.name; tdN.appendChild(cd);
+      const tdO=document.createElement("td"); const pl=document.createElement("span");
+      pl.className="pill "+(s.editable?"mine":"down"); pl.textContent=s.editable?"mine":(s.origin||"shared"); tdO.appendChild(pl);
+      const tdD=document.createElement("td"); tdD.className="muted"; tdD.textContent=s.description||"";
+      const tdA=document.createElement("td"); tdA.style.whiteSpace="nowrap";
+      const btn=document.createElement("button"); btn.textContent=s.editable?"Edit":"View / Duplicate";
+      btn.onclick=()=>window.JayLibrary && JayLibrary.openSkillModal({name:s.name, mode:"edit", onSaved:loadLibrary});
+      tdA.appendChild(btn);
+      tr.append(tdN, tdO, tdD, tdA);
+      skBody.appendChild(tr);
+    }
+  }
+  const chBody=$("#uChainRows"); chBody.innerHTML="";
+  const chains=(d.chains||[]).slice().sort(sortFn);
+  if(!chains.length){
+    const tr=document.createElement("tr");
+    tr.innerHTML='<td colspan="5" class="muted">No chains yet. Click + new chain to build one visually.</td>';
+    chBody.appendChild(tr);
+  } else {
+    for(const c of chains){
+      const tr=document.createElement("tr");
+      const tdN=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=c.name; tdN.appendChild(cd);
+      const tdO=document.createElement("td"); const pl=document.createElement("span");
+      pl.className="pill "+(c.editable?"mine":"down"); pl.textContent=c.editable?"mine":(c.origin||"shared"); tdO.appendChild(pl);
+      const tdS=document.createElement("td"); tdS.className="num"; tdS.textContent=String(c.steps||0);
+      const tdD=document.createElement("td"); tdD.className="muted"; tdD.textContent=c.description||c.error||"";
+      const tdA=document.createElement("td"); tdA.style.whiteSpace="nowrap";
+      const btn=document.createElement("button"); btn.textContent=c.editable?"Edit":"View / Duplicate";
+      btn.onclick=()=>window.JayLibrary && JayLibrary.openChainModal({name:c.name, mode:"edit", onSaved:loadLibrary});
+      tdA.appendChild(btn);
+      tr.append(tdN, tdO, tdS, tdD, tdA);
+      chBody.appendChild(tr);
+    }
+  }
+}
+$("#uNewSkill").onclick=()=>window.JayLibrary && JayLibrary.openSkillModal({mode:"new", onSaved:loadLibrary});
+$("#uNewChain").onclick=()=>window.JayLibrary && JayLibrary.openChainModal({mode:"new", onSaved:loadLibrary});
+$("#uLibRefresh").onclick=()=>{ loadLibrary(); loadPrompts(); loadPersonas(); loadMcp(); };
+
+/* prompt templates, personas, personal HTTP MCP */
+async function loadPrompts(){
+  let d; try{ d=await (await api("/api/user/prompts")).json(); }catch(e){ return; }
+  const tb=$("#uPromptRows"); tb.innerHTML="";
+  const items=d.prompts||[];
+  if(!items.length){ tb.innerHTML='<tr><td colspan="4" class="muted">No prompt templates yet.</td></tr>'; return; }
+  for(const p of items){
+    const tr=document.createElement("tr");
+    const tdN=document.createElement("td"); const cd=document.createElement("code"); cd.textContent="/prompt "+p.name; tdN.appendChild(cd);
+    const tdV=document.createElement("td"); tdV.className="muted"; tdV.textContent=(p.variables||[]).map(v=>"{{"+v+"}}").join(", ")||"—";
+    const tdD=document.createElement("td"); tdD.className="muted"; tdD.textContent=p.description||"";
+    const tdA=document.createElement("td"); const b=document.createElement("button"); b.textContent="Edit";
+    b.onclick=()=>window.JayLibrary && JayLibrary.openPromptModal({prompt:p, onSaved:loadPrompts});
+    tdA.appendChild(b); tr.append(tdN,tdV,tdD,tdA); tb.appendChild(tr);
+  }
+}
+$("#uNewPrompt").onclick=()=>window.JayLibrary && JayLibrary.openPromptModal({onSaved:loadPrompts});
+
+async function loadPersonas(){
+  let d; try{ d=await (await api("/api/user/personas")).json(); }catch(e){ return; }
+  const tb=$("#uPersonaRows"); tb.innerHTML="";
+  const items=d.personas||[];
+  if(!items.length){ tb.innerHTML='<tr><td colspan="4" class="muted">No personas yet.</td></tr>'; return; }
+  for(const p of items){
+    const tr=document.createElement("tr");
+    const tdN=document.createElement("td"); tdN.textContent=(p.icon||"✦")+" "+(p.title||p.name)+" ";
+    const cd=document.createElement("code"); cd.textContent="("+p.name+")"; tdN.appendChild(cd);
+    const tdM=document.createElement("td"); tdM.className="muted"; tdM.textContent=p.model||"default";
+    const tdD=document.createElement("td"); tdD.className="muted"; tdD.textContent=p.description||"";
+    const tdA=document.createElement("td"); const b=document.createElement("button"); b.textContent="Edit";
+    b.onclick=()=>window.JayLibrary && JayLibrary.openPersonaModal({persona:p, onSaved:loadPersonas});
+    tdA.appendChild(b); tr.append(tdN,tdM,tdD,tdA); tb.appendChild(tr);
+  }
+}
+$("#uNewPersona").onclick=()=>window.JayLibrary && JayLibrary.openPersonaModal({onSaved:loadPersonas});
+
+async function loadMcp(){
+  let d; try{ d=await (await api("/api/user/mcp")).json(); }catch(e){ return; }
+  const tb=$("#uMcpRows"); tb.innerHTML="";
+  const items=d.servers||[];
+  if(!items.length){ tb.innerHTML='<tr><td colspan="4" class="muted">No personal MCP servers configured.</td></tr>'; return; }
+  for(const s of items){
+    const tr=document.createElement("tr");
+    const tdN=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=s.name; tdN.appendChild(cd);
+    const tdU=document.createElement("td"); tdU.className="muted"; tdU.textContent=s.url||"";
+    const tdD=document.createElement("td"); tdD.className="muted"; tdD.textContent=s.description||"";
+    const tdA=document.createElement("td"); tdA.style.whiteSpace="nowrap";
+    const bt=document.createElement("button"); bt.textContent="Test"; bt.style.marginRight="6px";
+    bt.onclick=async()=>{
+      const note=$("#uMcpNote"); note.className="note"; note.textContent="testing "+s.name+"…";
+      const r=await api("/api/user/mcp/"+encodeURIComponent(s.name)+"/test",{method:"POST"});
+      const j=await r.json().catch(()=>({}));
+      if(r.ok){ note.className="note ok"; note.textContent=s.name+": "+(j.tools||[]).length+" tool(s) discovered"; }
+      else { note.className="note err"; note.textContent=j.detail||"test failed"; }
+    };
+    const be=document.createElement("button"); be.textContent="Edit";
+    be.onclick=()=>window.JayLibrary && JayLibrary.openMcpModal({server:s, onSaved:loadMcp});
+    tdA.append(bt,be); tr.append(tdN,tdU,tdD,tdA); tb.appendChild(tr);
+  }
+}
+$("#uNewMcp").onclick=()=>window.JayLibrary && JayLibrary.openMcpModal({onSaved:loadMcp});
+
+/* Knowledge (RAG) manager */
+async function loadRagCollections(){
+  let d; try{
+    const r=await api("/api/user/rag/collections");
+    if(!r.ok) return;
+    d=await r.json();
+  }catch(e){ return; }
+  const tb=$("#ragCollRows"); tb.innerHTML="";
+  const cols=d.collections||[];
+  if(!cols.length){ tb.innerHTML='<tr><td colspan="5" class="muted">No knowledge collections yet. Index a document above.</td></tr>'; return; }
+  for(const c of cols){
+    const tr=document.createElement("tr");
+    const tdC=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=c.collection; tdC.appendChild(cd);
+    const tdS=document.createElement("td"); tdS.className="num"; tdS.textContent=String(c.sources||0);
+    const tdK=document.createElement("td"); tdK.className="num"; tdK.textContent=String(c.chunks||0);
+    const tdT=document.createElement("td"); tdT.className="muted"; tdT.textContent=c.last_updated?new Date(c.last_updated).toLocaleString():"—";
+    const tdA=document.createElement("td"); tdA.style.whiteSpace="nowrap";
+    const bv=document.createElement("button"); bv.textContent="Sources"; bv.style.marginRight="6px";
+    bv.onclick=()=>loadRagSources(c.collection);
+    const bd=document.createElement("button"); bd.className="danger"; bd.textContent="Delete";
+    bd.onclick=async()=>{
+      if(!confirm("Delete collection "+c.collection+" and all its chunks?")) return;
+      await api("/api/user/rag/collections/"+encodeURIComponent(c.collection),{method:"DELETE"});
+      $("#ragDetail").hidden=true; loadRagCollections();
+    };
+    tdA.append(bv,bd); tr.append(tdC,tdS,tdK,tdT,tdA); tb.appendChild(tr);
+  }
+}
+async function loadRagSources(coll){
+  let d; try{ d=await (await api("/api/user/rag/collections/"+encodeURIComponent(coll))).json(); }catch(e){ return; }
+  $("#ragDetail").hidden=false;
+  $("#ragDetailTitle").textContent="Sources in "+coll;
+  const tb=$("#ragSrcRows"); tb.innerHTML="";
+  for(const s of (d.sources||[])){
+    const tr=document.createElement("tr");
+    const tdS=document.createElement("td"); tdS.textContent=s.source||"(manual)";
+    const tdK=document.createElement("td"); tdK.className="num"; tdK.textContent=String(s.chunks||0);
+    const tdT=document.createElement("td"); tdT.className="muted"; tdT.textContent=s.last_updated?new Date(s.last_updated).toLocaleString():"—";
+    const tdA=document.createElement("td"); const bd=document.createElement("button"); bd.className="danger"; bd.textContent="Delete";
+    bd.onclick=async()=>{
+      const qs=new URLSearchParams({collection:coll, source:s.source||""});
+      await api("/api/user/rag/source?"+qs.toString(),{method:"DELETE"});
+      loadRagSources(coll); loadRagCollections();
+    };
+    tdA.appendChild(bd); tr.append(tdS,tdK,tdT,tdA); tb.appendChild(tr);
+  }
+}
+$("#ragRefreshBtn").onclick=loadRagCollections;
+$("#ragIndexBtn").onclick=async()=>{
+  const coll=$("#ragColl").value.trim(), note=$("#ragNote");
+  if(!coll){ note.className="note err"; note.textContent="enter a collection name"; $("#ragColl").focus(); return; }
+  const fd=new FormData();
+  fd.append("collection", coll);
+  fd.append("source", $("#ragSrc").value.trim());
+  const file=$("#ragFile").files && $("#ragFile").files[0];
+  if(file) fd.append("file", file);
+  else fd.append("text", $("#ragText").value);
+  note.className="note"; note.textContent="indexing…";
+  const r=await api("/api/user/rag/index",{method:"POST", body:fd});
+  const j=await r.json().catch(()=>({}));
+  if(r.ok){
+    note.className="note ok"; note.textContent="indexed "+(j.chunks_indexed||0)+" chunk(s)";
+    $("#ragText").value=""; $("#ragFile").value=""; loadRagCollections();
+  } else { note.className="note err"; note.textContent=j.detail||"indexing failed"; }
+};
+
+/* User self-service Schedules */
+async function loadUserSchedules(){
+  let d; try{
+    const r=await api("/api/user/schedules");
+    if(!r.ok) return;
+    d=await r.json();
+  }catch(e){ return; }
+  $("#schForm").hidden=!d.allowed;
+  if(!d.allowed){
+    $("#schSub").textContent="Schedules are currently disabled for your account — ask an admin to enable them in Admin → Users.";
+  } else {
+    try{
+      const pr=await (await api("/api/projects")).json();
+      const sel=$("#schProj"); sel.innerHTML='<option value="">— none —</option>';
+      for(const p of (pr.projects||[])){ const o=document.createElement("option"); o.value=p.id; o.textContent=p.name; sel.appendChild(o); }
+    }catch(_){}
+  }
+  const tb=$("#schRows"); tb.innerHTML="";
+  const items=d.schedules||[];
+  if(!items.length){ tb.innerHTML='<tr><td colspan="5" class="muted">No schedules yet.</td></tr>'; return; }
+  for(const s of items){
+    const tr=document.createElement("tr");
+    const spec=s.kind==="cron"?("cron "+s.cron):(s.kind==="every"?("every "+Math.round((s.every_s||0)/60)+"m"):"once");
+    const tdK=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=spec; tdK.appendChild(cd);
+    const tdP=document.createElement("td"); tdP.textContent=(s.prompt||"").slice(0,120);
+    const tdSt=document.createElement("td"); const pl=document.createElement("span");
+    pl.className="pill "+(s.enabled?"up":"down"); pl.textContent=s.enabled?"active":"paused"; tdSt.appendChild(pl);
+    const tdL=document.createElement("td"); tdL.className="muted"; tdL.textContent=s.last_status||"—";
+    const tdA=document.createElement("td"); tdA.style.whiteSpace="nowrap";
+    if(d.allowed){
+      const bt=document.createElement("button"); bt.textContent=s.enabled?"Pause":"Resume"; bt.style.marginRight="6px";
+      bt.onclick=async()=>{ await api("/api/user/schedules/"+encodeURIComponent(s.id),{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({enabled:!s.enabled})}); loadUserSchedules(); };
+      tdA.appendChild(bt);
+    }
+    const bh=document.createElement("button"); bh.textContent="History"; bh.style.marginRight="6px";
+    bh.onclick=()=>loadScheduleHistory(s.id);
+    const bd=document.createElement("button"); bd.className="danger"; bd.textContent="Delete";
+    bd.onclick=async()=>{
+      if(!confirm("Delete this schedule?")) return;
+      await api("/api/user/schedules/"+encodeURIComponent(s.id),{method:"DELETE"});
+      loadUserSchedules();
+    };
+    tdA.append(bh,bd); tr.append(tdK,tdP,tdSt,tdL,tdA); tb.appendChild(tr);
+  }
+}
+async function loadScheduleHistory(sid){
+  let d; try{ d=await (await api("/api/user/schedules/"+encodeURIComponent(sid)+"/history")).json(); }catch(e){ return; }
+  $("#schHistBox").hidden=false;
+  $("#schHistTitle").textContent="Run history · "+sid;
+  const tb=$("#schHistRows"); tb.innerHTML="";
+  const runs=d.runs||[];
+  if(!runs.length){ tb.innerHTML='<tr><td colspan="3" class="muted">No runs recorded yet.</td></tr>'; return; }
+  for(const r of runs){
+    const tr=document.createElement("tr");
+    const tdT=document.createElement("td"); tdT.textContent=r.started_at?new Date(r.started_at*1000).toLocaleString():(r.created_at||"—");
+    const tdS=document.createElement("td"); tdS.textContent=r.status||"—";
+    const tdM=document.createElement("td"); tdM.className="muted"; tdM.textContent=(r.error||r.summary||"").slice(0,160);
+    tr.append(tdT,tdS,tdM); tb.appendChild(tr);
+  }
+}
+$("#schRefreshBtn").onclick=loadUserSchedules;
+$("#schCreateBtn").onclick=async()=>{
+  const kind=$("#schKind").value, spec=$("#schSpec").value.trim(), prompt=$("#schPrompt").value.trim(), note=$("#schNote");
+  if(!prompt||!spec){ note.className="note err"; note.textContent="enter schedule and prompt"; return; }
+  const payload={kind, prompt, project_id:$("#schProj").value||null};
+  if(kind==="every") payload.every=spec; else if(kind==="cron") payload.cron=spec; else payload.when=spec;
+  const r=await api("/api/user/schedules",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+  const j=await r.json().catch(()=>({}));
+  if(r.ok){ note.className="note ok"; note.textContent="schedule created"; $("#schPrompt").value=""; loadUserSchedules(); }
+  else { note.className="note err"; note.textContent=j.detail||"could not create schedule"; }
+};
+
+/* persistent memory UI */
+let _memEditId=null;
+function openMemForm(item){
+  _memEditId=item?item.id:null;
+  $("#memForm").hidden=false;
+  $("#memKind").value=(item&&item.kind)||"note";
+  $("#memTags").value=(item&&item.tags)||"";
+  $("#memContent").value=(item&&item.content)||"";
+  $("#memSaveBtn").textContent=_memEditId?"Update memory":"Save memory";
+  $("#memContent").focus();
+}
+function closeMemForm(){ _memEditId=null; $("#memForm").hidden=true; }
+async function loadMemory(){
+  const q=($("#memSearch").value||"").trim();
+  const kind=$("#memKindFilter").value||"";
+  const qs=new URLSearchParams({limit:"200"});
+  if(q) qs.set("q",q);
+  if(kind) qs.set("kind",kind);
+  let d;
+  try{
+    const r=await api("/api/user/memory?"+qs.toString());
+    if(!r.ok){
+      const j=await r.json().catch(()=>({}));
+      $("#memList").innerHTML="";
+      const p=document.createElement("p"); p.className="muted"; p.textContent=j.detail||"Memory unavailable for this session.";
+      $("#memList").appendChild(p); return;
+    }
+    d=await r.json();
+  }catch(e){ return; }
+  const sel=$("#memKindFilter"), keep=sel.value;
+  sel.innerHTML='<option value="">all kinds</option>';
+  for(const k of (d.kinds||[])){
+    const o=document.createElement("option"); o.value=k; o.textContent=k; sel.appendChild(o);
+  }
+  sel.value=keep;
+  $("#memNote").className="note";
+  $("#memNote").textContent=(d.total||0)+" entr"+((d.total||0)===1?"y":"ies");
+  const list=$("#memList"); list.innerHTML="";
+  if(!(d.items||[]).length){
+    const p=document.createElement("p"); p.className="muted";
+    p.textContent=q||kind?"No matching memories.":"No memories saved yet. JayNet remembers facts automatically, or click + add memory above.";
+    list.appendChild(p); return;
+  }
+  for(const it of d.items){
+    const card=document.createElement("div"); card.className="mem-item";
+    const hd=document.createElement("div"); hd.className="mem-head";
+    const kp=document.createElement("span"); kp.className="pill mine"; kp.textContent=it.kind||"note";
+    hd.appendChild(kp);
+    if(it.tags){
+      const tg=document.createElement("span"); tg.className="pill"; tg.textContent=it.tags; hd.appendChild(tg);
+    }
+    const ts=document.createElement("span"); ts.textContent=it.ts?new Date(it.ts).toLocaleString():"";
+    hd.appendChild(ts);
+    if(it.source){
+      const src=document.createElement("span"); src.textContent="· "+it.source; hd.appendChild(src);
+    }
+    const sp=document.createElement("span"); sp.className="sp"; hd.appendChild(sp);
+    const ed=document.createElement("button"); ed.textContent="Edit"; ed.style.padding="3px 9px"; ed.style.fontSize="12px";
+    ed.onclick=()=>openMemForm(it);
+    const dl=document.createElement("button"); dl.className="danger"; dl.textContent="Delete"; dl.style.padding="3px 9px"; dl.style.fontSize="12px";
+    dl.onclick=async()=>{
+      if(!confirm("Delete this memory entry?")) return;
+      await api("/api/user/memory/"+it.id,{method:"DELETE"});
+      loadMemory();
+    };
+    hd.append(ed, dl);
+    const bd=document.createElement("div"); bd.className="mem-body"; bd.textContent=it.content||"";
+    card.append(hd, bd);
+    list.appendChild(card);
+  }
+}
+$("#memAddBtn").onclick=()=>openMemForm(null);
+$("#memCancelBtn").onclick=closeMemForm;
+$("#memRefreshBtn").onclick=loadMemory;
+$("#memKindFilter").onchange=loadMemory;
+let _memTimer=null;
+$("#memSearch").oninput=()=>{ clearTimeout(_memTimer); _memTimer=setTimeout(loadMemory, 220); };
+$("#memSaveBtn").onclick=async()=>{
+  const content=$("#memContent").value.trim();
+  if(!content){ $("#memContent").focus(); return; }
+  const payload={content, kind:$("#memKind").value, tags:$("#memTags").value.trim()};
+  const url=_memEditId?("/api/user/memory/"+_memEditId):"/api/user/memory";
+  const r=await api(url,{method:_memEditId?"PUT":"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+  if(r.ok){ closeMemForm(); loadMemory(); }
+  else { const j=await r.json().catch(()=>({})); $("#memNote").className="note err"; $("#memNote").textContent=j.detail||"could not save"; }
+};
+$("#memClearBtn").onclick=async()=>{
+  if(!confirm("Delete ALL persistent memories saved for your account? This cannot be undone.")) return;
+  const r=await api("/api/user/memory",{method:"DELETE"});
+  if(r.ok){ closeMemForm(); loadMemory(); }
+};
+
 function showTab(name){
   document.querySelectorAll("#tabs .tab").forEach(x=>x.classList.toggle("active", x.dataset.tab===name));
   document.querySelectorAll(".tabpane").forEach(p=>p.classList.toggle("active","tab-"+name===p.id));
@@ -620,7 +1231,7 @@ function showTab(name){
 document.querySelectorAll("#tabs .tab").forEach(b=>b.onclick=()=>{ showTab(b.dataset.tab); history.replaceState(null,"","#"+b.dataset.tab); });
 if(location.hash){ const t=location.hash.slice(1); if(document.getElementById("tab-"+t)) showTab(t); }
 
-loadAccount(); loadUsage(); loadRuns(); loadBudget(); loadDefaults(); loadTokens(); render2fa(); loadRunPrefs(); loadTz(); loadSaveChats(); loadAppearance(); applyTheme();
+loadAccount(); loadUsage(); loadRuns(); loadInstructions(); loadLibrary(); loadPrompts(); loadPersonas(); loadMcp(); loadMemory(); loadRagCollections(); loadUserSchedules(); loadBudget(); loadDefaults(); loadTokens(); render2fa(); loadRunPrefs(); loadTz(); loadSaveChats(); loadAppearance(); applyTheme();
 </script>
 </body>
 </html>

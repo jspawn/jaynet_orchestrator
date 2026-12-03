@@ -1778,6 +1778,8 @@ def register(app, s):
         chats.delete_owner(username)
         flags.delete_owner(username)
         reports.delete_owner(username)
+        from web.store import FeedbackStore
+        FeedbackStore(chats.db_path).delete_owner(username)
         # Audit 2026-10-12: the rest of the owner's live state goes too —
         # scheduled runs, owner-scoped knowledge rows (memory/kg/rag/
         # pageindex) and trace runs — or a recreated same-name account would
@@ -1785,6 +1787,12 @@ def register(app, s):
         # gone, so a failing store must not 500 the delete.
         removed = _delete_owner_state(username)
         # On-disk dirs stay for the admin to clean up manually (no rmtree).
+        from runtime import paths as _paths
+        _uc = _paths.USER_CUSTOM_DIR / username
+        if _uc.is_dir():
+            import shutil
+            shutil.rmtree(_uc, ignore_errors=True)
+            removed["user_custom"] = 1
         leftover = [str(d) for d in (uploads_dir / username, projects_dir / username,
                                      chat_scratch_dir / username) if d.exists()]
         return {"ok": True, "deleted": username, "leftover_paths": leftover,

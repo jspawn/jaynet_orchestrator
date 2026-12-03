@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from runtime import paths
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 from . import engine
@@ -18,7 +19,8 @@ class ChainList(Tool):
     parameters = {"type": "object", "properties": {}, "required": []}
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        chains = engine.list_chains(ctx.config)
+        user_dir = paths.user_chains_dir(getattr(ctx, "owner", None))
+        chains = engine.list_chains(ctx.config, user_dir=user_dir)
         if not chains:
             return ToolResult(status="ok", result={
                 "chains": [],

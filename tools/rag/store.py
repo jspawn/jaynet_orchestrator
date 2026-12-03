@@ -111,6 +111,86 @@ def delete_owner(db_path: str, owner: str) -> int:
         conn.close()
 
 
+def list_collections_for_owner(db_path: str, owner: str) -> list[dict]:
+    """List RAG collections belonging to `owner` with chunk & source counts."""
+    if not Path(db_path).exists():
+        return []
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT collection, COUNT(*) AS chunks, "
+                "COUNT(DISTINCT source) AS sources, MAX(ts) AS last_updated "
+                "FROM rag_doc WHERE owner = ? "
+                "GROUP BY collection ORDER BY collection",
+                (owner,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
+    finally:
+        conn.close()
+
+
+def list_sources_for_owner(db_path: str, owner: str, collection: str) -> list[dict]:
+    """List indexed document sources inside one owner-scoped collection."""
+    if not Path(db_path).exists():
+        return []
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT source, COUNT(*) AS chunks, MAX(ts) AS last_updated "
+                "FROM rag_doc WHERE owner = ? AND collection = ? "
+                "GROUP BY source ORDER BY last_updated DESC",
+                (owner, collection),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
+    finally:
+        conn.close()
+
+
+def delete_collection_for_owner(db_path: str, owner: str, collection: str) -> int:
+    if not Path(db_path).exists():
+        return 0
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        try:
+            cur = conn.execute(
+                "DELETE FROM rag_doc WHERE owner = ? AND collection = ?",
+                (owner, collection),
+            )
+            conn.commit()
+            return cur.rowcount
+        except sqlite3.OperationalError:
+            return 0
+    finally:
+        conn.close()
+
+
+def delete_source_for_owner(db_path: str, owner: str, collection: str,
+                            source: str) -> int:
+    if not Path(db_path).exists():
+        return 0
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        try:
+            cur = conn.execute(
+                "DELETE FROM rag_doc WHERE owner = ? AND collection = ? AND source = ?",
+                (owner, collection, source),
+            )
+            conn.commit()
+            return cur.rowcount
+        except sqlite3.OperationalError:
+            return 0
+    finally:
+        conn.close()
+
+
 def _chunk(text: str, size: int, overlap: int) -> list[str]:
     text = text.strip()
     if len(text) <= size:

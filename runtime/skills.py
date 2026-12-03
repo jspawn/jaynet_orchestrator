@@ -92,13 +92,15 @@ def discover_skills(skills_dir: str | Path) -> dict[str, dict]:
 
 
 def discover_skills_layered(builtin_dir: str | Path,
-                            custom_dir: str | Path) -> dict[str, dict]:
-    """Merge the builtin, plugin, and custom skills roots into one catalog.
+                            custom_dir: str | Path,
+                            user_dir: str | Path | None = None) -> dict[str, dict]:
+    """Merge builtin, plugin, admin-custom, and optional per-user skills roots.
 
     Same shape as discover_skills, plus an `origin` tag on each entry
-    ("builtin" / "plugin:<name>" / "custom"). Precedence on a name clash:
-    custom (admin override) wins over plugins, plugins win over builtin;
-    between plugins the alphabetically-later name wins (deterministic).
+    ("builtin" / "plugin:<name>" / "custom" / "user"). Precedence on a name
+    clash: user wins over custom (admin override), custom wins over plugins,
+    plugins win over builtin; between plugins the alphabetically-later name
+    wins (deterministic).
     Plugin layers are process-global, registered at startup via
     register_plugin_skills() (runtime/plugins.py), so every existing caller
     of this function sees them automatically.
@@ -115,6 +117,11 @@ def discover_skills_layered(builtin_dir: str | Path,
     for s in custom.values():
         s["origin"] = "custom"
     skills.update(custom)
+    if user_dir is not None:
+        user_sk = discover_skills(user_dir)
+        for s in user_sk.values():
+            s["origin"] = "user"
+        skills.update(user_sk)
     return dict(sorted(skills.items()))
 
 
@@ -122,7 +129,7 @@ def discover_skills_layered(builtin_dir: str | Path,
 # to rescan the whole tree (directory walk + file reads) on every call; the tree
 # only changes on deploy, which restarts the process anyway. Keyed by dir path.
 _DISCOVERY_CACHE: dict[str, dict[str, dict]] = {}
-_LAYERED_CACHE: dict[tuple[str, str], dict[str, dict]] = {}
+_LAYERED_CACHE: dict[tuple[str, str, str], dict[str, dict]] = {}
 
 # Plugin skill layers: {plugin_name: skills_dir}, filled at startup by
 # runtime/plugins.load() and mutated live by plugin hot-reload — every
@@ -158,19 +165,22 @@ def discover_skills_cached(skills_dir: str | Path) -> dict[str, dict]:
     return skills
 
 
-def discover_skills_layered_cached(builtin_dir: str | Path,
-                                   custom_dir: str | Path) -> dict[str, dict]:
-    """discover_skills_layered, memoized per process + dir pair (see above).
+def discover_skills_layered_cached(
+    builtin_dir: str | Path,
+    custom_dir: str | Path,
+    user_dir: str | Path | None = None,
+) -> dict[str, dict]:
+    """discover_skills_layered, memoized per process + dir tuple (see above).
 
     MODEL-FACING view: `draft: true` skills are filtered out — the skill
     tools, the procedure autoload and the badge watch all go through here,
     so a draft is unreachable for the agent until a human clears the flag
     in the Studio (which lists drafts via the uncached variant)."""
-    key = (str(builtin_dir), str(custom_dir))
+    key = (str(builtin_dir), str(custom_dir), str(user_dir) if user_dir is not None else "")
     skills = _LAYERED_CACHE.get(key)
     if skills is None:
         skills = {n: s for n, s in
-                  discover_skills_layered(builtin_dir, custom_dir).items()
+                  discover_skills_layered(builtin_dir, custom_dir, user_dir).items()
                   if not s.get("draft")}
         _LAYERED_CACHE[key] = skills
     return skills
@@ -204,15 +214,36 @@ def render_catalog(skills: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
+def render_user_catalog(skills: dict[str, dict]) -> str:
+    """Compact personal-skills block appended for a user who defined their own
+    skills (omitted completely when empty so shared prompt caches stay intact)."""
+    items = [s for s in skills.values() if not s.get("draft")]
+    if not items:
+        return ""
+    lines = [
+        "## Personal user skills",
+        "The user created these personal playbooks (load via `skill.load(\"<name>\")` "
+        "when their trigger matches; on a name clash with a built-in skill, the "
+        "user's version is loaded):",
+        "",
+    ]
+    for s in items:
+        lines.append(f"- **{s['name']}** — {s['description']}")
+    return "\n".join(lines)
+
+
 def load_skill(skills_dir: str | Path, name: str,
-               custom_dir: str | Path | None = None) -> dict | None:
+               custom_dir: str | Path | None = None,
+               user_dir: str | Path | None = None) -> dict | None:
     """Full skill payload for `skill.load`: body + absolute paths of bundled
     files (so the model can run scripts / read references). None if not found.
-    With `custom_dir` the layered catalog is used (custom wins on clashes)."""
-    if custom_dir is None:
+    With `custom_dir` (and optional `user_dir`) the layered catalog is used
+    (user > custom > plugin > builtin)."""
+    if custom_dir is None and user_dir is None:
         skills = discover_skills_cached(skills_dir)
     else:
-        skills = discover_skills_layered_cached(skills_dir, custom_dir)
+        skills = discover_skills_layered_cached(
+            skills_dir, custom_dir or skills_dir, user_dir=user_dir)
     s = skills.get(name)
     if not s:
         return None

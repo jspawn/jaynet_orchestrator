@@ -33,7 +33,84 @@ async def _stt_forward(url: str, filename: str, data: bytes) -> str:
         return str((r.json() or {}).get("text") or "").strip()
 
 
+def _register_chat_extras(app, s):
+    chats = s.chats
+    outputs_dir = s.outputs_dir
+    _user = s._user
+    _owner = s._owner
+    from web.store import FeedbackStore
+    feedback = FeedbackStore(chats.db_path)
+
+    @app.get("/api/chats/search")
+    async def search_chats(request: Request, q: str = "",
+                           include_archived: bool = False):
+        return {"chats": chats.search(
+            owner=_owner(request), query=q, include_archived=include_archived)}
+
+    @app.post("/api/chats/bulk")
+    async def bulk_chats(req: dict, request: Request):
+        owner = _owner(request)
+        u = _user(request)
+        is_admin = bool(u["is_admin"])
+        body = req or {}
+        action = str(body.get("action") or "").strip().lower()
+        ids = [str(i) for i in (body.get("ids") or []) if i][:200]
+        if action not in ("archive", "unarchive", "delete"):
+            raise HTTPException(status_code=400, detail="invalid bulk action")
+        affected = 0
+        for cid in ids:
+            if action == "delete":
+                existing = chats.get(cid, owner=owner)
+                if chats.delete(cid, owner=owner, is_admin=is_admin):
+                    affected += 1
+                    for t in (existing or {}).get("turns", []):
+                        if t.get("run_id"):
+                            delete_output(outputs_dir, t["run_id"], owner=owner)
+            else:
+                res = chats.update_meta(
+                    cid, owner=owner, archived=(action == "archive"),
+                    is_admin=is_admin)
+                if res is not None:
+                    affected += 1
+        return {"ok": True, "action": action, "affected": affected}
+
+    @app.patch("/api/chats/{chat_id}/meta")
+    async def patch_chat_meta(chat_id: str, req: dict, request: Request):
+        body = req or {}
+        u = _user(request)
+        res = chats.update_meta(
+            chat_id, owner=_owner(request),
+            pinned=bool(body["pinned"]) if "pinned" in body else None,
+            archived=bool(body["archived"]) if "archived" in body else None,
+            folder=str(body["folder"]) if "folder" in body else None,
+            tags=str(body["tags"]) if "tags" in body else None,
+            is_admin=bool(u["is_admin"]),
+        )
+        if res is None:
+            raise HTTPException(status_code=404, detail="no such chat")
+        return res
+
+    @app.get("/api/feedback")
+    async def list_feedback(request: Request):
+        owner = _owner(request) or "_token"
+        return {"ratings": feedback.list_for_owner(owner)}
+
+    @app.post("/api/feedback")
+    async def set_feedback(req: dict, request: Request):
+        body = req or {}
+        run_id = str(body.get("run_id") or "").strip()
+        rating = str(body.get("rating") or "").strip().lower()
+        if not run_id or not _MINTED_RUN_ID.match(run_id):
+            raise HTTPException(status_code=400, detail="invalid run_id")
+        if rating not in ("up", "down", ""):
+            raise HTTPException(status_code=400, detail="rating must be 'up', 'down', or ''")
+        owner = _owner(request) or "_token"
+        return {"ok": True, **feedback.set_rating(
+            run_id, owner, rating, note=str(body.get("note") or ""))}
+
+
 def register(app, s):
+    _register_chat_extras(app, s)
     runtime = s.runtime
     chats = s.chats
     flags = s.flags
@@ -99,8 +176,9 @@ def register(app, s):
 
     # ---- saved chats (per user) ----
     @app.get("/api/chats")
-    async def list_chats(request: Request):
-        return {"chats": chats.list(owner=_owner(request))}
+    async def list_chats(request: Request, include_archived: bool = False):
+        return {"chats": chats.list(owner=_owner(request),
+                                    include_archived=include_archived)}
 
     @app.post("/api/chats")
     async def save_chat(req: SaveChatRequest, request: Request):

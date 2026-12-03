@@ -283,7 +283,8 @@ class UserStore:
                     brain_override TEXT NOT NULL DEFAULT '{}',
                     goal TEXT NOT NULL DEFAULT '{}',
                     timezone TEXT NOT NULL DEFAULT '',
-                    save_chats_default INTEGER NOT NULL DEFAULT 0
+                    save_chats_default INTEGER NOT NULL DEFAULT 0,
+                    custom_instructions TEXT NOT NULL DEFAULT '{}'
                 );
             """)
             conn.execute("""
@@ -316,7 +317,8 @@ class UserStore:
                                ("goal", "TEXT NOT NULL DEFAULT '{}'"),
                                ("timezone", "TEXT NOT NULL DEFAULT ''"),
                                ("save_chats_default", "INTEGER NOT NULL DEFAULT 0"),
-                               ("schedules_allowed", "INTEGER NOT NULL DEFAULT 0")):
+                               ("schedules_allowed", "INTEGER NOT NULL DEFAULT 0"),
+                               ("custom_instructions", "TEXT NOT NULL DEFAULT '{}'")):
                 if name not in cols:
                     conn.execute(f"ALTER TABLE users ADD COLUMN {name} {decl}")
         self._seed_admin()
@@ -556,6 +558,32 @@ class UserStore:
             cur = conn.execute(
                 "UPDATE users SET schedules_allowed=? WHERE username=?",
                 (1 if allowed else 0, username))
+            return cur.rowcount > 0
+
+    # --- per-user custom instructions (about me + preferred response style) ---
+    def get_custom_instructions(self, username: str) -> dict[str, str]:
+        u = self._get_row(username)
+        if not u:
+            return {"about": "", "style": ""}
+        try:
+            d = json.loads(u["custom_instructions"] or "{}")
+            if isinstance(d, dict):
+                return {"about": str(d.get("about") or ""),
+                        "style": str(d.get("style") or "")}
+        except (json.JSONDecodeError, TypeError, KeyError):
+            return {"about": "", "style": ""}
+        return {"about": "", "style": ""}
+
+    def set_custom_instructions(self, username: str, about: str = "",
+                                style: str = "") -> bool:
+        clean = {
+            "about": str(about or "").strip()[:2000],
+            "style": str(style or "").strip()[:2000],
+        }
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE users SET custom_instructions=? WHERE username=?",
+                (json.dumps(clean), username))
             return cur.rowcount > 0
 
     # --- per-user brain override (the /imp model impersonator) ---

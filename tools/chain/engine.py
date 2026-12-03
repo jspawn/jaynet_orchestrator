@@ -60,18 +60,23 @@ def chains_dir(config: dict) -> Path:
     return Path(__file__).resolve().parents[2] / "chains"   # <orch_root>/chains
 
 
-def list_chains(config: dict) -> list[dict]:
-    """Every chain in both layers: {name, description, steps, origin}.
-    origin is "builtin" (config chains.dir) or "custom" (CUSTOM_CHAINS_DIR);
-    on a name clash the custom chain wins."""
+def list_chains(config: dict, user_dir: Path | None = None) -> list[dict]:
+    """Every chain across layers: {name, description, steps, origin}.
+    origin is "builtin" (config chains.dir), "custom" (CUSTOM_CHAINS_DIR), or
+    "user" (owner's personal chains dir); precedence user > custom > builtin."""
+    layers: list[tuple[Path, str]] = [
+        (chains_dir(config), "builtin"),
+        (paths.CUSTOM_CHAINS_DIR, "custom"),
+    ]
+    if user_dir is not None:
+        layers.append((user_dir, "user"))
     entries: dict[str, dict] = {}
-    for d, origin in ((chains_dir(config), "builtin"),
-                      (paths.CUSTOM_CHAINS_DIR, "custom")):
+    for d, origin in layers:
         if not d.is_dir():
             continue
         for f in sorted(d.glob("*.yaml")):
             try:
-                chain = load_chain(config, f.stem)
+                chain = load_chain(config, f.stem, user_dir=user_dir)
                 entries[f.stem] = {"name": f.stem, "origin": origin,
                                    "description": chain["description"],
                                    "steps": len(chain["steps"])}
@@ -81,16 +86,21 @@ def list_chains(config: dict) -> list[dict]:
     return [entries[name] for name in sorted(entries)]
 
 
-def load_chain(config: dict, name: str) -> dict:
+def load_chain(config: dict, name: str, user_dir: Path | None = None) -> dict:
     """Load and validate one chain by name (filename without .yaml).
-    The custom dir is checked first, then the builtin chains dir."""
+    Checks user_dir first, then CUSTOM_CHAINS_DIR, then builtin chains dir."""
     if not _NAME_OK.match(name or ""):
         raise ChainError(f"invalid chain name '{name}' "
                          f"(letters, digits, dash, underscore)")
-    custom = paths.CUSTOM_CHAINS_DIR / f"{name}.yaml"
-    path = custom if custom.is_file() else chains_dir(config) / f"{name}.yaml"
-    if not path.is_file():
-        known = ", ".join(c["name"] for c in list_chains(config) if "error" not in c)
+    candidates: list[Path] = []
+    if user_dir is not None:
+        candidates.append(user_dir / f"{name}.yaml")
+    candidates.append(paths.CUSTOM_CHAINS_DIR / f"{name}.yaml")
+    candidates.append(chains_dir(config) / f"{name}.yaml")
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        known = ", ".join(c["name"] for c in list_chains(config, user_dir=user_dir)
+                          if "error" not in c)
         raise ChainError(f"unknown chain '{name}'. Available: {known or '(none)'} "
                          f"— chains are YAML files in {chains_dir(config)} "
                          f"or {paths.CUSTOM_CHAINS_DIR}")

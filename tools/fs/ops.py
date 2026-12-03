@@ -125,7 +125,9 @@ def _resolve(ctx: ToolContext, path: str, must_exist: bool = True,
         if p.is_absolute():
             from runtime import paths as _paths
             sk = (ctx.config.get("skills") or {}).get("dir")
-            roots = [sk, str(_paths.SKILLS_DIR), str(_paths.CUSTOM_SKILLS_DIR)]
+            user_sk = _paths.user_skills_dir(getattr(ctx, "owner", None))
+            roots = [sk, str(_paths.SKILLS_DIR), str(_paths.CUSTOM_SKILLS_DIR),
+                     str(user_sk) if user_sk else None]
             rp = p.resolve()
             for root in roots:
                 if root and rp.is_relative_to(Path(root).resolve()):

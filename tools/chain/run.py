@@ -9,6 +9,7 @@ failing step stops the chain; completed steps are reported for context.
 
 from __future__ import annotations
 
+from runtime import paths
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 from . import engine
@@ -49,7 +50,9 @@ class ChainRun(Tool):
             return ToolResult(status="error", result=None,
                               error="input is required")
         try:
-            chain = engine.load_chain(ctx.config, (args.get("name") or "").strip())
+            user_dir = paths.user_chains_dir(getattr(ctx, "owner", None))
+            chain = engine.load_chain(
+                ctx.config, (args.get("name") or "").strip(), user_dir=user_dir)
             out = await engine.run_chain(chain, input_text, ctx)
         except engine.ChainError as e:
             return ToolResult(status="error", result=None, error=str(e))

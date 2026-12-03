@@ -217,7 +217,8 @@ function applySettings(){
 function chatSnapshot(){
   const full=t=>({user_message:t.user_message, answer:t.answer, run_id:t.run_id,
                   status:t.status, trajectory:t.trajectory||"", events:t.events||[],
-                  compacted:t.compacted||null, atts:t.atts||[], time:t.time||null});
+                  compacted:t.compacted||null, atts:t.atts||[], time:t.time||null,
+                  versions:t.versions||null, verIdx:t.verIdx!=null?t.verIdx:null});
   const turns=chat.turns.map(full);
   // Sync the in-flight turn too: a reload or another device needs the original
   // prompt even before the first model event arrives.
@@ -247,7 +248,9 @@ function persistChat(){
 // An empty chat syncs as chat:null, which clears the server copy everywhere.
 // Fire-and-forget: offline just means localStorage-only, as before.
 let _syncT=null;
+let temporaryChat=false, _pendingRegen=null, _feedbackRatings={};
 function syncChatServer(){
+  if(temporaryChat) return;
   clearTimeout(_syncT);
   _syncT=setTimeout(()=>{
     const empty=!chat.turns.length && !chat.id && !chat.cid;
@@ -307,13 +310,76 @@ async function truncateTo(i, resend){
   _histShow(t.user_message||"");
   if(resend) $("#form").requestSubmit();
 }
-/* Rounded-button row right after a finished response: ⧉ copy (when non-empty),
-   ✎ edit always (never on /compact summary turns), ↻ retry when empty. */
+/* ---- regenerate (preserving version history) + fork/branch chat ------------ */
+async function regenerateTurn(i){
+  if(currentRun){ setStatus("stop the run first", true); return; }
+  const t=chat.turns[i]; if(!t) return;
+  const after=chat.turns.length-i-1;
+  if(after>0 && !(await dlgConfirm(
+      "Regenerating drops the "+after+" later turn"+(after>1?"s":"")+
+      " — previous answer stays in this turn's version switcher."))) return;
+  const prevVers = Array.isArray(t.versions) && t.versions.length
+    ? t.versions.slice()
+    : [{answer:t.answer||"", events:t.events||[], status:t.status||"ok", run_id:t.run_id||null, time:t.time||null}];
+  _pendingRegen={versions:prevVers};
+  chat.turns.length=i;
+  renderChatTurns(); persistChat();
+  _histShow(t.user_message||"");
+  $("#form").requestSubmit();
+}
+
+function switchTurnVersion(i, delta){
+  const t=chat.turns[i];
+  if(!t || !Array.isArray(t.versions) || t.versions.length<2) return;
+  const curIdx = t.verIdx!=null ? t.verIdx : (t.versions.length-1);
+  const nextIdx = Math.max(0, Math.min(t.versions.length-1, curIdx+delta));
+  if(nextIdx===curIdx) return;
+  const v=t.versions[nextIdx];
+  t.verIdx=nextIdx; t.answer=v.answer||""; t.events=v.events||[];
+  t.status=v.status||"ok"; t.run_id=v.run_id||null;
+  renderChatTurns(); persistChat(); syncIfSaved();
+}
+
+function forkFromTurn(i){
+  if(currentRun){ setStatus("stop the run first", true); return; }
+  const sliced=chat.turns.slice(0, i+1).map(t=>JSON.parse(JSON.stringify(t)));
+  const baseTitle=(chat.title||"Chat").replace(/\s*\(branch\)$/,"");
+  chat={ id:null, cid:null, title:baseTitle+" (branch)", saved:false, turns:sliced };
+  updateSaveBtn(); renderChatTurns(); persistChat();
+  toast("branched chat from turn "+(i+1));
+}
+
+async function rateTurn(runId, rating, upBtn, dnBtn){
+  if(!runId) return;
+  const next = _feedbackRatings[runId]===rating ? "" : rating;
+  try{
+    const r=await fetch("/api/feedback",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({run_id:runId, rating:next})});
+    if(!r.ok) return;
+    if(next) _feedbackRatings[runId]=next; else delete _feedbackRatings[runId];
+    upBtn.classList.toggle("fb-on", next==="up");
+    dnBtn.classList.toggle("fb-on", next==="down");
+  }catch(_){}
+}
+
+/* Rounded-button row right after a finished response: version switcher, ⧉ copy,
+   ↻ regenerate, ⑂ fork, ✎ edit, and 👍/👎 feedback. */
 function attachTurnActions(c){
   if(!c || c.turnIdx==null || c.turnIdx>=chat.turns.length) return;
   const t=chat.turns[c.turnIdx];
   if(!t || t.compacted) return;
   const row=document.createElement("div"); row.className="turnacts";
+  if(Array.isArray(t.versions) && t.versions.length>1){
+    const curV=(t.verIdx!=null?t.verIdx:t.versions.length-1);
+    const nav=document.createElement("span"); nav.className="ver-nav";
+    const bp=document.createElement("button"); bp.type="button"; bp.textContent="◀"; bp.disabled=curV<=0;
+    bp.onclick=()=>switchTurnVersion(c.turnIdx,-1);
+    const lbl=document.createElement("span"); lbl.textContent=(curV+1)+"/"+t.versions.length;
+    const bn=document.createElement("button"); bn.type="button"; bn.textContent="▶"; bn.disabled=curV>=t.versions.length-1;
+    bn.onclick=()=>switchTurnVersion(c.turnIdx,1);
+    nav.append(bp,lbl,bn);
+    row.appendChild(nav);
+  }
   if(!c.emptyAnswer && t.answer){
     const cp=document.createElement("button");
     cp.className="turnbtn"; cp.type="button"; cp.textContent="⧉ copy";
@@ -321,17 +387,33 @@ function attachTurnActions(c){
     cp.onclick=()=>_copyText(t.answer);
     row.appendChild(cp);
   }
+  const rg=document.createElement("button");
+  rg.className="turnbtn"; rg.type="button"; rg.textContent=c.emptyAnswer?"↻ retry":"↻ regenerate";
+  rg.title="regenerate this reply (keeps previous version in history)";
+  rg.onclick=()=>regenerateTurn(c.turnIdx);
+  row.appendChild(rg);
+
+  const fk=document.createElement("button");
+  fk.className="turnbtn"; fk.type="button"; fk.textContent="⑂ fork";
+  fk.title="branch a new chat from this turn (keeps original intact)";
+  fk.onclick=()=>forkFromTurn(c.turnIdx);
+  row.appendChild(fk);
+
   const ed=document.createElement("button");
   ed.className="turnbtn"; ed.type="button"; ed.textContent="✎ edit";
   ed.title="edit this prompt (drops later turns; attachments are not re-sent)";
   ed.onclick=()=>truncateTo(c.turnIdx,false);
   row.appendChild(ed);
-  if(c.emptyAnswer){
-    const rb=document.createElement("button");
-    rb.className="turnbtn"; rb.type="button"; rb.textContent="↻ retry";
-    rb.title="resend this prompt (drops this empty turn)";
-    rb.onclick=()=>truncateTo(c.turnIdx,true);
-    row.appendChild(rb);
+
+  if(t.run_id){
+    const curR=_feedbackRatings[t.run_id]||"";
+    const up=document.createElement("button"); up.className="turnbtn"+(curR==="up"?" fb-on":"");
+    up.type="button"; up.textContent="👍"; up.title="good response";
+    const dn=document.createElement("button"); dn.className="turnbtn"+(curR==="down"?" fb-on":"");
+    dn.type="button"; dn.textContent="👎"; dn.title="needs improvement";
+    up.onclick=()=>rateTurn(t.run_id,"up",up,dn);
+    dn.onclick=()=>rateTurn(t.run_id,"down",up,dn);
+    row.append(up, dn);
   }
   c.root.insertAdjacentElement("afterend", row);
 }
@@ -404,7 +486,7 @@ async function loadMe(){
     pw("#aThresh",null,rd.architect_threshold);
     if($("#aPlanMode")) $("#aPlanMode").value=rd.architect_mode||"";
     if(me.max_file_mb) MAX_FILE_MB=me.max_file_mb;
-    // Impersonator badge (/imp): visible on every device while an override lives.
+    // Impersonator badge (/imp) + 1-click header model switcher
     const imp=me.brain_override||{}, ic=$("#impChip");
     if(ic){
       if(imp.alias){
@@ -412,11 +494,86 @@ async function loadMe(){
         ic.querySelector(".chip-name").textContent=(imp.kind==="cloud"?"☁ ":"")+"imp: "+(imp.label||imp.alias);
       }else ic.hidden=true;
     }
+    populateModelSwitcher(me);
     renderGoalChip(me.goal||null);
     // Per-user "save chats by default" pref — auto-save after each run when on.
     try{ saveChatsDefault=!!(await (await api("/api/account/save-chats-default")).json()).enabled; }catch(_){}
+    try{ _feedbackRatings=(await (await api("/api/feedback")).json()).ratings||{}; }catch(_){}
   }catch(e){}
 }
+/* ---------- 1-click model switcher, temp chat & export chat ---------- */
+function populateModelSwitcher(me){
+  const sel=$("#modelSelect"); if(!sel) return;
+  const im=(me&&me.imp_models)||{local:[],cloud:[]};
+  const defName=(me&&me.brain_model)||"default brain";
+  sel.innerHTML="";
+  const optDef=document.createElement("option");
+  optDef.value=""; optDef.textContent="brain: "+defName.replace(/\.gguf$/i,"").slice(0,26);
+  sel.appendChild(optDef);
+  if((im.local||[]).length){
+    const g=document.createElement("optgroup"); g.label="Local presets";
+    for(const n of im.local){ const o=document.createElement("option"); o.value=n; o.textContent=n; g.appendChild(o); }
+    sel.appendChild(g);
+  }
+  if((im.cloud||[]).length){
+    const g=document.createElement("optgroup"); g.label="Cloud models (leaves box)";
+    for(const n of im.cloud){ const o=document.createElement("option"); o.value=n; o.textContent="☁ "+n; g.appendChild(o); }
+    sel.appendChild(g);
+  }
+  const imp=(me&&me.brain_override)||{};
+  sel.value=imp.preset || imp.label || imp.alias || "";
+}
+$("#modelSelect")?.addEventListener("change", async ()=>{
+  const sel=$("#modelSelect"); const target=sel.value;
+  setStatus(target?("switching to "+target+"…"):"restoring default brain…", true);
+  try{
+    let r=await fetch("/api/chat/model",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({target})});
+    if(r.status===409){
+      const j=await r.json().catch(()=>({}));
+      const msg=(j.detail&&j.detail.message)||("Switch to cloud model "+target+"? Chat data leaves this box.");
+      if(!(await dlgConfirm(msg, {yes:"switch to cloud"}))){ await loadMe(); setStatus("idle", false); return; }
+      r=await fetch("/api/chat/model",{method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({target, confirm:true})});
+    }
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){ toast(j.detail||"could not switch model"); await loadMe(); setStatus("idle", false); return; }
+    await loadMe(); loadModels();
+    setStatus(target?("model: "+target):"default brain active", false);
+  }catch(err){ toast("model switch failed: "+err.message); setStatus("idle", false); }
+});
+
+$("#tempBtn")?.addEventListener("click", ()=>{
+  temporaryChat=!temporaryChat;
+  const b=$("#tempBtn");
+  b.classList.toggle("on", temporaryChat);
+  b.setAttribute("aria-pressed", String(temporaryChat));
+  b.title=temporaryChat
+    ? "Temporary chat ON — no auto-save, no server sync, no memory writes"
+    : "Temporary chat (off) — click to disable auto-save, cross-device sync, and memory writes";
+  toast(temporaryChat ? "temporary chat on (private, not auto-saved)" : "temporary chat off");
+});
+
+$("#exportBtn")?.addEventListener("click", async ()=>{
+  if(!chat.turns.length){ toast("nothing to export yet"); return; }
+  const asJson = await dlgConfirm("Export format: click OK for Markdown (.md), or Cancel for JSON (.json).",
+    {yes:"Markdown (.md)", no:"JSON (.json)", danger:false});
+  const base=(chat.title||"jaynet-chat").replace(/[^a-z0-9_-]+/gi,"-").replace(/^-+|-+$/g,"").slice(0,48)||"jaynet-chat";
+  if(asJson){
+    const lines=["# "+(chat.title||"JayNet Chat"),""];
+    chat.turns.forEach((t,i)=>{
+      lines.push("## Turn "+(i+1)+(t.time?(" · "+t.time):""));
+      lines.push("**User:**\n\n"+(t.user_message||""));
+      lines.push("\n**JayNet:**\n\n"+(t.answer||""));
+      lines.push("\n---\n");
+    });
+    _downloadText(lines.join("\n"), base+".md");
+  } else {
+    _downloadText(JSON.stringify({title:chat.title||"JayNet Chat", exported_at:new Date().toISOString(),
+      turns:chat.turns.map(t=>({user_message:t.user_message, answer:t.answer, time:t.time, status:t.status}))}, null, 2), base+".json");
+  }
+});
+
 // Per-run sub-agent (agent.spawn) budget override. Blank => server/config default.
 function subBudgetOverride(){
   const it=parseInt($("#bSubIter").value,10);
@@ -1430,53 +1587,145 @@ function applyEvent(c, ev){
   }
 }
 
-/* ---------- saved-chat sidebar ---------- */
-let _allChats=[];
-function applyChatFilter(){
-  const q=($("#chatFilter")?.value||"").trim().toLowerCase();
-  const rows=chatList.querySelectorAll(".chatItem");
-  let shown=0;
-  for(const row of rows){
-    const hit=!q || (row.dataset.search||"").includes(q);
-    row.style.display=hit?"":"none";
-    if(hit) shown++;
-  }
-  let noHit=chatList.querySelector(".empty-filter");
-  if(rows.length && !shown){
-    if(!noHit){ noHit=document.createElement("div"); noHit.className="empty empty-filter"; noHit.textContent="no matching chats"; chatList.appendChild(noHit); }
-  } else if(noHit){ noHit.remove(); }
-}
-async function refreshChats(){
-  const {chats}=await (await fetch("/api/chats")).json();
-  _allChats=chats||[];
-  chatList.innerHTML = chats.length ? "" : "<div class='empty'>no saved chats</div>";
-  for(const ch of chats){
+/* ---------- saved-chat sidebar (pins, folders, archive, bulk, full-text search) ---------- */
+let _allChats=[], _showArchived=false, _bulkMode=false, _bulkIds=new Set(), _chatSearchT=null;
+function renderChatRows(rows, isSearch){
+  chatList.innerHTML = rows.length ? "" : ("<div class='empty'>"+(isSearch?"no matching chats or messages":"no saved chats")+"</div>");
+  for(const ch of rows){
     const it=document.createElement("div");
     it.className="chatItem"+(ch.id===chat.id?" active":"");
     it.dataset.chatId=ch.id;
-    const pname=(ch.project_id && projectsById[ch.project_id]) ? projectsById[ch.project_id].name : "";
-    it.dataset.search=((ch.title||"")+" "+pname).toLowerCase();
-    it.innerHTML="<span class='ttl'></span><span class='when'>"+(ch.turns||0)+"</span><button class='del' title='delete'>×</button>";
-    it.querySelector(".ttl").textContent=ch.title||"(untitled)";
-    it.querySelector(".ttl").onclick=()=>loadChat(ch.id);
+    const top=document.createElement("div"); top.className="chat-row-top";
+    if(_bulkMode){
+      const chk=document.createElement("input"); chk.type="checkbox"; chk.className="chat-chk";
+      chk.checked=_bulkIds.has(ch.id);
+      chk.onclick=(e)=>{ e.stopPropagation(); if(chk.checked) _bulkIds.add(ch.id); else _bulkIds.delete(ch.id); };
+      top.appendChild(chk);
+    }
+    const pin=document.createElement("button"); pin.type="button";
+    pin.className="pin"+(ch.pinned?" on":"");
+    pin.textContent=ch.pinned?"★":"☆";
+    pin.title=ch.pinned?"Unpin chat":"Pin chat to top";
+    pin.onclick=async(e)=>{
+      e.stopPropagation();
+      await fetch("/api/chats/"+ch.id+"/meta",{method:"PATCH",headers:{"content-type":"application/json"},
+        body:JSON.stringify({pinned:!ch.pinned})});
+      refreshChats();
+    };
+    top.appendChild(pin);
+
+    const ttl=document.createElement("span"); ttl.className="ttl";
+    ttl.textContent=ch.title||"(untitled)";
+    ttl.onclick=()=>loadChat(ch.id);
+    top.appendChild(ttl);
+
     if(ch.project_id && projectsById[ch.project_id]){
       const b=document.createElement("span"); b.className="pbadge";
       b.textContent=projectsById[ch.project_id].name;
       b.title="In project: "+projectsById[ch.project_id].name+" — click to open";
       b.onclick=(e)=>{ e.stopPropagation(); refreshProjects(ch.project_id); };
-      it.insertBefore(b, it.querySelector(".when"));
+      top.appendChild(b);
     }
-    it.querySelector(".del").onclick=(e)=>{ e.stopPropagation(); askDelete(ch.id, ch.title); };
+    const when=document.createElement("span"); when.className="when"; when.textContent=String(ch.turns||0);
+    top.appendChild(when);
+
+    const fld=document.createElement("button"); fld.type="button"; fld.className="del";
+    fld.textContent="🏷"; fld.style.fontSize="11px"; fld.title="Set folder / tag";
+    fld.onclick=async(e)=>{
+      e.stopPropagation();
+      const val=await dlgPrompt("Folder / tag for “"+(ch.title||"chat")+"” (blank to clear):",
+        {value:ch.folder||"", yes:"save"});
+      if(val===null) return;
+      await fetch("/api/chats/"+ch.id+"/meta",{method:"PATCH",headers:{"content-type":"application/json"},
+        body:JSON.stringify({folder:val.trim()})});
+      refreshChats();
+    };
+    top.appendChild(fld);
+
+    const arch=document.createElement("button"); arch.type="button"; arch.className="del";
+    arch.textContent=ch.archived?"↩":"▤"; arch.style.fontSize="11px";
+    arch.title=ch.archived?"Unarchive chat":"Archive chat";
+    arch.onclick=async(e)=>{
+      e.stopPropagation();
+      await fetch("/api/chats/"+ch.id+"/meta",{method:"PATCH",headers:{"content-type":"application/json"},
+        body:JSON.stringify({archived:!ch.archived})});
+      refreshChats();
+    };
+    top.appendChild(arch);
+
+    const del=document.createElement("button"); del.type="button"; del.className="del";
+    del.textContent="×"; del.title="delete";
+    del.onclick=(e)=>{ e.stopPropagation(); askDelete(ch.id, ch.title); };
+    top.appendChild(del);
+    it.appendChild(top);
+
+    if(ch.folder || ch.snippet || ch.archived){
+      const meta=document.createElement("div"); meta.className="cmeta";
+      if(ch.folder){ const f=document.createElement("span"); f.className="cfolder"; f.textContent=ch.folder; meta.appendChild(f); }
+      if(ch.archived){ const a=document.createElement("span"); a.className="cfolder"; a.textContent="archived"; meta.appendChild(a); }
+      if(ch.snippet){ const sn=document.createElement("span"); sn.className="csnip"; sn.textContent=ch.snippet; meta.appendChild(sn); }
+      it.appendChild(meta);
+    }
     chatList.appendChild(it);
   }
+}
+function applyChatFilter(){
+  const q=($("#chatFilter")?.value||"").trim();
+  clearTimeout(_chatSearchT);
+  if(!q){ renderChatRows(_allChats, false); return; }
+  const ql=q.toLowerCase();
+  const local=_allChats.filter(ch=>{
+    const pname=(ch.project_id && projectsById[ch.project_id]) ? projectsById[ch.project_id].name : "";
+    return ((ch.title||"")+" "+(ch.folder||"")+" "+(ch.tags||"")+" "+pname).toLowerCase().includes(ql);
+  });
+  renderChatRows(local, true);
+  _chatSearchT=setTimeout(async()=>{
+    try{
+      const qs=new URLSearchParams({q, include_archived:_showArchived?"true":"false"});
+      const r=await fetch("/api/chats/search?"+qs.toString());
+      if(!r.ok) return;
+      if(($("#chatFilter")?.value||"").trim()!==q) return;
+      const {chats}=await r.json();
+      renderChatRows(chats||[], true);
+    }catch(_){}
+  }, 220);
+}
+async function refreshChats(){
+  const url="/api/chats"+(_showArchived?"?include_archived=true":"");
+  const {chats}=await (await fetch(url)).json();
+  _allChats=chats||[];
   applyChatFilter();
 }
+$("#chatShowArch")?.addEventListener("click", ()=>{
+  _showArchived=!_showArchived;
+  $("#chatShowArch").classList.toggle("on", _showArchived);
+  refreshChats();
+});
+$("#chatBulkToggle")?.addEventListener("click", ()=>{
+  _bulkMode=!_bulkMode; _bulkIds.clear();
+  $("#chatBulkToggle").classList.toggle("on", _bulkMode);
+  if($("#chatBulkBar")) $("#chatBulkBar").hidden=!_bulkMode;
+  applyChatFilter();
+});
+async function _runBulk(action){
+  const ids=Array.from(_bulkIds);
+  if(!ids.length){ toast("select at least one chat"); return; }
+  if(action==="delete" && !(await dlgConfirm("Delete "+ids.length+" selected chat(s)?",{yes:"delete"}))) return;
+  await fetch("/api/chats/bulk",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({ids, action})});
+  _bulkIds.clear(); _bulkMode=false;
+  $("#chatBulkToggle")?.classList.remove("on");
+  if($("#chatBulkBar")) $("#chatBulkBar").hidden=true;
+  refreshChats();
+}
+$("#chatBulkArch")?.addEventListener("click", ()=>_runBulk(_showArchived?"unarchive":"archive"));
+$("#chatBulkDel")?.addEventListener("click", ()=>_runBulk("delete"));
 (function(){
   const flt=$("#chatFilter"); if(!flt) return;
   flt.addEventListener("input", applyChatFilter);
   flt.addEventListener("keydown", e=>{
     if(e.key==="Enter"){
-      const first=Array.from(chatList.querySelectorAll(".chatItem")).find(r=>r.style.display!=="none");
+      const first=chatList.querySelector(".chatItem");
       if(first && first.dataset.chatId){ e.preventDefault(); loadChat(first.dataset.chatId); flt.value=""; applyChatFilter(); $("#input")?.focus(); }
     } else if(e.key==="Escape"){
       flt.value=""; applyChatFilter(); $("#input")?.focus();
@@ -1612,8 +1861,27 @@ function syncActive(){
     if(nm) nm.textContent="no project";
     chip.title="No project — files live in this chat. Click to open files.";
   }
+  const instrBtn=$("#projInstrBtn");
+  if(instrBtn){
+    instrBtn.hidden=!activeProject;
+    const pmeta=activeProject ? projectsById[activeProject.id] : null;
+    const has=!!(pmeta && (pmeta.instructions||"").trim());
+    instrBtn.classList.toggle("has-rules", has);
+    instrBtn.title=has ? "Project custom instructions (active — click to edit)" : "Add project custom instructions";
+  }
 }
 $("#projActive").addEventListener("click", ()=>{ FileUI.open(); });
+if($("#projInstrBtn")){
+  $("#projInstrBtn").onclick=()=>{
+    if(!activeProject || !window.JayLibrary) return;
+    const p=projectsById[activeProject.id] || activeProject;
+    JayLibrary.openProjectInstructionsModal(p, (updated)=>{
+      if(updated && updated.id) projectsById[updated.id]=updated;
+      syncActive();
+      setStatus("saved project instructions", false);
+    });
+  };
+}
 projSelect.onchange=()=>{ syncActive(); saveSettings(); prewarmChat(); };
 $("#newProj").onclick=async()=>{
   const name=await dlgPrompt("New project name:", {yes:"create"}); if(!name) return;
@@ -1646,6 +1914,164 @@ $("#delProj").onclick=async()=>{
   await fetch("/api/projects/"+activeProject.id,{method:"DELETE"});
   await refreshProjects("");
 };
+
+/* ---------- sidebar Library (personas, prompts, chains, skills) ---------- */
+let _libData={skills:[], chains:[], prompts:[], personas:[]}, _pinnedSkill=null, _activePersona=null;
+
+function renderComposerPins(){
+  const bar=$("#skillPinBar");
+  if(!bar) return;
+  if(!_pinnedSkill && !_activePersona){ bar.hidden=true; bar.innerHTML=""; return; }
+  bar.hidden=false; bar.innerHTML="";
+  if(_activePersona){
+    const pill=document.createElement("span"); pill.className="skill-pin persona";
+    const lbl=document.createElement("span"); lbl.textContent=(_activePersona.icon||"✦")+" persona:";
+    const nm=document.createElement("b"); nm.textContent=_activePersona.title||_activePersona.name;
+    const x=document.createElement("button"); x.type="button"; x.textContent="✕"; x.title="Deactivate persona";
+    x.onclick=()=>setActivePersona(null);
+    pill.append(lbl, nm, x); bar.appendChild(pill);
+  }
+  if(_pinnedSkill){
+    const pill=document.createElement("span"); pill.className="skill-pin";
+    const lbl=document.createElement("span"); lbl.textContent="✦ skill:";
+    const nm=document.createElement("b"); nm.textContent=_pinnedSkill;
+    const x=document.createElement("button"); x.type="button"; x.textContent="✕"; x.title="Clear pinned skill";
+    x.onclick=()=>setPinnedSkill(null);
+    pill.append(lbl, nm, x); bar.appendChild(pill);
+  }
+}
+function setPinnedSkill(name){ _pinnedSkill = name || null; renderComposerPins(); }
+function setActivePersona(persona){ _activePersona = persona || null; renderComposerPins(); }
+
+function setSideTab(pane){
+  const isLib = pane==="library";
+  $("#sideTabChats")?.classList.toggle("active", !isLib);
+  $("#sideTabLib")?.classList.toggle("active", isLib);
+  $("#sideTabChats")?.setAttribute("aria-selected", String(!isLib));
+  $("#sideTabLib")?.setAttribute("aria-selected", String(isLib));
+  if($("#chatsPane")) $("#chatsPane").hidden=isLib;
+  if($("#libraryPane")) $("#libraryPane").hidden=!isLib;
+  if(isLib && (!_libData.skills.length && !_libData.chains.length)) refreshLibrary();
+}
+
+function renderLibrary(){
+  const box=$("#libList"); if(!box) return;
+  const q=($("#libFilter")?.value||"").trim().toLowerCase();
+  const mineCount=(_libData.skills||[]).filter(s=>s.editable).length
+    +(_libData.chains||[]).filter(c=>c.editable).length
+    +(_libData.prompts||[]).length+(_libData.personas||[]).length;
+  const badge=$("#libMineCount");
+  if(badge){ badge.hidden=!mineCount; badge.textContent=String(mineCount); }
+  box.innerHTML="";
+
+  const sortItems=arr=>arr.slice().sort((a,b)=>(b.editable?1:0)-(a.editable?1:0) || a.name.localeCompare(b.name));
+  const match=it=>!q || (it.name||"").toLowerCase().includes(q) || (it.title||"").toLowerCase().includes(q) || (it.description||"").toLowerCase().includes(q);
+  const onSaved=()=>{ _slashTools=null; refreshLibrary(); };
+
+  const addSection=(title, items, kind)=>{
+    const filtered=sortItems(items||[]).filter(match);
+    if(!filtered.length && (kind==="persona"||kind==="prompt") && !q) return;
+    const sec=document.createElement("div"); sec.className="lib-sec";
+    sec.textContent=title+" ("+filtered.length+")";
+    box.appendChild(sec);
+    if(!filtered.length){
+      const em=document.createElement("div"); em.className="empty";
+      em.textContent=q ? "no matches" : ("no "+title.toLowerCase()+" yet");
+      box.appendChild(em); return;
+    }
+    for(const it of filtered){
+      const row=document.createElement("div"); row.className="lib-row";
+      row.title=(it.description||it.title||it.name);
+      const main=document.createElement("div"); main.className="lib-main";
+      const nm=document.createElement("div"); nm.className="lib-name";
+      nm.appendChild(document.createTextNode((kind==="persona"?((it.icon||"✦")+" "):"")+(it.title||it.name)));
+      if(it.editable || kind==="prompt" || kind==="persona"){
+        const tag=document.createElement("span"); tag.className="lib-mine"; tag.textContent="mine";
+        nm.appendChild(tag);
+      }
+      const desc=document.createElement("div"); desc.className="lib-desc";
+      desc.textContent=it.description || (kind==="chain" ? ((it.steps||0)+" step(s)") : "");
+      main.append(nm, desc);
+      row.appendChild(main);
+
+      const runBtn=document.createElement("button");
+      runBtn.type="button"; runBtn.className="lib-act go";
+      runBtn.textContent=kind==="chain"?"▶":(kind==="prompt"?"Insert":(kind==="persona"?"On":"Use"));
+      const triggerItem=async()=>{
+        if(kind==="skill"){
+          setPinnedSkill(it.name);
+          if(isNarrow()) closeDrawers();
+          $("#input")?.focus();
+        } else if(kind==="persona"){
+          setActivePersona(_activePersona && _activePersona.name===it.name ? null : it);
+          if(isNarrow()) closeDrawers();
+          $("#input")?.focus();
+        } else if(kind==="prompt" && window.JayLibrary){
+          const filled=await JayLibrary.openFillPromptModal(it);
+          if(filled==null) return;
+          if(isNarrow()) closeDrawers();
+          const el=$("#input"); el.innerHTML=_ceRenderLines(filled); el.focus();
+        } else if(kind==="chain" && window.JayLibrary){
+          const inp=await JayLibrary.openRunChainModal(it.name, it.description||"");
+          if(!inp) return;
+          if(isNarrow()) closeDrawers();
+          const el=$("#input");
+          el.innerHTML=_ceRenderLines("/chain "+it.name+" "+inp);
+          $("#form").requestSubmit();
+        }
+      };
+      runBtn.onclick=(ev)=>{ ev.stopPropagation(); triggerItem(); };
+      row.onclick=triggerItem;
+
+      const editBtn=document.createElement("button");
+      editBtn.type="button"; editBtn.className="lib-act";
+      editBtn.textContent=(it.editable||kind==="prompt"||kind==="persona") ? "✎" : "⧉";
+      editBtn.onclick=(ev)=>{
+        ev.stopPropagation();
+        if(!window.JayLibrary) return;
+        if(kind==="skill") JayLibrary.openSkillModal({name:it.name, mode:"edit", onSaved});
+        else if(kind==="chain") JayLibrary.openChainModal({name:it.name, mode:"edit", onSaved});
+        else if(kind==="prompt") JayLibrary.openPromptModal({prompt:it, onSaved});
+        else if(kind==="persona") JayLibrary.openPersonaModal({persona:it, onSaved});
+      };
+      row.append(runBtn, editBtn);
+      box.appendChild(row);
+    }
+  };
+  addSection("Personas", _libData.personas, "persona");
+  addSection("Prompts", _libData.prompts, "prompt");
+  addSection("Chains", _libData.chains, "chain");
+  addSection("Skills", _libData.skills, "skill");
+}
+
+async function refreshLibrary(){
+  try{
+    const [rLib, rPr, rPe]=await Promise.all([
+      fetch("/api/user/library"), fetch("/api/user/prompts"), fetch("/api/user/personas")
+    ]);
+    const lib=rLib.ok ? await rLib.json() : {skills:[], chains:[]};
+    const pr=rPr.ok ? await rPr.json() : {prompts:[]};
+    const pe=rPe.ok ? await rPe.json() : {personas:[]};
+    _libData={skills:lib.skills||[], chains:lib.chains||[], prompts:pr.prompts||[], personas:pe.personas||[]};
+    renderLibrary();
+  }catch(_){}
+}
+
+$("#sideTabChats")?.addEventListener("click", ()=>setSideTab("chats"));
+$("#sideTabLib")?.addEventListener("click", ()=>setSideTab("library"));
+$("#libFilter")?.addEventListener("input", renderLibrary);
+$("#libNewSkill")?.addEventListener("click", ()=>{
+  if(window.JayLibrary) JayLibrary.openSkillModal({mode:"new", onSaved:()=>{ _slashTools=null; refreshLibrary(); }});
+});
+$("#libNewChain")?.addEventListener("click", ()=>{
+  if(window.JayLibrary) JayLibrary.openChainModal({mode:"new", onSaved:()=>{ _slashTools=null; refreshLibrary(); }});
+});
+$("#libNewPrompt")?.addEventListener("click", ()=>{
+  if(window.JayLibrary) JayLibrary.openPromptModal({onSaved:()=>{ _slashTools=null; refreshLibrary(); }});
+});
+$("#libNewPersona")?.addEventListener("click", ()=>{
+  if(window.JayLibrary) JayLibrary.openPersonaModal({onSaved:()=>{ _slashTools=null; refreshLibrary(); }});
+});
 
 /* ---------- tool approval ---------- */
 function renderConfirm(d){
@@ -1805,15 +2231,23 @@ function openStream(runId){
       }else{
         pending.answer=ev.data.answer||""; pending.status=ev.data.status; pending.run_id=ev.run_id;
         pending.trajectory=ev.data.trajectory||"";
+        if(_pendingRegen){
+          pending.versions=[..._pendingRegen.versions,
+            {answer:pending.answer, events:pending.events||[], status:pending.status,
+             run_id:pending.run_id, time:pending.time}];
+          pending.verIdx=pending.versions.length-1;
+          _pendingRegen=null;
+        }
         chat.turns.push(pending);
         attachTurnActions(cur);   // the row lands once the turn exists
       }
       const wasImp=/^\/imp/.test(pending.user_message||"");
       const wasGoal=/^\/(goal|loop)/.test(pending.user_message||"");
       pending=null;
-      // Save-by-default: persist unsaved chats too (saveChat sets chat.saved +
-      // flips the save button); otherwise the classic re-save-when-saved path.
-      if(saveChatsDefault && !chat.saved) saveChat(); else syncIfSaved();
+      // Save-by-default: persist unsaved chats too (skipped in temporary chat mode).
+      if(!temporaryChat){
+        if(saveChatsDefault && !chat.saved) saveChat(); else syncIfSaved();
+      }
       persistChat();
       if(wasImp||wasGoal) loadMe();      // /imp* changed the brain badge, /goal* the goal chip
       if(!activeProject) FileUI.refresh(); }         // show files this turn produced
@@ -2132,8 +2566,12 @@ async function sendNow(msg, atts){
     }
     history.push({role:"user",content:t.user_message});
     history.push({role:"assistant",content:t.answer||"",trajectory:t.trajectory||""}); }
+  const chatDisabled=[];
+  if($("#tWeb") && !$("#tWeb").checked) chatDisabled.push("web.*");
+  if($("#tCode") && !$("#tCode").checked) chatDisabled.push("code.*");
+  if($("#tMem") && !$("#tMem").checked) chatDisabled.push("memory.*");
   const r=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},
-    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:CHAT_MODE?"chat":"orch"})});
+    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:CHAT_MODE?"chat":"orch", temporary:temporaryChat, disabled_tools:chatDisabled.length?chatDisabled:null, persona:_activePersona?_activePersona.name:null})});
   // Terminal error states (FE-3): an expired session, an oversized prompt or
   // any non-OK response carries NO run_id — without this the UI opened a
   // stream for "undefined" and spun "running…" forever with the prompt gone.
@@ -2153,8 +2591,27 @@ async function sendNow(msg, atts){
 
 $("#form").addEventListener("submit", async e=>{
   e.preventDefault();
-  const msg=composerText().trim();
+  let msg=composerText().trim();
   const atts=pendingAttachments.slice();
+  if(msg.startsWith("/prompt ") && window.JayLibrary){
+    const pname=msg.slice(8).trim().split(/\s+/)[0];
+    const p=(_libData.prompts||[]).find(x=>x.name===pname);
+    if(p){
+      const filled=await JayLibrary.openFillPromptModal(p);
+      if(filled!=null){ const el=$("#input"); el.innerHTML=_ceRenderLines(filled); el.focus(); }
+      return;
+    }
+  }
+  if(msg.startsWith("/persona ")){
+    const pname=msg.slice(9).trim().split(/\s+/)[0];
+    if(pname==="off"||pname==="none"){ setActivePersona(null); composerClear(); toast("persona cleared"); return; }
+    const p=(_libData.personas||[]).find(x=>x.name===pname);
+    if(p){ setActivePersona(p); composerClear(); toast("persona active: "+(p.title||p.name)); return; }
+  }
+  if(_pinnedSkill && msg && !msg.startsWith("/")){
+    msg="/skill "+_pinnedSkill+" "+msg;
+    setPinnedSkill(null);
+  }
   // Run live: text queues a follow-up; an EMPTY composer makes send = STOP.
   if(currentRun){
     if(msg || atts.length){
@@ -2428,10 +2885,14 @@ const SLASH_META=[
   {name:"selftest", desc:"scoped tool/skill checks — all, tools, skills, or exact names"},
   {name:"llmwiki", desc:"view/grow/prune your LLM-maintained wiki (project or global)"},
   {name:"charter", desc:"charter interview: seed the active project's wiki with its charter"},
+  {name:"skill",   desc:"force-load a personal or built-in skill — /skill <name> <request>"},
+  {name:"chain",   desc:"run a personal or built-in chain — /chain <name> <input>"},
+  {name:"prompt",  desc:"insert a saved prompt template — /prompt <name>"},
+  {name:"persona", desc:"activate a saved persona — /persona <name|off>"},
   {name:"goal",    desc:"pursue an objective across runs — /goal <objective> [| done when: …]"},
   {name:"loop",    desc:"fresh-context objective loop — /loop <objective> [| done when: …]; STATE.md carries memory"},
 ];
-let _slashTools=null, _slashSkills=[], _slashItems=[], _slashSel=0, _meData=null;
+let _slashTools=null, _slashSkills=[], _slashChains=[], _slashPrompts=[], _slashPersonas=[], _slashItems=[], _slashSel=0, _meData=null;
 async function _slashData(){
   if(_slashTools) return _slashTools;
   try{
@@ -2443,8 +2904,11 @@ async function _slashData(){
                   required:((t.parameters||{}).required||[]).includes(n),
                   desc:((((t.parameters||{}).properties||{})[n]||{}).description||"").split("\n")[0]
                 }))}));
-    _slashSkills=(d.skills||[]).map(s=>({name:s.name,desc:(s.description||"").split("\n")[0]}));
-  }catch(_){ _slashTools=[]; _slashSkills=[]; }
+    _slashSkills=(d.skills||[]).map(s=>({name:s.name,origin:s.origin||"builtin",desc:(s.description||"").split("\n")[0]}));
+    _slashChains=(d.chains||[]).map(c=>({name:c.name,origin:c.origin||"builtin",desc:(c.description||"").split("\n")[0]}));
+    _slashPrompts=(d.prompts||[]).map(p=>({name:p.name,desc:(p.description||"prompt template").split("\n")[0]}));
+    _slashPersonas=(d.personas||[]).map(p=>({name:p.name,desc:(p.description||p.title||"persona").split("\n")[0]}));
+  }catch(_){ _slashTools=[]; _slashSkills=[]; _slashChains=[]; _slashPrompts=[]; _slashPersonas=[]; }
   return _slashTools;
 }
 /* Second-level candidates after `/cmd `: help topics, /imp models + options,
@@ -2463,10 +2927,35 @@ function _slashArgCands(cmd, prior){
       {token:"selftest", desc:"about /selftest"},
       {token:"llmwiki", desc:"about /llmwiki"},
       {token:"charter", desc:"about /charter"},
+      {token:"skill",   desc:"about /skill"},
+      {token:"chain",   desc:"about /chain"},
       {token:"goal",    desc:"about /goal"},
       {token:"loop",    desc:"about /loop"},
       {token:"help",    desc:"about /help itself"},
     ].concat(tools.map(t=>({token:t.name, desc:t.desc})));
+  }
+  if(cmd==="skill"){
+    if(prior.length) return [];
+    return (_slashSkills||[]).map(s=>({
+      token:s.name,
+      desc:(s.origin==="user"?"[mine] ":"")+(s.desc||"skill"),
+    }));
+  }
+  if(cmd==="chain"){
+    if(prior.length) return [];
+    return (_slashChains||[]).map(c=>({
+      token:c.name,
+      desc:(c.origin==="user"?"[mine] ":"")+(c.desc||"chain"),
+    }));
+  }
+  if(cmd==="prompt"){
+    if(prior.length) return [];
+    return (_slashPrompts||[]).map(p=>({token:p.name, desc:p.desc||"prompt template"}));
+  }
+  if(cmd==="persona"){
+    if(prior.length) return [];
+    return [{token:"off", desc:"deactivate current persona"}].concat(
+      (_slashPersonas||[]).map(p=>({token:p.name, desc:p.desc||"persona"})));
   }
   if(cmd==="selftest"){
     if(prior.length && ["all","tools","skills"].includes(prior[0])) return [];
@@ -2949,6 +3438,87 @@ function _highlightLatex(code){
 }
 const _MD_LANGS=new Set(["markdown","md","mdx"]);
 const _TEX_LANGS=new Set(["latex","tex"]);
+const _PREVIEW_LANGS=new Set(["html","htm","svg","mermaid"]);
+
+/* ---------- Live Artifact Preview Pane (sandboxed iframe + offline Mermaid SVG) ---------- */
+let _artState={code:"", lang:"html", name:"artifact.html"};
+function _mermaidToSvg(src){
+  const escXml=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const lines=String(src||"").split("\n").map(l=>l.trim()).filter(l=>l && !l.startsWith("%%"));
+  const head=(lines[0]||"").toLowerCase();
+  // Flowchart / graph renderer (TD/LR/TB/RL)
+  if(head.startsWith("graph") || head.startsWith("flowchart")){
+    const horiz=/\b(lr|rl)\b/.test(head);
+    const nodes=new Map(), edges=[];
+    const parseNode=raw=>{
+      const m=/^([A-Za-z0-9_.-]+)(?:\s*(?:\[\[([^\]]+)\]\]|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\}))?/.exec(raw.trim());
+      if(!m) return null;
+      const id=m[1], label=(m[2]||m[3]||m[4]||m[5]||id).replace(/^["']|["']$/g,"");
+      if(!nodes.has(id)) nodes.set(id, {id, label});
+      else if(m[2]||m[3]||m[4]||m[5]) nodes.get(id).label=label;
+      return id;
+    };
+    for(const l of lines.slice(1)){
+      const em=/(.+?)\s*(?:-->|==>|-.->|---)\s*(?:\|([^|]+)\|\s*)?(.+)/.exec(l);
+      if(em){
+        const a=parseNode(em[1]), b=parseNode(em[3]);
+        if(a && b) edges.push({from:a, to:b, label:(em[2]||"").trim()});
+      }
+    }
+    if(nodes.size){
+      const ids=Array.from(nodes.keys());
+      const bw=160, bh=44, gap=46;
+      const pos=new Map();
+      ids.forEach((id,i)=>pos.set(id, horiz ? {x:24+i*(bw+gap), y:48} : {x:40, y:24+i*(bh+gap)}));
+      const W=horiz ? Math.max(360, 48+ids.length*(bw+gap)) : 280;
+      const H=horiz ? 150 : Math.max(200, 48+ids.length*(bh+gap));
+      const parts=[`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-family:system-ui,sans-serif;background:#ffffff">`];
+      parts.push('<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>');
+      for(const e of edges){
+        const p1=pos.get(e.from), p2=pos.get(e.to); if(!p1||!p2) continue;
+        const x1=horiz?(p1.x+bw):(p1.x+bw/2), y1=horiz?(p1.y+bh/2):(p1.y+bh);
+        const x2=horiz?p2.x:(p2.x+bw/2), y2=horiz?(p2.y+bh/2):p2.y;
+        parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>`);
+        if(e.label) parts.push(`<text x="${(x1+x2)/2}" y="${(y1+y2)/2-5}" text-anchor="middle" font-size="11" fill="#334155">${escXml(e.label)}</text>`);
+      }
+      for(const [id, n] of nodes.entries()){
+        const p=pos.get(id);
+        parts.push(`<rect x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="8" fill="#f8fafc" stroke="#c28d0e" stroke-width="1.6"/>`);
+        parts.push(`<text x="${p.x+bw/2}" y="${p.y+bh/2+4}" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">${escXml(n.label.slice(0,22))}</text>`);
+      }
+      parts.push("</svg>");
+      return parts.join("");
+    }
+  }
+  return `<pre style="font:13px/1.5 monospace;padding:16px;color:#0f172a;white-space:pre-wrap">${escXml(src)}</pre>`;
+}
+function openArtifactPreview(body, lang, name){
+  const pane=$("#artifactPane"), frame=$("#artFrame"), src=$("#artSrc");
+  if(!pane || !frame) return;
+  _artState={code:body, lang:lang||"html", name:name||("artifact."+(lang==="svg"?"svg":"html"))};
+  $("#artTitle").textContent="Preview";
+  $("#artLang").textContent=_artState.lang;
+  src.textContent=body; src.hidden=true; frame.hidden=false;
+  $("#artToggleSrc").textContent="source";
+  let doc="";
+  if(_artState.lang==="svg"){
+    doc='<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#fff">'+body+"</body></html>";
+  } else if(_artState.lang==="mermaid"){
+    doc='<!doctype html><html><body style="margin:0;padding:16px;background:#fff;overflow:auto">'+_mermaidToSvg(body)+"</body></html>";
+  } else {
+    doc=body;
+  }
+  frame.srcdoc=doc;
+  pane.hidden=false;
+}
+$("#artClose")?.addEventListener("click", ()=>{ if($("#artifactPane")) $("#artifactPane").hidden=true; });
+$("#artToggleSrc")?.addEventListener("click", ()=>{
+  const src=$("#artSrc"), frame=$("#artFrame"); if(!src||!frame) return;
+  const showSrc=src.hidden; src.hidden=!showSrc; frame.hidden=showSrc;
+  $("#artToggleSrc").textContent=showSrc?"preview":"source";
+});
+$("#artDownload")?.addEventListener("click", ()=>_downloadText(_artState.code, _artState.name));
+
 function _codeBox(body, lang, n){
   const box=document.createElement("div"); box.className="ablock code";
   let rendered;
@@ -2966,7 +3536,11 @@ function _codeBox(body, lang, n){
   const head=document.createElement("div"); head.className="ab-head";
   const lbl=document.createElement("span"); lbl.className="ab-lang"; lbl.textContent=lang||"code";
   const tools=document.createElement("div"); tools.className="ab-tools";
-  tools.append(_sourceToggle(rendered, raw), ..._crudTools(body, _filenameFor(lang, n)));
+  const fname=_filenameFor(lang, n);
+  if(_PREVIEW_LANGS.has((lang||"").toLowerCase())){
+    tools.append(_btn("▶ preview","Open live sandboxed preview pane", ()=>openArtifactPreview(body, (lang||"").toLowerCase(), fname)));
+  }
+  tools.append(_sourceToggle(rendered, raw), ..._crudTools(body, fname));
   head.append(lbl, tools);
   box.append(head, rendered, raw);
   return box;
@@ -3067,6 +3641,7 @@ async function init(){
   loadModels();                            // loaded-models footer (orchestrator + specialist)
   const s=applySettings();                 // localStorage settings override prefill for fields the user set
   await refreshProjects(s ? s.projectId : undefined);   // restore the selected project
+  refreshLibrary();
   // Restore the active chat so a refresh does NOT start a new one. The server's
   // per-user snapshot wins (it's shared across devices); localStorage is the
   // offline fallback, and a localStorage-only chat is pushed up once so

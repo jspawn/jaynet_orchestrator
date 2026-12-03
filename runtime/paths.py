@@ -70,6 +70,40 @@ CUSTOM_TOOLS_DIR:  Path = CUSTOM_DIR / "tools"        # <ns>/<verb>.py
 CUSTOM_CONN_DIR:   Path = CUSTOM_DIR / "connectors"   # <name>.yaml (declarative)
 CUSTOM_EVALS_DIR:  Path = CUSTOM_DIR / "evals"        # <id>.yaml (eval test cases)
 
+# ---- per-user customization area (user skills & chains) --------------------
+# Each authenticated web user gets an isolated layer under DATA/user-custom/
+# <owner>/{skills,chains} that layers above custom/plugin/builtin ONLY for
+# that owner's runs. Token/CLI runs (owner None / "" / "_token") never read or
+# write here.
+USER_CUSTOM_DIR: Path = DATA / "user-custom"
+
+
+def _safe_user_component(owner: str | None) -> str | None:
+    """Return a traversal-free owner directory name, or None for ownerless/token."""
+    if not owner:
+        return None
+    raw = str(owner).strip()
+    if not raw or raw in (".", "..", "_token", "_unknown"):
+        return None
+    if "/" in raw or "\\" in raw or ".." in raw:
+        return None
+    return raw
+
+
+def user_custom_root(owner: str | None) -> Path | None:
+    safe = _safe_user_component(owner)
+    return (USER_CUSTOM_DIR / safe) if safe else None
+
+
+def user_skills_dir(owner: str | None) -> Path | None:
+    root = user_custom_root(owner)
+    return (root / "skills") if root else None
+
+
+def user_chains_dir(owner: str | None) -> Path | None:
+    root = user_custom_root(owner)
+    return (root / "chains") if root else None
+
 # ---- plugins ---------------------------------------------------------------
 # Optional capability bundles (runtime/plugins.py). Two layers, same split as
 # skills: repo builtins (versioned, opt-in — default disabled) and installed

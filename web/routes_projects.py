@@ -13,7 +13,26 @@ from web import projects as PJ
 from web.ctx import _preview_response
 
 
+def _register_project_patch(app, s):
+    projects_dir = s.projects_dir
+    _owner = s._owner
+
+    @app.patch("/api/projects/{pid}")
+    async def update_project(pid: str, req: dict, request: Request):
+        body = req or {}
+        safe_pid = os.path.basename(pid)
+        meta = PJ.update_project(
+            projects_dir, _owner(request), safe_pid,
+            name=body.get("name") if "name" in body else None,
+            instructions=body.get("instructions") if "instructions" in body else None,
+        )
+        if meta is None:
+            raise HTTPException(status_code=404, detail="no such project")
+        return meta
+
+
 def register(app, s):
+    _register_project_patch(app, s)
     projects_dir = s.projects_dir
     max_project_file_mb = s.max_project_file_mb
     _owner = s._owner

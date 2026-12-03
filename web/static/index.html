@@ -7,7 +7,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<link rel="stylesheet" href="/static/app.css?v=54">
+<link rel="stylesheet" href="/static/app.css?v=56">
 <link rel="stylesheet" href="/static/vendor/codemirror/cm.css">
 <script src="/static/vendor/codemirror/cm-bundle.js"></script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
@@ -29,8 +29,11 @@
   <button class="ghost icon-btn" id="newChatTop" title="New chat (Alt+N)" aria-label="New chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg></button>
   <button class="ghost icon-btn" id="guidedTop" title="Guided start — answer two questions, get the right tool (chat, loop, goal, project)" aria-label="Guided start"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg></button>
   <button class="ghost icon-btn" id="saveBtn" title="Save / unsave this chat" aria-label="Save chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg></button>
+  <button class="ghost icon-btn" id="tempBtn" title="Temporary chat (off) — click to disable auto-save, cross-device sync, and memory writes for this chat" aria-label="Temporary chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"></path><line x1="2" y1="2" x2="22" y2="22"></line></svg></button>
+  <button class="ghost icon-btn" id="exportBtn" title="Export this chat (Markdown or JSON)" aria-label="Export chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></button>
   <button class="ghost icon-btn" id="flagBtn" title="Flag this session for admin review (privacy-safe: no content is shared, only the structural log)" aria-label="Flag session"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg></button>
   <span style="margin-left:auto"></span>
+  <select id="modelSelect" class="model-select" title="Switch brain model (default, local preset, or cloud)" aria-label="Model switcher"><option value="">default brain</option></select>
   <a class="ghost icon-btn adminlink" id="adminLink" href="/admin" title="Admin" aria-label="Admin" style="display:none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></a>
   <a class="ghost icon-btn" id="accountLink" href="/account" title="Account &amp; usage" aria-label="Account"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg></a>
   <span class="who" id="who"></span>
@@ -61,12 +64,47 @@
         <div class="proj-actions">
           <button class="ghost" id="newProj">+ project</button>
           <button class="ghost" id="projFromChat" title="Create a project from this chat (moves its files in and saves the chat into it)">↓ from chat</button>
+          <button class="ghost" id="projInstrBtn" hidden title="Project custom instructions">✎ rules</button>
           <button class="ghost icon-btn" id="delProj" title="Delete project" aria-label="Delete project"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg></button>
         </div>
       </div>
     </div>
-    <div class="chat-filter-wrap"><input id="chatFilter" class="chat-filter" type="search" placeholder="filter chats… (Ctrl+K)" aria-label="Filter saved chats" autocomplete="off"></div>
-    <div id="chatList"></div>
+    <div class="side-tabs" role="tablist" aria-label="Sidebar view">
+      <button type="button" class="side-tab active" id="sideTabChats" data-pane="chats" role="tab" aria-selected="true">Chats</button>
+      <button type="button" class="side-tab" id="sideTabLib" data-pane="library" role="tab" aria-selected="false">Library <span class="side-badge" id="libMineCount" hidden>0</span></button>
+    </div>
+    <div id="chatsPane" class="side-pane">
+      <div class="chat-filter-wrap">
+        <input id="chatFilter" class="chat-filter" type="search" placeholder="search chats &amp; messages… (Ctrl+K)" aria-label="Search saved chats and messages" autocomplete="off">
+        <div class="chat-tools-row">
+          <button type="button" class="chat-mini-btn" id="chatShowArch" title="Toggle archived chats">archived</button>
+          <button type="button" class="chat-mini-btn" id="chatBulkToggle" title="Select multiple chats">select</button>
+          <span id="chatBulkBar" class="chat-bulk-bar" hidden>
+            <button type="button" class="chat-mini-btn" id="chatBulkArch">archive</button>
+            <button type="button" class="chat-mini-btn dan" id="chatBulkDel">delete</button>
+          </span>
+        </div>
+      </div>
+      <div id="chatList"></div>
+    </div>
+    <div id="libraryPane" class="side-pane" hidden>
+      <div class="lib-bar">
+        <input id="libFilter" class="chat-filter" type="search" placeholder="filter library…" aria-label="Filter library items" autocomplete="off">
+        <div class="lib-add-row">
+          <button type="button" class="ghost lib-add" id="libNewSkill">+ skill</button>
+          <button type="button" class="ghost lib-add" id="libNewChain">+ chain</button>
+          <button type="button" class="ghost lib-add" id="libNewPrompt">+ prompt</button>
+          <button type="button" class="ghost lib-add" id="libNewPersona">+ persona</button>
+        </div>
+      </div>
+      <div id="libList" class="lib-list"></div>
+      <div class="lib-links">
+        <a href="/account#instructions" title="Edit personal custom instructions">✦ Rules</a>
+        <a href="/account#memory" title="View &amp; manage persistent memories">◈ Memory</a>
+        <a href="/account#knowledge" title="Personal RAG knowledge collections">📚 Docs</a>
+        <a href="/account#schedules" title="Your scheduled tasks">⏰ Sched</a>
+      </div>
+    </div>
     <div id="modelsFoot" class="models-foot" title="Loaded models"></div>
     <div class="resizer resizer-r" data-panel="sidebar" data-var="--sidew" title="Drag to resize"></div>
   </aside>
@@ -78,6 +116,7 @@
     <div id="chatcol">
       <div id="log"></div>
       <button id="jumpBottom" class="jump-bottom" type="button" title="Jump to latest" aria-label="Jump to latest"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+      <div id="skillPinBar" class="skill-pinbar" hidden></div>
       <div id="chips"></div>
       <div id="queue"></div>
       <form id="form" novalidate>
@@ -99,6 +138,12 @@
                 <div class="qs-row"><span class="ql">auto-approve</span><label class="sw"><input type="checkbox" id="auto"><span class="sl"></span></label></div>
                 <div class="qs-row"><span class="ql">thinking</span><label class="sw"><input type="checkbox" id="think" checked><span class="sl"></span></label></div>
                 <div class="qs-row qs-admin-only" style="display:none"><span class="ql">debug mode</span><label class="sw"><input type="checkbox" id="cDebug"><span class="sl"></span></label></div>
+              </div>
+              <div class="qs-sec">Tools · this chat</div>
+              <div class="qs-grid">
+                <div class="qs-row"><span class="ql">web search</span><label class="sw"><input type="checkbox" id="tWeb" checked><span class="sl"></span></label></div>
+                <div class="qs-row"><span class="ql">code exec</span><label class="sw"><input type="checkbox" id="tCode" checked><span class="sl"></span></label></div>
+                <div class="qs-row"><span class="ql">memory</span><label class="sw"><input type="checkbox" id="tMem" checked><span class="sl"></span></label></div>
               </div>
               <div class="qs-sec">Budget · this run</div>
               <div class="qs-grid">
@@ -146,6 +191,18 @@
       <span class="tt-chev">»</span><span class="tico tt-logo" id="todoLogo"></span><span class="tt-label">ToDos</span><span class="tt-count" id="todoCount"></span>
     </button>
     <div id="todoList"></div>
+  </aside>
+  <aside id="artifactPane" class="artifact-pane" hidden aria-label="Live artifact preview">
+    <div class="art-head">
+      <b id="artTitle">Preview</b>
+      <span class="art-lang" id="artLang">html</span>
+      <span style="margin-left:auto"></span>
+      <button type="button" class="mini" id="artToggleSrc">source</button>
+      <button type="button" class="mini" id="artDownload">↓</button>
+      <button type="button" class="mini" id="artClose" title="Close preview">✕</button>
+    </div>
+    <iframe id="artFrame" class="art-frame" sandbox="allow-scripts" title="Artifact preview"></iframe>
+    <pre id="artSrc" class="art-src" hidden></pre>
   </aside>
 </main>
 <div id="editorModal" class="edmodal" hidden>
@@ -222,7 +279,8 @@
 
 <script src="/static/dialog.js?v=1"></script>
 <script src="/static/wizard.js?v=1"></script>
+<script src="/static/library.js?v=2"></script>
 <script src="/static/files.js?v=11"></script>
-<script src="/static/app.js?v=60"></script>
+<script src="/static/app.js?v=62"></script>
 </body>
 </html>

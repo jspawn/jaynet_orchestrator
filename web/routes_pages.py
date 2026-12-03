@@ -223,6 +223,8 @@ def register(app, s):
         _pt_on = (_pt.get("enabled", True) if isinstance(_pt, dict)
                   else (_pt if _pt is not None else True))
         return {"username": u["username"], "is_admin": u["is_admin"],
+                "schedules_allowed": (True if (is_token or u["is_admin"])
+                                      else users.get_schedules_allowed(u["username"])),
                 "twofa": twofa, "budget": budget,
                 "budget_defaults": {k: runtime.config["budgets"].get(k) for k in _BUDGET_KEYS},
                 "sub_iterations_default": ((runtime.config.get("agent", {}).get("default_budget") or {}).get("max_iterations")

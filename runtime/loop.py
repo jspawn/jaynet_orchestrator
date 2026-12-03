@@ -731,6 +731,44 @@ def _setup_scratch(work_root: str | None, scratch_key: str | None,
     return Path(tmp_obj.name), tmp_obj
 
 
+def _user_prompt_additions(*, owner: str | None, run_overrides: dict,
+                           depth: int, chat_mode: bool, can_skill: bool,
+                           disabled_skills: set[str]) -> str:
+    """Per-user static prompt additions: personal skills catalog, personal
+    custom instructions, and active project instructions. Returns '' when
+    unset so the shared system prefix stays byte-identical across users."""
+    parts: list[str] = []
+    if owner and not chat_mode and can_skill:
+        from runtime import paths as _paths
+        from runtime.skills import discover_skills, render_user_catalog
+        udir = _paths.user_skills_dir(owner)
+        if udir is not None and udir.is_dir():
+            usk = {k: v for k, v in discover_skills(udir).items()
+                   if k not in disabled_skills}
+            block = render_user_catalog(usk)
+            if block:
+                parts.append(block)
+    if depth == 0:
+        ui = run_overrides.get("user_instructions")
+        if isinstance(ui, dict):
+            about = str(ui.get("about") or "").strip()
+            style = str(ui.get("style") or "").strip()
+            if about or style:
+                lines = ["## User custom instructions",
+                         "Follow these personal preferences unless they conflict "
+                         "with safety, tool gating, or an explicit request in this turn:"]
+                if about:
+                    lines.append(f"About the user:\n{about}")
+                if style:
+                    lines.append(f"Preferred response style:\n{style}")
+                parts.append("\n\n".join(lines))
+        pi = str(run_overrides.get("project_instructions") or "").strip()
+        if pi:
+            parts.append("## Project instructions\n"
+                         "Apply these instructions for the active project:\n" + pi)
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
 class AgentRuntime(ModelClientMixin, VerifyMixin):
     def __init__(self, config_path: str | Path | None = None,
                  config_overrides: dict | None = None,
@@ -1385,7 +1423,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             rs, st, user_message=user_message, history=history, images=images,
             depth=depth, extra_system=extra_system, work_root=work_root,
             run_tmp=_run_tmp, base_system=base_system, run_config=run_config,
-            reachable_tools=reachable_tools, disabled_tools=disabled_tools)
+            reachable_tools=reachable_tools, disabled_tools=disabled_tools,
+            owner=owner)
 
         # Routing nudge, brain-gate toolset note, procedure autoload and
         # adaptive-thinking downgrade: _apply_brain_nudges (returns the
@@ -2460,7 +2499,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                  images, depth, extra_system, work_root,
                                  run_tmp, base_system, run_config=None,
                                  reachable_tools: set[str] | None = None,
-                                 disabled_tools: set[str] | None = None) -> None:
+                                 disabled_tools: set[str] | None = None,
+                                 owner: str | None = None) -> None:
         """Build rs.messages: system prompt, replayed history, datetime note,
         user turn (text or image blocks).
 
@@ -2473,7 +2513,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             depth=depth, eff_threshold=st.architect_threshold,
             run_overrides=st.run_overrides, base_system=base_system,
             run_config=run_config, reachable_tools=reachable_tools,
-            disabled_tools=disabled_tools)
+            disabled_tools=disabled_tools, owner=owner)
         rs.messages = [{"role": "system", "content": system_content}]
         # Prior turns (multi-turn memory) go after the system prompt so the
         # cacheable system+tools prefix is undisturbed. Only user/assistant text
@@ -2725,7 +2765,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                              base_system: str | None = None,
                              run_config: dict | None = None,
                              reachable_tools: set[str] | None = None,
-                             disabled_tools: set[str] | None = None) -> str:
+                             disabled_tools: set[str] | None = None,
+                             owner: str | None = None) -> str:
         """Assemble the system prompt for a run.
 
         Everything in here is reusable (base prompt, skill catalog, gate,
@@ -2824,6 +2865,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             from runtime import caveman as _caveman
             system_content += _caveman.instruction(
                 self.config, "handoff_in" if depth > 0 else "handoff_out")
+        system_content += _user_prompt_additions(
+            owner=owner, run_overrides=run_overrides or {},
+            depth=depth, chat_mode=chat_mode,
+            can_skill=_can_skill, disabled_skills=_ds)
         # NOTE: the current datetime is deliberately NOT part of the system
         # message. It changes every run (minute resolution), which would break
         # the server prompt cache for everything rendered after it (the whole

@@ -44,10 +44,14 @@ class SkillLoad(Tool):
         if name in (getattr(ctx, "disabled_skills", None) or ()):
             return ToolResult(status="error", result=None,
                               error=f"skill {name!r} is not available in this run")
-        payload = load_skill(_skills_dir(ctx), name, custom_dir=paths.CUSTOM_SKILLS_DIR)
+        user_dir = paths.user_skills_dir(getattr(ctx, "owner", None))
+        payload = load_skill(_skills_dir(ctx), name,
+                             custom_dir=paths.CUSTOM_SKILLS_DIR,
+                             user_dir=user_dir)
         if payload is None:
             available = ", ".join(discover_skills_layered_cached(
-                _skills_dir(ctx), paths.CUSTOM_SKILLS_DIR).keys()) or "(none)"
+                _skills_dir(ctx), paths.CUSTOM_SKILLS_DIR,
+                user_dir=user_dir).keys()) or "(none)"
             return ToolResult(status="error", result=None,
                               error=f"no such skill: {name!r}. Available: {available}")
         addition = (getattr(ctx, "skill_additions", None) or {}).get(name)
@@ -67,10 +71,13 @@ class SkillList(Tool):
     parameters = {"type": "object", "properties": {}}
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        skills = discover_skills_layered_cached(_skills_dir(ctx), paths.CUSTOM_SKILLS_DIR)
+        user_dir = paths.user_skills_dir(getattr(ctx, "owner", None))
+        skills = discover_skills_layered_cached(
+            _skills_dir(ctx), paths.CUSTOM_SKILLS_DIR, user_dir=user_dir)
         hidden = getattr(ctx, "disabled_skills", None) or ()
         return ToolResult(status="ok", result={"skills": [
             {"name": s["name"], "description": s["description"],
+             "origin": s.get("origin", "builtin"),
              "resources": s["resources"]}
             for s in skills.values() if s["name"] not in hidden
         ]})

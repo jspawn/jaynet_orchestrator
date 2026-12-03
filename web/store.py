@@ -80,6 +80,14 @@ class ChatStore:
                 conn.execute("ALTER TABLE chat ADD COLUMN owner TEXT")
             if "project_id" not in cols:
                 conn.execute("ALTER TABLE chat ADD COLUMN project_id TEXT")
+            for col_name, decl in (
+                ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+                ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                ("folder", "TEXT NOT NULL DEFAULT ''"),
+                ("tags", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE chat ADD COLUMN {col_name} {decl}")
             # Migration: per-turn attachments ([{id,name,kind}] as JSON) so a
             # saved chat still shows its images/files on replay; per-turn
             # client timestamp for the separator label.
@@ -99,15 +107,118 @@ class ChatStore:
             self._store_ready = True
         return conn
 
-    def list(self, owner: str | None = None) -> list[dict]:
+    def list(self, owner: str | None = None, *,
+             include_archived: bool = False) -> list[dict]:
         with self._conn() as conn:
-            where = "WHERE c.owner=?" if owner is not None else ""
-            args = (owner,) if owner is not None else ()
+            clauses = []
+            args = []
+            if owner is not None:
+                clauses.append("c.owner=?")
+                args.append(owner)
+            if not include_archived:
+                clauses.append("COALESCE(c.archived,0)=0")
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = conn.execute(
                 "SELECT c.id, c.title, c.created_at, c.updated_at, c.project_id, "
+                "  COALESCE(c.pinned,0) AS pinned, COALESCE(c.archived,0) AS archived, "
+                "  COALESCE(c.folder,'') AS folder, COALESCE(c.tags,'') AS tags, "
                 "  (SELECT COUNT(*) FROM chat_turn t WHERE t.chat_id=c.id) AS turns "
-                f"FROM chat c {where} ORDER BY c.updated_at DESC", args).fetchall()
-            return [dict(r) for r in rows]
+                f"FROM chat c {where} ORDER BY COALESCE(c.pinned,0) DESC, c.updated_at DESC",
+                args).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["pinned"] = bool(d["pinned"])
+                d["archived"] = bool(d["archived"])
+                out.append(d)
+            return out
+
+    def update_meta(self, chat_id: str, owner: str | None = None, *,
+                    pinned: bool | None = None, archived: bool | None = None,
+                    folder: str | None = None, tags: str | None = None,
+                    is_admin: bool = False) -> dict | None:
+        """Update pin/archive/folder/tags metadata on a saved chat."""
+        sets = []
+        params: tuple = ()
+        if pinned is not None:
+            sets.append("pinned=?")
+            params += (1 if pinned else 0,)
+        if archived is not None:
+            sets.append("archived=?")
+            params += (1 if archived else 0,)
+        if folder is not None:
+            sets.append("folder=?")
+            params += (str(folder).strip()[:60],)
+        if tags is not None:
+            sets.append("tags=?")
+            params += (str(tags).strip()[:200],)
+        if not sets:
+            return None
+        with self._conn() as conn:
+            where = "WHERE id=?"
+            params += (chat_id,)
+            if owner is not None and not is_admin:
+                where += " AND owner=?"
+                params += (owner,)
+            cur = conn.execute(f"UPDATE chat SET {', '.join(sets)} {where}", params)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, title, pinned, archived, folder, tags FROM chat WHERE id=?",
+                (chat_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["pinned"] = bool(d["pinned"])
+            d["archived"] = bool(d["archived"])
+            return d
+
+    def search(self, owner: str | None, query: str, *,
+               include_archived: bool = False, limit: int = 40):
+        """Full-text search across chat titles, folders/tags, and turn messages."""
+        q = (query or "").strip()
+        if not q:
+            return self.list(owner=owner, include_archived=include_archived)[:limit]
+        like = f"%{q}%"
+        with self._conn() as conn:
+            clauses = ["(c.title LIKE ? OR COALESCE(c.folder,'') LIKE ? "
+                       "OR COALESCE(c.tags,'') LIKE ? "
+                       "OR EXISTS(SELECT 1 FROM chat_turn t WHERE t.chat_id=c.id "
+                       "AND (t.user_message LIKE ? OR t.answer LIKE ?)))"]
+            args: tuple = (like, like, like, like, like)
+            if owner is not None:
+                clauses.append("c.owner=?")
+                args += (owner,)
+            if not include_archived:
+                clauses.append("COALESCE(c.archived,0)=0")
+            rows = conn.execute(
+                "SELECT c.id, c.title, c.created_at, c.updated_at, c.project_id, "
+                "  COALESCE(c.pinned,0) AS pinned, COALESCE(c.archived,0) AS archived, "
+                "  COALESCE(c.folder,'') AS folder, COALESCE(c.tags,'') AS tags, "
+                "  (SELECT COUNT(*) FROM chat_turn t WHERE t.chat_id=c.id) AS turns, "
+                "  (SELECT CASE WHEN t.user_message LIKE ? THEN t.user_message ELSE t.answer END "
+                "     FROM chat_turn t WHERE t.chat_id=c.id "
+                "     AND (t.user_message LIKE ? OR t.answer LIKE ?) LIMIT 1) AS hit_text "
+                f"FROM chat c WHERE {' AND '.join(clauses)} "
+                "ORDER BY COALESCE(c.pinned,0) DESC, c.updated_at DESC LIMIT ?",
+                (like, like, like, *args, max(1, min(limit, 100)))).fetchall()
+            out = []
+            ql = q.lower()
+            for r in rows:
+                d = dict(r)
+                d["pinned"] = bool(d["pinned"])
+                d["archived"] = bool(d["archived"])
+                ht = str(d.pop("hit_text", None) or "")
+                snippet = ""
+                if ht:
+                    pos = ht.lower().find(ql)
+                    if pos >= 0:
+                        lo = max(0, pos - 35)
+                        hi = min(len(ht), pos + len(q) + 65)
+                        snippet = ("…" if lo > 0 else "") + ht[lo:hi].replace("\n", " ") + ("…" if hi < len(ht) else "")
+                d["snippet"] = snippet
+                out.append(d)
+            return out
 
     def get(self, chat_id: str, owner: str | None = None) -> dict | None:
         with self._conn() as conn:
@@ -394,6 +505,63 @@ class FlagStore:
         """Delete every flag owned by `owner` — user deletion."""
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM flag WHERE owner=?", (owner,))
+            return cur.rowcount
+
+
+class FeedbackStore:
+    """Per-message thumbs up/down feedback stored in chats.db (owner-scoped)."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._store_ready = False
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._conn() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS feedback(
+                    run_id TEXT NOT NULL,
+                    owner TEXT NOT NULL,
+                    rating TEXT NOT NULL,
+                    note TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, owner)
+                );
+            """)
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        if not self._store_ready:
+            conn.execute("PRAGMA journal_mode=WAL")
+            ensure_private_store(self.db_path)
+            self._store_ready = True
+        return conn
+
+    def set_rating(self, run_id: str, owner: str, rating: str,
+                   note: str = "") -> dict:
+        clean = (rating or "").strip().lower()
+        with self._conn() as conn:
+            if not clean:
+                conn.execute("DELETE FROM feedback WHERE run_id=? AND owner=?",
+                             (run_id, owner))
+                return {"run_id": run_id, "rating": ""}
+            now = _now()
+            conn.execute(
+                "INSERT INTO feedback(run_id, owner, rating, note, created_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(run_id, owner) DO UPDATE SET "
+                "rating=excluded.rating, note=excluded.note, created_at=excluded.created_at",
+                (run_id, owner, clean, (note or "").strip()[:500], now))
+            return {"run_id": run_id, "rating": clean, "created_at": now}
+
+    def list_for_owner(self, owner: str, limit: int = 200) -> dict[str, str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT run_id, rating FROM feedback WHERE owner=? "
+                "ORDER BY created_at DESC LIMIT ?", (owner, limit)).fetchall()
+            return {str(r["run_id"]): str(r["rating"]) for r in rows}
+
+    def delete_owner(self, owner: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM feedback WHERE owner=?", (owner,))
             return cur.rowcount
 
 

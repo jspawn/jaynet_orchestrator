@@ -25,6 +25,9 @@ class ChatRequest(BaseModel):
     project_id: str | None = None           # work inside this project's files
     conversation_id: str | None = None       # stable chat id -> per-chat scratch work_root
     mode: str = "orch"                       # orch | chat (local-chat conversational mode)
+    temporary: bool = False                  # incognito turn: blocks memory writes
+    disabled_tools: list[str] | None = None  # per-chat tighten-only tool disables (supports ns.*)
+    persona: str | None = None               # owner's saved persona slug
 
 
 class PrewarmRequest(BaseModel):

@@ -35,6 +35,10 @@ _META = """`/` commands (answered directly — no agent loop; `/compact`, `/wgs`
 - `/charter [note]` — charter interview for the active project: one question
   at a time, answers compiled into the project wiki's first pages
   (overview, goals, constraints, glossary, decisions)
+- `/skill <name> [request]` — force-load a personal or built-in skill for this
+  turn (and follow it)
+- `/chain <name> <input>` — run a personal or built-in multi-step chain with
+  the given input
 - `/<tool> [args]` — run one tool directly, e.g. `/model.list`, `/gpu.status`,
   `/fs.read path=notes.md`. Args as `key=value` pairs or a JSON object;
   a single bare value maps to the tool's one required argument."""
@@ -73,6 +77,10 @@ _HELP_TOPICS = {
                "into the active project's wiki as its charter pages "
                "(overview, goals, constraints, glossary, decisions). Needs an "
                "active project.",
+    "skill": "**`/skill <name> [request]`** — force-load a personal or built-in "
+             "skill (`skill.load`) for this turn and follow it.",
+    "chain": "**`/chain <name> <input>`** — run a personal or built-in chain "
+             "directly (shorthand for `/chain.run name=<name> input=<input>`).",
     "goal": "**`/goal <objective> [| done when: <criterion>]`** — a standing "
             "objective the orchestrator pursues across multiple runs until the "
             "criterion is verifiably met (`goal.complete`, double-checked by a "
@@ -203,6 +211,51 @@ def _format_result(res: ToolResult, cap: int = 6000) -> str:
     return f"```json\n{body}\n```"
 
 
+async def _run_chain_slash(rest: str, registry, ctx: ToolContext, confirm,
+                           disabled: set[str] | None) -> str:
+    """/chain <name> <input> — run a chain and render its final markdown output."""
+    from runtime import paths
+    from tools.chain import engine as chain_engine
+
+    parts = (rest or "").strip().split(None, 1)
+    user_dir = paths.user_chains_dir(getattr(ctx, "owner", None))
+    if not parts:
+        chains = chain_engine.list_chains(ctx.config, user_dir=user_dir)
+        if not chains:
+            return "No chains available yet. Create one in **Library → + Chain**."
+        lines = ["**Available chains** (run with `/chain <name> <input>`):"]
+        for c in chains:
+            tag = " *(yours)*" if c.get("origin") == "user" else ""
+            lines.append(f"- **`{c['name']}`**{tag} — {c.get('description') or '(no description)'}")
+        return "\n".join(lines)
+    cname = parts[0].strip()
+    cinput = parts[1].strip() if len(parts) > 1 else ""
+    if not cinput:
+        return f"Usage: `/chain {cname} <input>` — provide the input text for `{cname}`."
+    if disabled and "chain.run" in disabled:
+        return "**refused** — `chain.run` is disabled on this box or for this account."
+    tool = registry.get("chain.run")
+    if tool is None:
+        return "**error** — `chain.run` tool is not registered."
+    args = {"name": cname, "input": cinput}
+    if tool.needs_confirmation(args, ctx):
+        approved = await confirm("chain.run", args) if confirm else False
+        if not approved:
+            return f"declined — chain `{cname}` was not run."
+    try:
+        res = await tool.execute(args, ctx)
+    except Exception as e:
+        return f"**error** — {type(e).__name__}: {e}"
+    if res.status != "ok":
+        return f"**error** — {res.error}"
+    out = res.result if isinstance(res.result, dict) else {}
+    text = str(out.get("output") or "").strip()
+    steps = out.get("steps") or []
+    trail = " → ".join(str(st.get("id") or "?") for st in steps)
+    footer = f"\n\n---\n*Chain `{cname}` completed ({len(steps)} step(s): {trail}).*" if steps else ""
+    return (text or "(chain returned empty output)") + footer
+
+
 async def run_slash(command: str, registry, ctx: ToolContext, confirm=None,
                     disabled: set[str] | None = None) -> str:
     """Execute one slash command line, returning the markdown to render.
@@ -212,6 +265,8 @@ async def run_slash(command: str, registry, ctx: ToolContext, confirm=None,
     enforces it HERE, same as the admin-only boundary below."""
     head, _, rest = command.strip().partition(" ")
     name = head[1:]
+    if name == "chain":
+        return await _run_chain_slash(rest, registry, ctx, confirm, disabled)
     if name == "help":
         topic = rest.strip()
         if not topic:

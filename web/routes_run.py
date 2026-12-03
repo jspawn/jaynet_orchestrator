@@ -104,6 +104,109 @@ def _named_skill_system(message: str, names) -> str | None:
             "for the rest of this conversation.")
 
 
+def _owner_skills(runtime, owner: str | None) -> dict[str, dict]:
+    """Model-facing layered skills for `owner` (runtime catalog + user layer)."""
+    from runtime import paths as _paths
+    from runtime.skills import discover_skills, discover_skills_layered_cached
+    base_rt = getattr(runtime, "skills", None)
+    if isinstance(base_rt, dict) and base_rt:
+        skills = {n: dict(s) for n, s in base_rt.items() if not s.get("draft")}
+    else:
+        sk_dir = (runtime.config.get("skills") or {}).get("dir") or str(_paths.SKILLS_DIR)
+        skills = dict(discover_skills_layered_cached(sk_dir, _paths.CUSTOM_SKILLS_DIR))
+    udir = _paths.user_skills_dir(owner)
+    if udir is not None and udir.is_dir():
+        for n, s in discover_skills(udir).items():
+            if not s.get("draft"):
+                skills[n] = {**s, "origin": "user"}
+    return dict(sorted(skills.items()))
+
+
+def _expand_disabled_patterns(patterns: list[str] | None, registry) -> set[str]:
+    """Expand per-chat tighten-only tool disables (exact names or `ns.*`)."""
+    if not patterns:
+        return set()
+    all_names = [t.name for t in registry.all()]
+    out: set[str] = set()
+    for pat in patterns:
+        p = str(pat or "").strip()
+        if not p:
+            continue
+        if p.endswith(".*"):
+            pref = p[:-1]
+            out.update(n for n in all_names if n.startswith(pref))
+        else:
+            out.add(p)
+    return out
+
+
+def _apply_persona(owner: str | None, persona_name: str | None, runtime, *,
+                   extra_system: str | None, model_override: str | None,
+                   req_tools: list | None) -> tuple[str | None, str | None, list | None]:
+    """Overlay an owner's saved persona (instructions, pinned skills, local
+    model, optional tool narrowing) without ever expanding permissions."""
+    if not persona_name or not owner:
+        return extra_system, model_override, req_tools
+    from runtime import user_library as ulib
+    per = ulib.get_persona(owner, persona_name)
+    if not per:
+        return extra_system, model_override, req_tools
+    blocks: list[str] = []
+    if extra_system:
+        blocks.append(extra_system.strip())
+    p_lines = [f"— Active persona: {per.get('title') or per['name']} —"]
+    if per.get("instructions"):
+        p_lines.append(str(per["instructions"]).strip())
+    if per.get("skills"):
+        sk_list = ", ".join(f'"{s}"' for s in per["skills"])
+        p_lines.append(f"Preferred skills for this persona (load with skill.load as needed): {sk_list}.")
+    blocks.append("\n".join(p_lines))
+    new_extra = "\n\n".join(blocks)
+    new_model = model_override
+    if not new_model and per.get("model"):
+        pm = str(per["model"]).strip()
+        presets = (runtime.config.get("models") or {}).get("presets") or {}
+        if pm in presets and presets[pm].get("alias"):
+            new_model = str(presets[pm]["alias"])
+        elif pm.startswith("local-"):
+            new_model = pm
+    new_tools = req_tools
+    if per.get("tools"):
+        pt = [str(t) for t in per["tools"]]
+        new_tools = pt if new_tools is None else [t for t in new_tools if t in pt]
+    return new_extra, new_model, new_tools
+
+
+def _prepare_skill_slash(req: ChatRequest, runtime,
+                         owner: str | None) -> tuple[str | None, str | None]:
+    """Handle `/skill <name> [prompt]`: returns `(fast_reply, extra_system)`."""
+    raw = req.message.strip()
+    if raw != "/skill" and not raw.startswith("/skill "):
+        return None, None
+    skills = _owner_skills(runtime, owner)
+    rest = raw[len("/skill"):].strip()
+    if not rest:
+        if not skills:
+            return "No skills available yet. Create one in **Library → + Skill**.", None
+        lines = ["**Available skills** (run with `/skill <name> <request>`):"]
+        for n, s in skills.items():
+            tag = " *(yours)*" if s.get("origin") == "user" else ""
+            lines.append(f"- **`{n}`**{tag} — {s.get('description') or ''}")
+        return "\n".join(lines), None
+    parts = rest.split(None, 1)
+    name = parts[0].strip()
+    if name not in skills:
+        avail = ", ".join(f"`{n}`" for n in sorted(skills)) or "(none)"
+        return f"Unknown skill `{name}`. Available: {avail}", None
+    req.message = (parts[1].strip() if len(parts) > 1 else
+                   f"Apply the {name} skill to help me.")
+    return None, (
+        f"\n\n— Skill pinned (/skill {name}) —\n"
+        f"The user explicitly selected the skill \"{name}\": load it NOW via "
+        f"skill.load name=\"{name}\" before anything else and follow it for "
+        "this turn.")
+
+
 async def _selftest_prepare(run_id: str, req: ChatRequest, *, runtime, owner,
                             fast_reply, tasks, run_owner, cleanup_task):
     """Return (handled, extra_system); valid scopes rewrite the agent request."""
@@ -639,7 +742,10 @@ def register(app, s):
                                 extra_roots: list | None = None,
                                 images: list | None = None,
                                 run_overrides_extra: dict | None = None,
-                                model_override: str | None = None):
+                                model_override: str | None = None,
+                                temporary: bool = False,
+                                req_disabled_tools: list[str] | None = None,
+                                persona: str | None = None):
         """Launch one agent run with the full web-layer governance: global /
         per-user / per-request budget layering (tighten-only), the /imp brain
         override, global tool toggles, and the bus event wiring. Both /api/chat
@@ -658,8 +764,17 @@ def register(app, s):
         # here, server-side, before the run is launched.
         is_admin = (username == "_token"
                     or bool((users.get(username) or {}).get("is_admin")))
+        extra_system, model_override, req_tools = _apply_persona(
+            owner, persona, runtime,
+            extra_system=extra_system, model_override=model_override,
+            req_tools=req_tools)
         auto_confirm = bool(auto_confirm) and is_admin
         allow, disabled = prewarmer.tool_request(username, is_admin, req_tools)
+        if temporary:
+            disabled = set(disabled) | {"memory.append", "memory.delete"}
+        if req_disabled_tools:
+            disabled = set(disabled) | _expand_disabled_patterns(
+                req_disabled_tools, runtime.registry)
 
         # One-shot impersonator notice (dead-slot auto-clear, see below). Injected
         # just after run_start with a fractional seq: the bus buffer keeps
@@ -728,6 +843,15 @@ def register(app, s):
               # Per-user timezone for the system-prompt datetime; "" → config.
               "timezone": ("" if username == "_token"
                            else users.get_timezone(username)) or None}
+        if username != "_token":
+            _ui = users.get_custom_instructions(username)
+            if _ui.get("about") or _ui.get("style"):
+                ro["user_instructions"] = _ui
+        if project_id:
+            _pmeta = PJ.read_meta(projects_dir, owner, os.path.basename(project_id))
+            _pi = str((_pmeta or {}).get("instructions") or "").strip()
+            if _pi:
+                ro["project_instructions"] = _pi
         # Absent means "resolve the active preset's context". An explicit zero
         # remains the supported way to disable the pressure guard.
         if imp_ctxguard is not None:
@@ -1053,6 +1177,16 @@ def register(app, s):
         if req.attachments:
             extra_roots = (extra_roots or []) + [str(_owner_dir(request))]
 
+        _sk_reply, _sk_extra = _prepare_skill_slash(req, runtime, _owner(request))
+        if _sk_reply is not None:
+            task = asyncio.create_task(_fast_reply(run_id, _sk_reply, _owner(request)))
+            tasks[run_id] = task
+            run_owner[run_id] = _owner(request)
+            task.add_done_callback(_cleanup_task(run_id))
+            return {"run_id": run_id}
+        if _sk_extra is not None:
+            extra_system = _sk_extra
+
         # ---- Skill named in plain text: pin the load mechanically ----
         # The brain can ignore both the user's "use the X skill" and the
         # prompt's "Named skill? Load it." directive (seen live: j-space-loop
@@ -1063,7 +1197,7 @@ def register(app, s):
         # theirs (extra_system set), so they skip this.
         if extra_system is None and not req.message.strip().startswith("/"):
             extra_system = _named_skill_system(
-                req.message, (getattr(runtime, "skills", None) or {}).keys())
+                req.message, _owner_skills(runtime, _owner(request)).keys())
 
         # ---- Slash commands: /goal, /imp, /compact, /help, /<tool> — no agent loop ----
         _sl = req.message.strip()
@@ -1154,7 +1288,10 @@ def register(app, s):
                    "architect_mode": req.architect_mode},
             extra_system=extra_system, extra_roots=extra_roots, images=images,
             run_overrides_extra=extra_ro,
-            model_override=chat_model_override)
+            model_override=chat_model_override,
+            temporary=req.temporary,
+            req_disabled_tools=req.disabled_tools,
+            persona=req.persona)
         return {"run_id": run_id}
 
     # ---- voice channel (native/voice clients; server-managed conversation) ----
@@ -1345,11 +1482,29 @@ def register(app, s):
                 "parameters": getattr(t, "parameters", {}) or {},
                 "enabled": t.name not in disabled,
             })
+        owner = _owner(request)
+        skills_map = _owner_skills(runtime, owner)
         skill_rows = [
-            {"name": name, "description": str(meta.get("description") or "")}
-            for name, meta in sorted((getattr(runtime, "skills", None) or {}).items())
+            {"name": name, "description": str(meta.get("description") or ""),
+             "origin": str(meta.get("origin") or "builtin")}
+            for name, meta in sorted(skills_map.items())
         ]
-        return {"tools": out, "skills": skill_rows}
+        from runtime import paths as _paths
+        from runtime import user_library as _ulib
+        from tools.chain import engine as _chain_engine
+        chain_rows = [
+            {"name": c["name"], "description": str(c.get("description") or ""),
+             "origin": str(c.get("origin") or "builtin"),
+             "steps": int(c.get("steps") or 0)}
+            for c in _chain_engine.list_chains(
+                runtime.config, user_dir=_paths.user_chains_dir(owner))
+            if "error" not in c
+        ]
+        return {
+            "tools": out, "skills": skill_rows, "chains": chain_rows,
+            "prompts": _ulib.list_prompts(owner),
+            "personas": _ulib.list_personas(owner),
+        }
 
 
 # "create a project [called X]" spoken to the voice channel. Anchored so it

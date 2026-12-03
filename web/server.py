@@ -51,6 +51,7 @@ from web import (
     routes_chats,
     routes_connectors,
     routes_eval,
+    routes_openai,
     routes_pages,
     routes_plugins,
     routes_procs,
@@ -59,6 +60,8 @@ from web import (
     routes_schedules,
     routes_studio,
     routes_uploads,
+    routes_user,
+    routes_user_extra,
 )
 from web.auth import LoginThrottle, UserStore, read_session, resolve_secret
 from web.ctx import _BUDGET_KEYS, _COOKIE, _MAX_INLINE_CHARS, BodyTooLarge, _classify, _safe_name
@@ -757,7 +760,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
                     if u:
                         user = u
         if user is None:
-            if path.startswith("/api/"):
+            if path.startswith(("/api/", "/v1/")):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401)
             return RedirectResponse("/login", status_code=302)
         if (path == "/admin" or path.startswith(("/admin/", "/api/admin"))) \
@@ -779,7 +782,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
     def _body_limit(path: str) -> int:
         if path == "/api/stt":
             return 25 * 1024 * 1024 + 1024 * 1024  # audio + multipart overhead
-        if path == "/api/upload":
+        if path in ("/api/upload", "/api/user/rag/index"):
             return _max_upload
         if path == "/api/admin/restore":
             return _max_restore + 1024 * 1024
@@ -794,10 +797,13 @@ def create_app(config_path: str | None = None) -> FastAPI:
 
     # Route modules, registered in the original create_app section order.
     routes_pages.register(app, state)        # pages, auth API, 2fa, account
+    routes_user.register(app, state)         # /api/user/* (personal skills, chains, memory) + instructions
+    routes_user_extra.register(app, state)   # /api/user/{rag,schedules,prompts,personas,mcp} + /api/chat/model
     routes_uploads.register(app, state)      # uploads + run-output downloads
     routes_projects.register(app, state)     # projects + per-chat scratch
     routes_run.register(app, state)          # quick-reply, slash, launcher, /goal, chat/stream, voice, tools
     routes_api_v1.register(app, state)       # /api/v1/* versioned protocol surface (after routes_run: reuses its state)
+    routes_openai.register(app, state)       # /v1/models & /v1/chat/completions OpenAI-compatible surface
     routes_chats.register(app, state)        # saved chats, current chat, flags
     routes_admin.register(app, state)        # /api/admin/*
     routes_studio.register(app, state)       # /api/admin/studio/*
