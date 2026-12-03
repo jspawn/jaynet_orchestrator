@@ -3840,4 +3840,63 @@ init();
   apply();
 })();
 
+/* Mobile visual-viewport & virtual-keyboard sync:
+   On iOS Safari (and browsers ignoring interactive-widget=resizes-content),
+   100dvh stays full-height behind the on-screen keyboard. Pin body to the
+   actual visualViewport box, toggle body.kb-open to trim non-essential chrome,
+   and keep the latest chat lines visible above the composer. */
+(function(){
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  let baseH = window.innerHeight;
+  function syncViewport(){
+    if(!isNarrow()){
+      root.style.removeProperty("--vvh");
+      root.style.removeProperty("--vvt");
+      document.body.classList.remove("kb-open");
+      return;
+    }
+    const h = vv ? vv.height : window.innerHeight;
+    const t = vv ? vv.offsetTop : 0;
+    const ae = document.activeElement;
+    const editing = !!(ae && (ae.id === "input" || ae.isContentEditable
+      || ae.tagName === "INPUT" || ae.tagName === "TEXTAREA"));
+    if(!editing && h > baseH) baseH = h;
+    if(window.innerHeight > baseH) baseH = window.innerHeight;
+    const kbOpen = (baseH - h > 110) || (window.innerHeight - h > 110);
+    root.style.setProperty("--vvh", Math.round(h) + "px");
+    root.style.setProperty("--vvt", Math.round(t) + "px");
+    document.body.classList.toggle("kb-open", kbOpen);
+    if(kbOpen){
+      if(window.scrollY !== 0) window.scrollTo(0, 0);
+      if(stickBottom && log) log.scrollTop = log.scrollHeight;
+    }
+  }
+  if(vv){
+    vv.addEventListener("resize", syncViewport);
+    vv.addEventListener("scroll", syncViewport);
+  }
+  window.addEventListener("resize", ()=>{
+    if(!document.body.classList.contains("kb-open")) baseH = window.innerHeight;
+    syncViewport();
+  });
+  window.addEventListener("orientationchange", ()=>{
+    setTimeout(()=>{ baseH = window.innerHeight; syncViewport(); }, 250);
+  });
+  document.addEventListener("focusin", e=>{
+    if(!isNarrow()) return;
+    const el = e.target;
+    if(el && (el.id === "input" || el.isContentEditable
+        || el.tagName === "INPUT" || el.tagName === "TEXTAREA")){
+      setTimeout(syncViewport, 80);
+      setTimeout(syncViewport, 300);
+    }
+  });
+  document.addEventListener("focusout", ()=>{
+    if(!isNarrow()) return;
+    setTimeout(syncViewport, 120);
+  });
+  syncViewport();
+})();
+
 

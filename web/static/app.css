@@ -496,7 +496,7 @@
   textarea:focus{outline:0;border-color:var(--accent);box-shadow:var(--ring)}
   /* rich composer: contenteditable that shows live Markdown styling while its
      text content stays the raw Markdown source (so the model gets exactly that). */
-  #input{flex:1;background:var(--panel2);color:var(--fg);border:1px solid var(--border);
+  #input{flex:1;min-width:0;background:var(--panel2);color:var(--fg);border:1px solid var(--border);
     border-radius:var(--r-sm);padding:10px 12px;font:inherit;min-height:44px;max-height:300px;
     overflow-y:auto;transition:border-color var(--tr),box-shadow var(--tr);
     white-space:pre-wrap;overflow-wrap:anywhere;outline:0;cursor:text}
@@ -861,8 +861,8 @@
     .calls{margin-left:16px}              /* 30px indent eats too much phone width */
   }
   @media (max-width:560px){
-    form{padding:10px;gap:6px}
-    button.send{padding:0 14px}
+    form{padding:5px 6px;gap:4px;margin:0 6px 6px}
+    button.send{padding:0}
   }
   @media (prefers-reduced-motion:reduce){
     *{transition:none !important;animation:none !important}
@@ -1276,3 +1276,61 @@ body.light .ab-hl code .tok-num{color:#b3541e}
 body.light.nerd #log{background:rgba(255,255,255,.6)}
 body.light.nerd #chips{background:rgba(255,255,255,.6)}
 body.light.nerd form{background:rgba(255,255,255,.55)}
+
+/* ---------- mobile viewport, iOS zoom prevention & virtual-keyboard layout ---------- */
+@media (max-width:900px){
+  html{overflow:hidden}
+  body{position:fixed;top:var(--vvt,0px);left:0;right:0;width:100%;
+    height:var(--vvh,100dvh);overflow:hidden;
+    padding-bottom:env(safe-area-inset-bottom,0px)}
+  /* Keep header single-row and compact so it never eats vertical height */
+  header{flex-wrap:nowrap;min-height:44px;padding:5px 8px;gap:6px}
+  header .icon-btn{padding:5px 7px;font-size:15px}
+  .proj-chip{max-width:96px;padding:3px 7px;font-size:11px;gap:4px}
+  .mode-btn{padding:3px 7px;font-size:10.5px}
+  /* Sidebar drawer tracks the visual viewport above any open keyboard */
+  #sidebar,#toolbar,#projbar{top:var(--vvt,0px);bottom:auto;height:var(--vvh,100dvh);
+    width:min(86vw,330px)}
+  .proj-head{padding:6px 8px;gap:5px}
+  .side-tabs{padding:5px 8px 3px}
+  .chat-filter-wrap{padding:5px 8px 3px}
+  .model-pick-foot{padding:6px 8px 3px}
+  .models-foot{padding:5px 8px;gap:3px}
+  /* Compact chat column & composer (also overrides nerd mode's 25px side padding) */
+  #log{padding:10px;gap:10px}
+  body.nerd #log{padding-left:12px;padding-right:12px}
+  body.nerd #chips,body.nerd #queue{padding-left:10px;padding-right:10px}
+  form{margin:0 6px 6px;padding:5px 6px;gap:4px;border-radius:12px}
+  body.nerd form{margin:0;padding:5px 8px;border-radius:0}
+  #input{min-height:36px;max-height:26dvh;padding:6px 10px;font-size:15px;line-height:1.35}
+  /* iOS Safari auto-zooms the whole viewport when focusing any control <16px */
+  @supports (-webkit-touch-callout:none){
+    #input,textarea,input[type=search],input[type=text],select{font-size:16px}
+  }
+  button.attach,.qs-btn{height:34px;padding:0 5px}
+  button.send{width:34px;height:34px;padding:0}
+  button.send .i-send svg{width:20px;height:20px}
+  .busy{height:34px}
+  .footbar .disclaimer{padding:2px 8px;font-size:10px}
+  .ctx-meter{right:8px;font-size:10px}
+  body.nerd .ctx-meter{right:8px}
+  .jump-bottom{right:10px;bottom:64px;width:30px;height:30px}
+  .qs-pop{width:min(302px,calc(100vw - 20px));max-height:min(55dvh,420px)}
+  .chat-menu-pop{max-width:calc(100vw - 20px)}
+  .slash-pop{max-height:min(35dvh,210px);left:4px;right:4px}
+  #artifactPane{top:calc(var(--vvt,0px) + 44px);bottom:auto;
+    height:calc(var(--vvh,100dvh) - 44px)}
+  /* Virtual keyboard open: shed non-essential chrome so messages + input stay visible */
+  body.kb-open{padding-bottom:0}
+  body.kb-open header{min-height:36px;padding:3px 8px;gap:4px}
+  body.kb-open header .proj-chip{display:none}
+  body.kb-open .footbar{display:none}
+  body.kb-open form{margin:0 4px 4px;padding:4px 5px}
+  body.kb-open.nerd form{margin:0;padding:4px 8px}
+  body.kb-open #input{max-height:84px}
+  body.kb-open #log{padding:8px 10px;gap:8px}
+  body.kb-open .slash-pop{max-height:130px}
+  body.kb-open .jump-bottom{bottom:52px}
+  body.kb-open #sidebar .model-pick-foot,
+  body.kb-open #sidebar .models-foot{display:none}
+}
