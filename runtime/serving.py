@@ -131,7 +131,10 @@ def list_servers(state_dir: str | Path) -> list[dict]:
 
 
 def taken_ports(state_dir: str | Path) -> set[int]:
-    return {int(e["port"]) for e in list_servers(state_dir) if e.get("port")}
+    """Ports held by currently-alive serve-managed servers (ignores stale
+    server.json entries whose processes exited across a web restart)."""
+    return {int(e["port"]) for e in list_servers(state_dir)
+            if e.get("port") and pid_alive(e.get("pid"))}
 
 
 # ----------------------------- ports & vram -----------------------------------

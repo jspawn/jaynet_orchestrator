@@ -31,10 +31,11 @@ final synthesis, and use the swarm for the parallel **map** phase.
 1. **Make every slice atomic and standalone:** children see none of your
    conversation. Include the exact file path / URL / text and exact output
    format in each element of `tasks` (up to 32 per call).
-2. **Restrict `tools` to the bare minimum (0–3 tools):** e.g. `["fs.read"]` for
-   local file extraction, `["web.fetch"]` for URL extraction, or `[]` for pure
-   text classification/extraction. Narrow toolsets keep small workers fast and
-   prevent tool-call drift.
+2. **Restrict `tools` to the bare minimum (0–3 tools):** omitting `tools` with
+   `strength="swarm"` defaults to `[]` (tool-free reasoning/map workers — skips
+   the 120+ tool schemas so small workers stay fast and within per-slot
+   context). Pass only the specific tools needed (e.g. `["fs.read"]` or
+   `["web.fetch"]`) when workers actually need to call tools.
 3. **Set a tight per-child `budget`:** e.g. `{"max_iterations": 4}` for simple
    read-and-extract slices.
 4. **Verify and reduce:** treat swarm outputs as draft extracts — spot-check

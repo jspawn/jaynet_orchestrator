@@ -320,3 +320,63 @@ def test_swarm_profile_concurrency_and_litellm_render(tmp_path):
     assert rt._model_sem("local-preset-swarm-voltron")._value == 5
     assert rt._model_sem("local-preset-swarm-voltron-r1")._value == 5
     assert rt._model_sem("local-swarm")._value == 5
+
+
+def test_taken_ports_ignores_dead_pids(tmp_path):
+    """Stale server.json files left behind after a web restart (dead PIDs) must
+    not reserve ports or block swarm replicas from reclaiming :8083/:8084."""
+    import os
+
+    from runtime import serving as S
+
+    state_dir = tmp_path / "serve"
+    # Dead PID (guaranteed non-existent large PID)
+    S.write_server(state_dir, {"name": "stale-swarm", "port": 8083, "pid": 99999999})
+    # Live PID (current process)
+    S.write_server(state_dir, {"name": "live-swarm", "port": 8084, "pid": os.getpid()})
+    assert S.taken_ports(state_dir) == {8084}
+
+
+def test_swarm_fanout_defaults_to_tool_free_workers(monkeypatch):
+    """strength='swarm' defaults to tools=[] when omitted (avoiding 32k tokens
+    of tool schemas on small workers) while honoring explicit tools=[...]."""
+    from unittest.mock import AsyncMock
+
+    import tools.model.catalog as mc
+
+    seen_tools: list = []
+
+    async def fake_spawn(task, *, tools=None, model=None, name=None,
+                         budget=None, **_kw):
+        seen_tools.append(tools)
+        return {"status": "ok", "answer": "ok", "run_id": name,
+                "files_changed": []}
+
+    monkeypatch.setattr(mc, "strength_plans", AsyncMock(return_value=[
+        {"preset": "swarm-v", "alias": "local-swarm", "mode": "live",
+         "target": "local-preset-swarm-v", "allround": False, "brain": False},
+    ]))
+    monkeypatch.setattr(mc, "live_swarm_replicas", AsyncMock(return_value=[
+        {"idx": 0, "port": 8083, "target": "local-preset-swarm-v",
+         "preset": "swarm-v"},
+    ]))
+    monkeypatch.setattr(mc, "live_strength_fallbacks", AsyncMock(return_value=[]))
+    cfg = {"models": {"presets": {
+        "swarm-v": {"alias": "local-swarm", "port": 8083, "strengths": ["swarm"],
+                    "profile": {"concurrency": 5, "max_replicas": 2}},
+    }}}
+    ctx = ToolContext(request_id="t", is_admin=True, config=cfg,
+                      budget=None, spawn=fake_spawn)
+
+    # Omitted tools on strength="swarm" -> []
+    r1 = asyncio.run(AgentFanout().execute(
+        {"tasks": ["q1", "q2"], "strength": "swarm"}, ctx))
+    assert r1.status == "ok"
+    assert seen_tools == [[], []]
+
+    # Explicit tools on strength="swarm" -> forwarded verbatim
+    seen_tools.clear()
+    r2 = asyncio.run(AgentFanout().execute(
+        {"tasks": ["q1"], "strength": "swarm", "tools": ["fs.read"]}, ctx))
+    assert r2.status == "ok"
+    assert seen_tools == [["fs.read"]]

@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.59.3 — 2026-12-03
+
+- **Swarm port reclamation & tool-free worker defaults (`runtime/serving.py`,
+  `runtime/spawn_service.py`, `tools/agent/fanout.py`, `skills/swarm/SKILL.md`):**
+  - `serving.taken_ports()` now ignores stale `server.json` entries whose PIDs
+    are no longer alive (e.g. after a `jaynet-web` restart), allowing
+    `plan_swarm_placements()` to reclaim `:8083` / `:8084` and boot the full
+    4-replica pool across GPUs.
+  - `spawn_service` now accepts an explicit empty `tools=[]` allowlist for
+    tool-free reasoning/map workers (while still rejecting non-empty requests
+    whose intersection with permitted tools is empty), and
+    `agent.fanout(strength="swarm")` defaults to `tools=[]` when omitted —
+    avoiding ~32k tokens of tool schemas per small worker while still honoring
+    explicit `tools=[...]` when passed.
+
 ## 1.59.2 — 2026-12-03
 
 - **Swarm Web GUI — Admin & Chat (`web/routes_procs.py`, `web/routes_pages.py`,

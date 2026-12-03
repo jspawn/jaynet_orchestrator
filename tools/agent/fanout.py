@@ -243,8 +243,12 @@ class AgentFanout(Tool):
                 "tools": {
                     "type": "array", "items": {"type": "string"},
                     "description": "Restrict EVERY child to these tool names "
-                                   "(a subset of your own). Omit to give each "
-                                   "child everything you can use.",
+                                   "(a subset of your own). For strength='swarm', "
+                                   "omit for fast tool-free reasoning/map workers "
+                                   "(defaults to []); pass specific tools only "
+                                   "when workers must read files or call APIs. "
+                                   "For non-swarm fan-outs, omit to inherit your "
+                                   "tools.",
                 },
                 "model": {
                     "type": "string",
@@ -337,6 +341,12 @@ class AgentFanout(Tool):
             worker_base = _worker_prompt.resolve(strength, ctx.config)
 
         base = (args.get("name") or "fanout").strip() or "fanout"
+        child_tools = args.get("tools")
+        if child_tools is None and strength == _SWARM_STRENGTH:
+            # Small swarm workers (e.g. 1.7B sharing ctx across parallel slots)
+            # do fast map-reduce reasoning/extraction — omit the 122-tool
+            # schema dump (~32k tokens) unless the caller passes `tools=[...]`.
+            child_tools = []
 
         async def one(i: int, task: str) -> dict:
             entry = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
@@ -345,7 +355,7 @@ class AgentFanout(Tool):
             try:
                 child = await ctx.spawn(
                     task,
-                    tools=args.get("tools"),
+                    tools=child_tools,
                     model=tgt,
                     name=entry["name"],
                     budget=args.get("budget"),

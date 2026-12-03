@@ -233,9 +233,11 @@ class SpawnService:
                 child_tools = list(rs.allowed)
             else:
                 child_tools = [t for t in child_tools if t in child_allowed]
-        if tools is not None and not child_tools:
-            # An explicit request that intersects to NOTHING must not silently
-            # run with a broader (or auto-selected) toolset.
+        if tools and not child_tools:
+            # A non-empty explicit request that intersects to NOTHING must not
+            # silently run with a broader (or auto-selected) toolset. An
+            # explicit empty list (`tools=[]`) is intentional: a tool-free
+            # reasoning/map worker (e.g. small swarm workers).
             permitted = child_ceiling if child_ceiling is not None else rs.allowed
             return {"status": "error", "answer": "",
                     "error": f"none of the requested tools {tools} are "

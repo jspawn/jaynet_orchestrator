@@ -341,6 +341,22 @@ def test_spawn_rejects_request_outside_parent_tools():
     assert "agent.spawn" in tool_msg["error"] and "fs.read" in tool_msg["error"]
 
 
+def test_spawn_allows_explicit_empty_tools_list():
+    """Explicit tools=[] requests a tool-free reasoning/map worker (e.g. swarm)
+    rather than failing as an empty allowlist intersection."""
+    captured = {}
+
+    async def child(msg, **kw):
+        captured.update(kw)
+        return {"status": "ok", "answer": "pure", "run_id": "s", "budget": {}}
+    rt, _ = _spawn_rt(
+        [_tc("agent.spawn", json.dumps({"task": "t", "tools": []})),
+         _final("done")], child)
+    out = asyncio.run(rt.run("delegate", tools=["agent.spawn", "fs.read"]))
+    assert out["status"] == "ok"
+    assert captured["tools"] == []
+
+
 def test_spawn_no_request_inherits_parent_tools_and_disabled():
     captured = {}
 
