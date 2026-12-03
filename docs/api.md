@@ -47,7 +47,7 @@ Errors: `401` missing/invalid token · `404` unknown run · `422` invalid body.
 ```
 
 (`version` is `runtime.__version__`; `tools` counts the registered core tools —
-128 on a core-only boot: 122 advertised + 6 hidden legacy aliases. The example shows shapes, not pinned values:
+130 on a core-only boot: 124 advertised + 6 hidden legacy aliases. The example shows shapes, not pinned values:
 two release cuts shipped this block one version behind — audit #24/#25 D1.)
 
 ### `POST /api/chat` — start an agent run (web-UI style, client-managed history)
@@ -211,3 +211,38 @@ aliases.
   `POST /api/v1/runs/{run_id}/approve` and `POST
   /api/v1/runs/{run_id}/answer` — same request bodies as the unversioned
   routes.
+
+## OpenAI-compatible API (`/v1/*`)
+
+For drop-in use with external chat UIs, IDE plugins, and scripts using standard
+OpenAI SDKs (`Authorization: Bearer jn_…` per-user API token):
+
+### `GET /v1/models`
+
+Lists selectable targets for the authenticated user: `jaynet` (default
+orchestrator), `jaynet-chat` (fast chat mode), every configured local preset
+with an alias, and each of the user's personal personas as `persona:<name>`.
+
+### `POST /v1/chat/completions`
+
+```json
+{"model": "jaynet",
+ "messages": [{"role": "user", "content": "Summarize README.md"}],
+ "stream": false, "temperature": 0.6}
+```
+
+- **Targets:** `jaynet` (default brain), `jaynet-chat`, any configured local
+  preset name/alias, or `persona:<name>` (applies that persona's instructions,
+  model, skills, and tool subset). Unrecognized model IDs return `404`
+  (`model_not_found`) rather than falling back silently.
+- **Sync mode (`stream: false`):** Returns an OpenAI `"chat.completion"` JSON
+  object with `choices[0].message.content` and `usage`. Non-`ok` runs return
+  HTTP `500` (or `429` on budget exhaustion) with an OpenAI-shaped `error`
+  payload.
+- **Streaming mode (`stream: true`):** Emits OpenAI `"chat.completion.chunk"`
+  SSE frames ending with `finish_reason: "stop"` and `data: [DONE]`. If a run
+  fails mid-stream, emits `data: {"error": ...}` and closes without claiming
+  `finish_reason: "stop"` or `[DONE]`.
+- Optional sampling overrides: `temperature`, `top_p`, `seed`. Per-user budgets,
+  custom instructions, privacy taint, and tool policies apply identically to
+  web runs.

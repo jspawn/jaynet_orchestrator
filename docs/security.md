@@ -23,10 +23,17 @@ are hidden from tool selection AND refused at dispatch for non-admin accounts
 (including the `/ops.run` slash path, which bypasses the loop); `test.run`
 and `code.deps` are on that list because they execute host shell / install
 arbitrary packages as the service user, and confirmation is not a
-cross-account boundary — the same person approves their own run (the
-`all_owners=true` cross-user read escape on the knowledge stores and the
-`/imp <local preset>` model swap are likewise admin-only, not just
-confirmation-gated);
+cross-account boundary — the same person approves their own run (the `all_owners=true` cross-user read escape on the knowledge stores and
+loading a stopped local preset via `/imp` or `POST /api/chat/model` are
+likewise admin-only, not just confirmation-gated — non-admins can switch to
+already-live local presets or confirmation-gated cloud aliases only); personal
+remote MCP servers (`user_mcp.list` / `user_mcp.call`) are strictly
+owner-scoped, HTTP/HTTPS-only (never stdio), SSRF-checked on every connect,
+private-tainted, and confirmation-gated on every call, while global `mcp.*`
+remains `admin_only`; self-service user schedules stamp `created_by = owner`
+(disabled automatically if `schedules_allowed` is revoked; only explicit
+`created_by = "admin"` entries survive revocation) and enforce per-user account
+budget ceilings (tighten-only);
 Studio-authored `custom.*` tools are arbitrary Python, but the authoring
 routes (`/api/admin/studio`) are admin-gated — at runtime they are as
 trusted as any built-in and stay invocable by all accounts;

@@ -32,9 +32,30 @@ with **Draft with AI**, **Validate**, **Save**:
 4. **Save** — lands in the custom layer; export any row as `.jaypack`, import
    one with **Import .jaypack**.
 
-## The custom layer
+## Personal Library (per-user, non-admin)
 
-Custom artifacts live in `$JAYNET_DATA/custom/{skills,chains,connectors,tools}`
+Signed-in users don't need admin access to customize their own workflow. The
+chat sidebar **Library** tab and **Account → Library** provide zero-YAML visual
+builders scoped strictly to the signed-in account:
+
+- **Personal skills** (`SKILL.md` with visual name/when-to-use/body form +
+  local AI drafting; duplicate any shared skill to customize it, pin from the
+  sidebar, or invoke with `/skill <name>`).
+- **Personal chains** (visual step cards with Prompt/Agent toggle, clickable
+  `{{input}}` / `{{steps.<id>.output}}` chips, and optional raw YAML; invoke
+  with `/chain <name> <input>`).
+- **Prompt templates** (`{{variables}}`, `/prompt <name>`), **Personas /
+  Assistants** (`/persona <name>` or OpenAI API `persona:<name>`), and
+  **personal remote HTTP MCP servers** (SSRF-checked HTTPS/HTTP only, exposed
+  via `user_mcp.list` / confirmation-gated `user_mcp.call`).
+
+Personal artifacts live in `$JAYNET_DATA/user-custom/<owner>/` (included in
+backups and deleted automatically on account removal). Resolution precedence is
+**`user > custom > plugin > builtin`**.
+
+## The custom layer (admin / shared)
+
+Admin-shared custom artifacts live in `$JAYNET_DATA/custom/{skills,chains,connectors,tools}`
 — deliberately *outside* the checkout, so they survive `git pull` deploys and
 backups pick them up ([upgrading.md](upgrading.md)). On name clash, custom
 wins over the built-in of the same name: that's your override mechanism, and

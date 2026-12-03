@@ -5,6 +5,31 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.60.2 — 2026-12-03
+
+- **Mobile viewport & virtual-keyboard layout (`web/static/index.html`,
+  `web/static/app.css`, `web/static/app.js`):**
+  - Added `viewport-fit=cover, interactive-widget=resizes-content` and a live
+    `window.visualViewport` sync (`--vvh` / `--vvt` + `body.kb-open`) so the
+    chat view, header, and composer shrink cleanly above the on-screen keyboard
+    on both iOS Safari and Android Chrome.
+  - Prevented iOS Safari focus auto-zoom via `16px` input sizing under
+    `@supports (-webkit-touch-callout: none)`, locked the mobile header to a
+    compact single row, tightened mobile composer/nerd-mode padding, capped
+    `#input` height while typing, and trimmed non-essential chrome (`footbar`,
+    header chips, sidebar model footer) while the keyboard is open.
+- **Documentation & screenshots (`README.md`, `docs/api.md`, `docs/studio.md`,
+  `docs/code-map.md`, `docs/security.md`, `scripts/screenshot_pages.py`,
+  `screenshots/`):**
+  - Shortened the `README.md` intro to get straight to the core pitch and
+    screenshots, updated tool counts and `v1.60` feature highlights, and
+    documented the OpenAI-compatible `/v1/*` API, Personal Library layer, and
+    `v1.60.1` security boundaries across `docs/`.
+  - Extended `scripts/screenshot_pages.py` to capture the sidebar Library tab,
+    all 8 Account tabs (with privacy redaction), and a fresh 4-worker parallel
+    swarm demo (`chat-delegating.png`, `chat-run.png`, `chat-hero.png`),
+    renewing 38 screenshots in `screenshots/`.
+
 ## 1.60.1 — 2026-12-03
 
 - **Chat header & sidebar ergonomics (`web/static/index.html`, `web/static/app.css`,

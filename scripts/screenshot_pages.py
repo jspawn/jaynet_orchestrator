@@ -29,7 +29,8 @@ VIEWPORT = {"width": 1480, "height": 940}
 # are fine. Keep this list in sync when the GUI grows new data views.
 REDACT_CSS = ".jnredact{filter:blur(7px)!important;opacity:.85;user-select:none!important}"
 CHAT_REDACT = ["#who", "#mmWho", "#chatList .ttl", "#chatList .pbadge",
-               "#projSelect", "#log",
+               "#chatList .cfolder", "#chatList .csnip",
+               "#projSelect", "#projActive .chip-name", "#log",
                # ToDos side panel: item titles/descs/notes are model content
                "#todoPanel .ttitle", "#todoPanel .tdesc", "#todoPanel .tnote"]
 
@@ -98,6 +99,15 @@ ADMIN_SHOTS = [
 ]
 ACCOUNT_REDACT = {
     "usage": ["#who", "#runs tr td:nth-child(6)"],
+    "instructions": ["#who", "#ciAbout", "#ciStyle"],
+    "library": [
+        "#who", "#uPromptRows td", "#uPersonaRows td", "#uMcpRows td",
+        ("text", "#uSkillRows td", r"\bpersonal\b"),
+        ("text", "#uChainRows td", r"\bpersonal\b"),
+    ],
+    "memory": ["#who", "#memList"],
+    "knowledge": ["#who", "#ragCollRows td:nth-child(1)", "#ragSrcRows td:nth-child(1)"],
+    "schedules": ["#who", "#schProj", "#schRows td:nth-child(2)", "#schHistRows td:nth-child(3)"],
     "settings": ["#who"],
     "security": ["#who"],
 }
@@ -149,11 +159,16 @@ def shot(page, out: Path, name: str, full: bool, selectors: list):
     print(f"  {name:28s} redacted {n} element(s)")
 
 
+DEMO_REDACT = ["#who", "#mmWho", "#chatList .ttl", "#chatList .pbadge",
+               "#chatList .cfolder", "#chatList .csnip",
+               "#projSelect", "#projActive .chip-name"]
+
 DEMO_PROMPT = (
-    "This is coding work — use specialist.delegate for it: have the "
-    "specialist write a Python script fib.py in the workspace that prints "
-    "the first 10 Fibonacci numbers with their running sum and run it to "
-    "verify it works. Then show me its output.")
+    "Use agent.fanout with strength=\"swarm\" to analyze these 4 local inference "
+    "engines in parallel (one swarm worker per engine: llama.cpp, vLLM, SGLang, "
+    "Ollama): for each, summarize its core strength and best use case in a few "
+    "words (no web search needed). Then merge all 4 reports into a compact "
+    "Markdown comparison table.")
 
 
 def _http(method: str, url: str, token: str, body=None):
@@ -205,30 +220,37 @@ def demo_chat(page, base: str, token: str, out: Path, prompt: str):
                 card.click()
                 page.wait_for_timeout(400)
                 continue
-            if not shot_taken and page.query_selector(
-                    ".callrow.delegated.agent.run .cractivity .act-line"):
-                page.wait_for_timeout(1500)
+            if not shot_taken and (
+                    page.query_selector(".callrow.swarm-batch.run .sb-workers .callrow")
+                    or page.query_selector(".callrow.delegated.agent.run .cractivity .act-line")):
+                page.wait_for_timeout(800)
+                redact(page, DEMO_REDACT)
                 page.screenshot(path=str(out / "chat-delegating.png"))
-                print("  chat-delegating.png         (in-flight, unblurred)")
+                print("  chat-delegating.png         (in-flight)")
                 shot_taken = True
                 continue
             status = page.text_content("#status") or ""
             if status.startswith("done"):
                 break
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(500)
         else:
             print("  WARN: demo run did not finish within 900s")
         if not shot_taken:
-            print("  note: delegation row never appeared — "
+            print("  note: delegation/swarm row never appeared — "
                   "no in-flight shot")
         page.wait_for_timeout(1200)
-        # expand the delegate's activity feed so the child trace is visible
+        # expand finished swarm batch or delegate activity feed so workers are visible
+        sb = page.query_selector(".callrow.swarm-batch:not(.open) .sb-head")
+        if sb:
+            sb.click()
+            page.wait_for_timeout(400)
         tog = page.query_selector(".callrow.delegated.agent .act-toggle")
         if tog:
             tog.click()
             page.wait_for_timeout(400)
+        redact(page, DEMO_REDACT)
         page.screenshot(path=str(out / "chat-run.png"))
-        print("  chat-run.png                (finished turn, unblurred)")
+        print("  chat-run.png                (finished turn)")
         chat_id = page.evaluate("() => (typeof chat !== 'undefined') "
                                 "&& chat.saved ? chat.id : null")
     finally:
@@ -320,6 +342,15 @@ def main():
         settle(page, 1200)
         shot(page, out, "chat.png", full=False, selectors=CHAT_REDACT)
 
+        # Also capture the sidebar Library tab + brain switcher
+        if page.query_selector("#sideTabLib"):
+            page.click("#sideTabLib")
+            settle(page, 600)
+            shot(page, out, "chat-library.png", full=False,
+                 selectors=CHAT_REDACT + [("text", "#libList .lib-row", r"\bmine\b")])
+            page.click("#sideTabChats")
+            settle(page, 300)
+
         print(f"GET {base}/admin")
         page.goto(base + "/admin", wait_until="domcontentloaded")
         settle(page, 1000)
@@ -352,14 +383,14 @@ def main():
 
 
 def hero_crop(out: Path):
-    # README hero: a tight crop of chat-run.png — prompt, tool calls,
-    # answer, token footer; the blurred chat.png is not hero material.
+    # README hero: full clean frame of chat-run.png (includes the swarm/delegate
+    # card, merged answer table, action bar, composer, and live models footer).
     src = out / "chat-run.png"
     if src.exists():
         try:
             from PIL import Image
             img = Image.open(src)
-            img.crop((0, 0, img.width, min(810, img.height))).save(out / "chat-hero.png")
+            img.crop((0, 0, img.width, min(940, img.height))).save(out / "chat-hero.png")
         except ImportError:
             print("note: PIL not installed — skipping chat-hero.png crop")
 

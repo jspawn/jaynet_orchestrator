@@ -1,45 +1,22 @@
 # JayNet
 
-**JayNet is a personal AI assistant that runs on your own hardware.** It chats,
-searches and reads the web, writes and tests code, works with your files and
-documents, remembers what you tell it, generates images, speaks text aloud,
-and runs scheduled
-jobs — all with local models on your own GPUs. Its key idea: a small, fast
-"brain" model stays loaded and runs every conversation, and when a task needs
-more muscle — coding, security analysis, vision, image generation, text-to-speech — JayNet
-swaps the matching specialist model onto the GPU, lets it do that piece of
-work, and swaps back. One box behaves like a team of models instead of one
-compromise model that is mediocre at everything. Cloud models exist only as an
-approval-gated option. One Python service, one web console — your data stays
-on your box unless you say otherwise.
+**JayNet is a private, self-hosted AI assistant that runs on your own hardware.**
+One fast resident "brain" model runs every conversation and swaps specialist
+models (coding, security, vision, image generation, TTS) in and out of your
+GPUs on demand — so one box acts like a team of models instead of a single
+compromise. Cloud models are strictly approval-gated, privacy is enforced by
+taint tracking, and everything lives in one Python service + web console.
 
-*This orchestrator started as a personal learning project and became my daily driver —
-built for the fun of testing new ideas and understanding how agents really
-work, and opinionated about privacy because it handles my family's data.
-I run it on a dual-R9700 box with Occamy 1.0 (Qwen3.6-35B-A3B MXFP4 W4A8 +
-W4A8-MTP drafter) as the Saber TP2 brain, and on-demand Saber/llama.cpp
-specialists (Qwen3.8 Flash-Next, Kolibri-1 78B-A3.5B, DaisyRose 27B, plus
-security/OSINT/bugtrace models; exact setup:
-[docs/my-setup.md](docs/my-setup.md)) — the brain was picked by a fifteen-odd-candidate
-eval bakeoff, not by vibes (see below; occamy took the crown from the
-reigning 35B MoE by solving flip-set cases the MoE never passed). It has grown with so many
-ideas that I thought I'd release it to the public to try and play around with.
-So I spent the last weeks polishing it so others can use it too.
-If you just want to peek, I made a bunch of [screenshots](screenshots/).*
+*Built as a daily-driven personal project (developed with LLM assistance and
+regularly bug/security-audited). Author's dual-GPU box:
+[docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Disclaimer: I initially started coding by hand but the size of it and the lack of time
-on my side made it impossible not to use the power of several large LLMs to develop my
-ideas further. Everything is regularly bug and security audited and I run it on my local hardware
-and fix things as they roll — it has been my daily driver for months.
+Status: **v1.60.2** (semver, [changelog](CHANGELOG.md)) · License: MIT
+([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-Status: **v1.60.1** (semver, [changelog](CHANGELOG.md)) — daily-driven and
-feature-rich; most quirks were found by using it.
-License: MIT ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covers the two
-vendored JS libraries and the adapted skills).
+![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
 
-![The chat console mid-run — the brain delegates a coding task to the specialist, with tool calls, approvals and the verified answer in one timeline](screenshots/chat-hero.png)
-
-*Model swapping in action — the brain hands coding work to the specialist, and you watch every step land.*
+*Parallel local swarm in action — the brain dispatches 4 concurrent workers via `agent.fanout` (828 ms) and merges the results in one timeline.*
 
 ![Admin → Models → Presets — the preset catalog with measured VRAM footprints, per-row measure buttons, the strength registry and the boot model slots](screenshots/admin-presets.png)
 
@@ -53,10 +30,10 @@ swap is invisible to the conversation:
 
 ```mermaid
 flowchart TB
-    U["Browser / voice"] -->|"HTTP + SSE"| WEB["FastAPI console (web/)"]
+    U["Browser / voice / OpenAI /v1"] -->|"HTTP + SSE"| WEB["FastAPI console (web/)"]
     subgraph JN["JayNet — one Python service"]
         WEB --> LOOP["Agent loop + guard pipeline<br/>runtime/loop.py"]
-        LOOP --> TOOLS["144 tools · skills · chains<br/>loaded on demand"]
+        LOOP --> TOOLS["146 tools · skills · chains<br/>loaded on demand"]
         PLUG["plugins: imagegen · omnivoice · pageindex · h5i · graphify …"] --> LOOP
         JEV["jevify / CLM sidecar<br/>delegation classifier"] -.-> LOOP
         LOOP -->|"strength gate"| DEL["specialist.delegate · model.use"]
@@ -107,10 +84,10 @@ Things to play with when you try it:
   `specialist.delegate` plus single-GPU llama.cpp specialists for security,
   OSINT, bugtrace and creative writing, while a CPU Qwen3-VL helper covers
   everyday vision without evicting a GPU resident.
-- **The brain is swappable, too.** The harness can swap it as well, or you can
-  use the `/imp` (impersonate) command to temporarily switch the brain to a
-  running local model or any cloud model you have configured. `/impstop`
-  switches back to the local brain.
+- **The brain is swappable, too.** Pick any live local preset or configured
+  cloud model from the **Brain** selector in the left sidebar, or run
+  `/imp <model>` (`/impstop` returns to the default brain). Cloud switches
+  require explicit confirmation first.
 - **The brain is chosen by measurement, not vibes.** Fifteen-odd brain
   candidates — 35B MoEs down to a 1.7B, dense, MoE, ternary — ran the same
   hard-tail eval suite through the *real* agent loop, and the table picked
@@ -174,13 +151,22 @@ Things to play with when you try it:
   *taints* the conversation; while tainted, nothing leaves for the cloud
   unless you explicitly share it — and cloud calls are approval-gated to
   begin with, with local models doing the work by default.
-- **Workflows stay plain text.** Instead of visual builders there are
-  **chains** (small YAML pipelines), **skills** (markdown the agent loads on
-  demand — `/wgs` runs a guided skill-authoring session when you want a new
-  one), **procedures** (deterministic scripts the model authors once via
-  `procedure.save` and re-runs with new inputs via `procedure.run` — zero
-  model tokens on reuse) and an **MCP
-  bridge** — all in one service, no containers.
+- **Personal Library & zero-YAML builders — plain text underneath.** Every
+  account gets its own **Library** tab in the chat sidebar (and **Account →
+  Library**) to create personal **skills** (markdown playbooks), multi-step
+  **chains** (visual step cards with `{{input}}` / `{{steps.<id>.output}}`
+  chips, or raw YAML), **prompt templates** (`{{variables}}`, `/prompt`),
+  **personas** (`/persona`), and SSRF-checked personal remote HTTP **MCP**
+  servers (`user_mcp.*`) — layered over shared built-ins with zero containers.
+  Global **procedures** (`procedure.save` / `procedure.run`) and admin stdio
+  **MCP** bridges live alongside them.
+- **Everyday chat UX & OpenAI-compatible API.** Regenerate any turn with
+  version history (`◀ 1/N ▶`), fork/branch chats, full-text search across
+  messages, pin/folder/archive/bulk-manage chats, toggle **Temporary chat**
+  or per-chat tool groups (`web.*`, `code.*`, `memory.*`), preview HTML/SVG/
+  Mermaid artifacts live in a sandboxed side pane, export to Markdown/JSON,
+  and connect external clients via `GET /v1/models` and
+  `POST /v1/chat/completions` (sync & SSE, authenticated with `jn_…` tokens).
 - **Internal context stays compact and recoverable.** Evidence-aware transcript
   compaction removes superseded file reads, preserves log commands, exit codes
   and error tails, and keeps full output available in the trace. Caveman
@@ -356,9 +342,14 @@ Apache-2.0/MIT).
 
    ![Admin → Status & Usage → Overview: service status and hardware](screenshots/admin-status.png)
 
-5. **Make it yours.** The account menu holds theme, chat style, location &
-   timezone, per-user run budgets, 2FA and API tokens for the
-   [HTTP API](docs/api.md) / CLI clients.
+5. **Make it yours.** Use the sidebar **Library** tab (and **Account →
+   Instructions / Library / Memory / Knowledge / Schedules / Settings /
+   Security**) to set personal & per-project custom instructions, build skills,
+   chains, prompts and personas, manage your persistent memories and RAG
+   document collections, schedule recurring prompts, set per-user run budgets,
+   and mint `jn_…` tokens for the [HTTP & OpenAI-compatible API](docs/api.md).
+
+   ![Chat sidebar Library tab and Brain selector](screenshots/chat-library.png)
 
 ## What's inside
 
@@ -418,7 +409,7 @@ For the technically curious, the whole surface at a glance:
   on the LAN can instead be adopted as a *remote preset* and used like a local
   model ([placement](docs/model-placement.md),
   [backend presets](docs/models.md#backend-typed-presets), [adopted servers](docs/models.md#adopt-existing-server)).
-- **122 tools (+22 plugin tools) + skills + chains** — plugin-discovered tools, on-demand
+- **124 tools (+22 plugin tools) + skills + chains** — plugin-discovered tools, on-demand
   skill documents, YAML pipelines ([catalogue](docs/catalog.md), narrative
   [playbook](docs/playbook.md)); the
   **Studio** ([guide](docs/studio.md)) builds new skills/connectors/tools

@@ -16,7 +16,7 @@ that have a deeper write-up link to it (`handoffs/` are the design docs).
 | `runtime/plan_gate.py` + `tools/agent/egm.py` | Deterministic auto/plan/direct architect routing, harness-side autostart/fail-closed completion; Goldfish comprehension, independent adversarial reviews and implementation-readiness. |
 | `runtime/skill_gate.py` | Trusted attachment/size/diagnosis triggers, policy-checked skill loading and bundled-resource rendering. Repeated failures enter through `DiagnosticSkillGuard`. |
 | `runtime/dispatch_guards.py` | `DISPATCH_GATES` — the pre-execution tool-call gate pipeline (refusals, parse, rewrites, privacy/confirmation) + `DispatchGateContext` (gate config snapshots and the escalation helpers: auto-delegate, stuck-directive, todos sync). Registry order is the historical inline order. |
-| `runtime/spawn_service.py` | `SpawnService` (ctx.spawn) — child allowlist narrowing, sub-budget carving, nested confirm/ask, cloud spawn gate, parent reconciliation; plus `_child_budget` and the nested-provider/event-forward helpers (re-exported from `loop.py`). |
+| `runtime/spawn_service.py` | `SpawnService` (ctx.spawn) — child allowlist narrowing, sub-budget carving + parallel cost/token reservation ledger, nested confirm/ask, cloud spawn gate, parent reconciliation; plus `_child_budget` and the nested-provider/event-forward helpers (re-exported from `loop.py`). |
 | `runtime/turn_guards.py` | Pre/post-turn guard pipeline: stall ladder, budget/context pressure, failure streaks, verify-arm, delegate nudge, wrap-up. Policy lives here. |
 | `runtime/final_guards.py` | Final-answer gate + `apply_final_guards`: requirements `[must]`, deliverables, verify-the-delegate bounce, truncation, just-reply. Rejections feed `loop_guard.max_rejections`. |
 | `runtime/budget.py` | `Budget` + `BudgetExceeded` — iteration/cost/token/wall ceilings, child carve-outs. |
@@ -80,7 +80,9 @@ config-driven (`privacy:` in runtime.yaml) with enforcement in
 
 | File | What lives here |
 |---|---|
-| `runtime/skills.py` | Skill discovery (frontmatter), layered built-in + custom + plugin skills. |
+| `runtime/skills.py` | Skill discovery (frontmatter), layered user + custom + plugin + built-in skills (`user > custom > plugin > builtin`). |
+| `runtime/user_library.py` | Locked atomic JSON persistence (with `.corrupt.*` quarantine) for per-user prompt templates, personas, and personal HTTP MCP servers under `$JAYNET_DATA/user-custom/<owner>/`. |
+| `tools/mcp/user_mcp.py` | Non-admin personal remote HTTP MCP tools (`user_mcp.list` / confirmation-gated `user_mcp.call`), strictly owner-scoped and SSRF-checked. |
 | `skills/<name>/SKILL.md` | Shipped playbooks; `shape:`/`checkpoints:` turn one into an enforced procedure. |
 | `runtime/hooks.py` | Hook registry plugins implement against. |
 | `runtime/plugins.py` | Plugin lifecycle: scan/load, hot `enable_live`/`disable_live`, routes registration. Manifest: `plugin.yaml`. |
@@ -102,14 +104,16 @@ Handoffs: `skills.md`, `chains.md`, `plugins.md`, `connectors.md` in `handoffs/`
 | `web/trigger_runtime.py` · `runtime/trigger_store.py` | Fail-closed arXiv observe polling; immutable trigger events and deterministic decisions, never agent work. |
 | `web/routes_admin.py` | `/api/admin/*` — config, presets/slots, backup, HF downloader, services. |
 | `web/routes_procs.py` · `web/routes_plugins.py` · `web/routes_connectors.py` · `web/routes_schedules.py` · `web/routes_projects.py` · `web/routes_uploads.py` · `web/routes_api_v1.py` · `web/routes_pages.py` | Feature route modules: process/server control & logs, live plugin toggles, connectors, schedules, projects, uploads, v1 API and page rendering. |
-| `web/routes_studio.py` | Studio authoring (skills/chains/tools/evals) + jaypack. |
+| `web/routes_studio.py` | Admin Studio authoring (skills/chains/tools/evals) + jaypack. |
+| `web/routes_user.py` · `web/routes_user_extra.py` | Per-user Library (skills, chains, prompts, personas, personal HTTP MCP), custom instructions, Memory & RAG Knowledge UI, self-service schedules, chat feedback/search/meta/bulk, and the 1-click model switcher. |
+| `web/routes_openai.py` | OpenAI-compatible `/v1/models` and `/v1/chat/completions` (sync + SSE) authenticated with per-user `jn_…` tokens. |
 | `web/routes_eval.py` | `/api/admin/evals/*` + flag→make-test + procedure mining (`runtime/procedure_miner.py`). |
 | `web/routes_brain_overlays.py` | Proposal accept plus per-brain overlay history/rollback routes. |
 | `web/auth.py` | `UserStore` (users.db), TOTP, sessions, throttling. |
 | `web/store.py` | `ChatStore` (including atomic scheduled-chat append), `FlagStore`, `ReportStore`, `ScheduleRunStore` (chats.db). |
 | `web/goals.py` | Goal supervisor (multi-run `/goal` loop with judge double-check). |
 | `web/watchdog.py` | Run coroner — post-mortems for distressed runs. |
-| `web/static/app.js` | No-build frontend, all chat/SSE logic. Cache-bust via `?v=N` in `index.html`. |
+| `web/static/app.js` · `web/static/library.js` | No-build frontend: chat/SSE/artifact-preview/mobile-viewport logic (`app.js`) and shared visual Skill/Chain/Prompt/Persona/MCP builders (`library.js`). Cache-bust via `?v=N` in `index.html`. |
 
 Handoff: [../handoffs/web-ui.md](../handoffs/web-ui.md).
 
