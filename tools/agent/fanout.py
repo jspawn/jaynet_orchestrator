@@ -26,7 +26,7 @@ from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.agent.spawn import _resolve_spawn_model
 from tools.llm.cloud_models import valid_model_names
 
-_MAX_TASKS = 16
+_MAX_TASKS = 32
 _TASK_PREVIEW = 120       # chars of each task echoed back in the result
 _SWARM_STRENGTH = "swarm"
 _DEFAULT_SWARM_SLOTS = 4

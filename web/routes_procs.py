@@ -4,9 +4,10 @@ the startup/shutdown hooks (split out of web/server.py)."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from runtime.proc import spawn_background
 
@@ -73,6 +74,115 @@ async def _add_server_metrics(st: dict, port: int) -> None:
         st["prompt_tps_avg"] = round(pp_tok / pp_s, 1)
     st["tokens_generated"] = int(gen_tok)
     st["tokens_prompt"] = int(pp_tok)
+    if "requests_processing" in m:
+        st["requests_processing"] = int(m["requests_processing"])
+    if "requests_deferred" in m:
+        st["requests_deferred"] = int(m["requests_deferred"])
+
+
+def _uptime_from_iso(iso: str | None) -> int | None:
+    """Whole seconds since a serve registry ISO timestamp, or None."""
+    if not iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return max(0, int((datetime.now(UTC) - dt).total_seconds()))
+    except ValueError:
+        return None
+
+
+_SWARM_ALIAS = "local-swarm"
+
+
+def _swarm_presets_info(config: dict) -> list[dict]:
+    """Configured non-archived swarm presets in catalog priority order."""
+    from runtime.preset_store import gpu_list, swarm_replica_ports
+    presets = ((config.get("models") or {}).get("presets") or {})
+    out: list[dict] = []
+    for pname, p in presets.items():
+        if not isinstance(p, dict) or p.get("archived"):
+            continue
+        strengths = [str(x).lower() for x in (p.get("strengths") or [])]
+        if p.get("alias") != _SWARM_ALIAS and "swarm" not in strengths:
+            continue
+        raw_prof = p.get("profile")
+        prof: dict = raw_prof if isinstance(raw_prof, dict) else {}
+        slots = int(prof.get("concurrency") or 1)
+        ports = swarm_replica_ports(presets, pname)
+        max_rep = len(ports) if ports else int(prof.get("max_replicas") or 1)
+        out.append({
+            "name": pname,
+            "role": str(p.get("role") or ""),
+            "alias": str(p.get("alias") or ""),
+            "base_port": int(p.get("port") or 0),
+            "ports": ports,
+            "gpus": gpu_list(p),
+            "vram_gib": p.get("vram_gib"),
+            "slots": max(1, slots),
+            "max_replicas": max(1, max_rep),
+            "remote_host": str(p.get("remote_host") or ""),
+        })
+    return out
+
+
+def _match_swarm_entry(entry: dict, swarm_presets: list[dict]) -> tuple[dict, int] | None:
+    """Match a live serve-registry entry to its `(swarm_preset_info, replica_idx)`."""
+    from tools.serve.lifecycle import S_slug
+    sname = str(entry.get("name") or "")
+    port = int(entry.get("port") or 0)
+    for sp in swarm_presets:
+        slug = S_slug(sp["name"])
+        if sname == slug:
+            return sp, 0
+        prefix = f"{slug}-r"
+        if sname.startswith(prefix) and sname[len(prefix):].isdigit():
+            return sp, int(sname[len(prefix):])
+        if port and port in sp["ports"]:
+            return sp, sp["ports"].index(port)
+    return None
+
+
+def _swarm_live_entries(config: dict, state_dir: str) -> tuple[list[dict], list[tuple[dict, dict, int]]]:
+    """Return `(swarm_presets, [(entry, preset_info, replica_idx), ...])` for live replicas."""
+    from runtime import serving as S
+    presets = _swarm_presets_info(config)
+    if not presets:
+        return [], []
+    matched: list[tuple[dict, dict, int]] = []
+    try:
+        entries = S.list_servers(state_dir)
+    except Exception:
+        entries = []
+    for e in entries:
+        if not S.pid_alive(e.get("pid")):
+            continue
+        hit = _match_swarm_entry(e, presets)
+        if hit is not None:
+            matched.append((e, hit[0], hit[1]))
+    matched.sort(key=lambda item: (item[1]["name"], item[2], int(item[0].get("port") or 0)))
+    return presets, matched
+
+
+def _swarm_tool_ctx(runtime, request_id: str):
+    """Build an admin ToolContext for on-demand swarm replica placement/launch."""
+    from runtime.budget import Budget
+    from runtime.tool_base import ToolContext
+    bcfg = runtime.config.get("budgets") or {}
+    return ToolContext(
+        request_id=request_id,
+        config=runtime.config,
+        budget=Budget(
+            max_iterations=1,
+            max_wall_clock_s=float(bcfg.get("max_wall_clock_s") or 0),
+            max_cost_usd=float(bcfg.get("max_cost_usd") or 1.0),
+            max_total_tokens=int(bcfg.get("max_total_tokens") or 100000),
+        ),
+        owner="admin",
+        is_admin=True,
+        vision_enabled=getattr(runtime, "vision_enabled", False),
+    )
 
 
 def register(app, s):
@@ -359,3 +469,176 @@ def register(app, s):
             await _wait_port_free(port)
         await proc_mgr.start_one(name)
         return {"ok": True, "name": name, "swap_stopped": swap_stopped or None}
+
+    _register_swarm_routes(app, runtime, _serve_state_dir)
+
+
+async def _build_swarm_snapshot(config: dict, state_dir: str) -> dict:
+    """Build the `/api/admin/swarm` response with live per-replica metrics."""
+    from runtime.preset_store import swarm_replica_alias
+    presets, matched = _swarm_live_entries(config, state_dir)
+
+    async def _enrich_rep(item: tuple[dict, dict, int]) -> dict:
+        e, sp, idx = item
+        port = int(e.get("port") or 0)
+        st: dict = {}
+        if port:
+            await _add_server_metrics(st, port)
+        return {
+            "name": str(e.get("name") or ""),
+            "preset": sp["name"],
+            "idx": idx,
+            "target": swarm_replica_alias(sp["name"], idx),
+            "model": str(e.get("served_model_id") or e.get("model") or sp["name"]),
+            "gpu": str(e.get("gpu") or ""),
+            "port": port,
+            "pid": e.get("pid"),
+            "alive": True,
+            "slots": sp["slots"],
+            "started_at": e.get("started_at"),
+            "uptime_s": _uptime_from_iso(e.get("started_at")),
+            "command": str(e.get("command") or ""),
+            "stats": st,
+        }
+
+    replicas = list(await asyncio.gather(*(_enrich_rep(m) for m in matched)))
+    by_preset: dict[str, int] = {}
+    by_gpu: dict[str, int] = {}
+    busy_slots = 0
+    for r in replicas:
+        by_preset[r["preset"]] = by_preset.get(r["preset"], 0) + 1
+        gk = f"GPU {r['gpu']}" if r["gpu"] else "CPU"
+        by_gpu[gk] = by_gpu.get(gk, 0) + 1
+        busy_slots += int((r.get("stats") or {}).get("requests_processing") or 0)
+    preset_views = [
+        {**sp, "active_replicas": by_preset.get(sp["name"], 0),
+         "active_slots": by_preset.get(sp["name"], 0) * sp["slots"]}
+        for sp in presets
+    ]
+    return {
+        "presets": preset_views,
+        "replicas": replicas,
+        "summary": {
+            "active_replicas": len(replicas),
+            "max_replicas": sum(sp["max_replicas"] for sp in presets),
+            "active_slots": sum(r["slots"] for r in replicas),
+            "max_slots": sum(sp["max_replicas"] * sp["slots"] for sp in presets),
+            "busy_slots": busy_slots,
+            "by_gpu": by_gpu,
+        },
+    }
+
+
+async def _launch_one_swarm_replica(runtime, state_dir: str, want: str) -> dict:
+    """Validate headroom and boot one additional co-resident swarm replica."""
+    from tools.model.catalog import launch_swarm_replica, plan_swarm_placements
+    presets, matched = _swarm_live_entries(runtime.config, state_dir)
+    if not presets:
+        raise HTTPException(409, "no active swarm preset configured")
+    sp = next((p for p in presets if p["name"] == want), None) if want else presets[0]
+    if sp is None:
+        raise HTTPException(404, f"unknown swarm preset: {want}")
+    if sp.get("remote_host"):
+        raise HTTPException(409, f"{sp['name']}: remote swarm preset — probe only")
+    pcfg = (((runtime.config.get("models") or {}).get("presets") or {})
+            .get(sp["name"]) or {})
+    live_idx = {idx for _, p, idx in matched if p["name"] == sp["name"]}
+    if len(live_idx) >= sp["max_replicas"]:
+        raise HTTPException(
+            409, f"{sp['name']}: already at max_replicas ({sp['max_replicas']})")
+    ctx = _swarm_tool_ctx(runtime, f"admin-swarm-launch-{sp['name']}")
+    placements = await plan_swarm_placements(
+        ctx, sp["name"], pcfg,
+        needed_replicas=len(live_idx) + 1,
+        live_indices=live_idx,
+    )
+    if not placements:
+        raise HTTPException(
+            409, f"{sp['name']}: not enough free VRAM/RAM for another replica "
+                 "(co-resident launch never evicts running models)")
+    booted = await launch_swarm_replica(ctx, placements[0], pcfg)
+    if not booted:
+        raise HTTPException(500, f"{sp['name']}: replica failed to start")
+    return booted
+
+
+def _register_swarm_routes(app, runtime, serve_state_dir) -> None:
+    """Admin endpoints for dynamically launched swarm worker replicas."""
+
+    def _find_replica(name: str) -> tuple[dict, dict, int]:
+        _, matched = _swarm_live_entries(runtime.config, serve_state_dir())
+        for item in matched:
+            if item[0].get("name") == name:
+                return item
+        raise HTTPException(404, f"unknown live swarm replica: {name}")
+
+    @app.get("/api/admin/swarm")
+    async def admin_swarm():
+        return await _build_swarm_snapshot(runtime.config, serve_state_dir())
+
+    @app.post("/api/admin/swarm/stop-all")
+    async def admin_swarm_stop_all():
+        from runtime import serving as S
+        from tools.model.catalog import invalidate_live_slots
+        state_dir = serve_state_dir()
+        _, matched = _swarm_live_entries(runtime.config, state_dir)
+        stopped: list[str] = []
+        failed: list[str] = []
+        for e, _, _ in matched:
+            sname = str(e.get("name") or "")
+            if await asyncio.to_thread(S.stop_server, e):
+                S.delete_server(state_dir, sname)
+                stopped.append(sname)
+            else:
+                failed.append(sname)
+        invalidate_live_slots()
+        return {"ok": not failed, "stopped": stopped, "failed": failed}
+
+    @app.post("/api/admin/swarm/launch")
+    async def admin_swarm_launch(request: Request):
+        try:
+            body = await request.json()
+            want = str(body.get("preset") or "").strip() if isinstance(body, dict) else ""
+        except Exception:
+            want = ""
+        booted = await _launch_one_swarm_replica(runtime, serve_state_dir(), want)
+        return {"ok": True, "replica": booted}
+
+    @app.get("/api/admin/swarm/{name}/logs")
+    async def admin_swarm_logs(name: str, lines: int = 200):
+        from pathlib import Path
+
+        from runtime import serving as S
+        e, _, _ = _find_replica(name)
+        log_dir = e.get("log_dir")
+        if not log_dir:
+            return {"name": name, "lines": []}
+        tail = await asyncio.to_thread(
+            S.tail, Path(log_dir) / "stderr.log", lines)
+        return {"name": name, "lines": tail.splitlines()}
+
+    @app.get("/api/admin/swarm/{name}/usage")
+    async def admin_swarm_usage(name: str):
+        e, sp, _ = _find_replica(name)
+        pid = e.get("pid")
+        if not pid:
+            raise HTTPException(409, f"{name}: server pid is unavailable")
+        pcfg = (((runtime.config.get("models") or {}).get("presets") or {})
+                .get(sp["name"]) or {})
+        rep_preset = {**pcfg, "gpu": str(e.get("gpu") or pcfg.get("gpu") or "")}
+        usage = await _read_usage(int(pid), rep_preset, runtime.config)
+        return {"slot": name, "preset": sp["name"], "swapped": False,
+                "swarm": True, **usage}
+
+    @app.post("/api/admin/swarm/{name}/stop")
+    async def admin_swarm_stop(name: str):
+        from runtime import serving as S
+        from tools.model.catalog import invalidate_live_slots
+        state_dir = serve_state_dir()
+        e, _, _ = _find_replica(name)
+        if not await asyncio.to_thread(S.stop_server, e):
+            raise HTTPException(
+                409, f"swarm replica '{name}' (pid {e.get('pid')}) refused to stop")
+        S.delete_server(state_dir, name)
+        invalidate_live_slots()
+        return {"ok": True, "stopped": name}

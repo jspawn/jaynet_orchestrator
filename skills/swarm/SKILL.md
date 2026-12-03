@@ -30,7 +30,7 @@ final synthesis, and use the swarm for the parallel **map** phase.
 
 1. **Make every slice atomic and standalone:** children see none of your
    conversation. Include the exact file path / URL / text and exact output
-   format in each element of `tasks` (up to 16 per call).
+   format in each element of `tasks` (up to 32 per call).
 2. **Restrict `tools` to the bare minimum (0–3 tools):** e.g. `["fs.read"]` for
    local file extraction, `["web.fetch"]` for URL extraction, or `[]` for pure
    text classification/extraction. Narrow toolsets keep small workers fast and

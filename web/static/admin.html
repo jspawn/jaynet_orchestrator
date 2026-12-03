@@ -7,7 +7,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<link rel="stylesheet" href="/static/admin.css?v=5">
+<link rel="stylesheet" href="/static/admin.css?v=6">
 
 </head>
 <body>
@@ -143,6 +143,20 @@
     <div id="procCards"></div>
     <span class="note" id="procNote"></span>
   </section>
+  <section id="swarmSec">
+    <h2>Swarm workers
+      <span class="swarm-head-btns">
+        <button id="swarmLaunch" class="mini" hidden>+ launch replica</button>
+        <button id="swarmStopAll" class="mini danger" hidden>stop all</button>
+      </span>
+    </h2>
+    <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
+      Co-resident parallel worker replicas launched on demand by <code>agent.fanout</code>
+      (never evicts running models). Auto-refreshes every 3 seconds when viewing.</p>
+    <div id="swarmSummary" class="swarm-summary"></div>
+    <div id="swarmCards"></div>
+    <span class="note" id="swarmNote"></span>
+  </section>
   <section>
     <h2>GPUs</h2>
     <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
@@ -258,11 +272,15 @@
     <div class="brow"><label>served_id</label><input id="peServed" style="width:300px"></div>
     <div class="brow" id="peVramRow"><label>vram · GiB</label><input id="peVram" type="number" min="0" step="1">
       <span class="muted" id="peVramMeasured" style="font-size:12px"></span></div>
+    <div class="brow" id="peSwarmRow" style="display:none"><label>swarm capacity</label>
+      <span style="font-size:12px">slots / replica <input id="peSwarmSlots" type="number" min="1" max="32" step="1" placeholder="5" style="width:72px">
+        &nbsp; max replicas <input id="peSwarmMaxRep" type="number" min="1" max="16" step="1" placeholder="4" style="width:72px"></span>
+      <span class="muted" style="font-size:12px">per-replica parallel slots (<code>--parallel</code>) and max co-resident replicas across GPUs (synced to <code>profile.concurrency</code> / <code>profile.max_replicas</code>)</span></div>
     <div class="brow"><label>strengths (tags)</label><span class="msel" id="peStrengthsMsel"></span></div>
     <div class="brow"><label>archived</label><input id="peArchived" type="checkbox" style="width:auto">
       <span class="muted" style="font-size:12px">shelve this preset: it stays listed but never routes (strength swaps), and model.use refuses it — for retired models you may want back</span></div>
     <div class="brow"><label>harness profile</label><textarea id="peProfile" spellcheck="false" style="min-height:70px;font-family:var(--mono);font-size:12px" placeholder='{"think_strip":"qwen3","sampling":{"temperature":0.6}}'></textarea></div>
-    <div class="muted" style="font-size:12px;margin:-2px 0 6px">optional per-model harness overrides as a JSON object — keys: <code>think_strip</code> (qwen3 | gemma4 | both | none), <code>reasoning_budget_tokens</code>, <code>compaction</code>, <code>anchor</code>, <code>sampling</code>, <code>role_temperature</code>. Every unset key falls back to the global config, so an empty profile changes nothing.</div>
+    <div class="muted" style="font-size:12px;margin:-2px 0 6px">optional per-model harness overrides as a JSON object — keys: <code>think_strip</code> (qwen3 | gemma4 | both | none), <code>reasoning_budget_tokens</code>, <code>concurrency</code>, <code>max_replicas</code>, <code>compaction</code>, <code>anchor</code>, <code>sampling</code>, <code>role_temperature</code>. Every unset key falls back to the global config, so an empty profile changes nothing.</div>
     <div class="muted" id="peStrengthsHint" style="font-size:12px;margin:-2px 0 6px"></div>
     <div class="muted" id="peConfLabel" style="font-size:12px;margin:8px 0 4px">preset values (.conf launch flags)
       <button id="peAdvToggle" style="float:right">advanced (raw .conf)</button>
@@ -1192,7 +1210,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=29"></script>
+<script src="/static/admin.js?v=30"></script>
 
 </body>
 </html>

@@ -564,22 +564,34 @@ async function loadModels(){
     if(!info) return;
     const row=document.createElement("div"); row.className="mrow";
     const dot=document.createElement("span");
-    dot.className="mdot"+(info.online===true?" on":info.online===false?" off":"");
+    dot.className="mdot"+(info.online===true?" on":info.standby?" standby":info.online===false?" off":"");
     const lab=document.createElement("span"); lab.className="mlabel"; lab.textContent=label;
     const nm=document.createElement("span"); nm.className="mname";
-    nm.textContent=info.model||info.alias||"—";
+    let display=info.model||info.alias||"—";
+    if(info.replicas!=null){
+      display=info.replicas>0
+        ? `${display} · ${info.replicas}×${info.slots_per_replica||1}`
+        : `${display} · standby`;
+    }
+    nm.textContent=display;
     // Hover tooltip: alias + the model's present settings + liveness.
     const lines=[];
     if(info.alias && info.alias!==info.model) lines.push("alias: "+info.alias);
     const s=info.settings||{};
     for(const k of Object.keys(s)) lines.push(k+": "+s[k]);
-    lines.push("status: "+(info.online===false?"offline":info.online===true?"online":"unknown"));
+    lines.push("status: "+(info.online===false?"offline":info.online===true?"online":info.standby?"standby":"unknown"));
     const tip=lines.join("\n");
     row.title=tip; nm.title=tip; dot.title=tip;   // hover anywhere on the row
     row.append(dot,lab,nm); foot.appendChild(row);
   };
   add("brain", m.orchestrator); add("specialist", m.specialist);
+  if(m.swarm) add("swarm", m.swarm);
   if(m.chat && (CHAT_MODE || m.chat.online)) add("chat", m.chat);
+}
+let _modelsRefreshTimer=null;
+function scheduleModelsRefresh(){
+  if(_modelsRefreshTimer) return;
+  _modelsRefreshTimer=setTimeout(()=>{ _modelsRefreshTimer=null; loadModels(); }, 800);
 }
 
 /* 2FA enrollment/disable now lives on the dedicated account page (/account). */
@@ -800,7 +812,60 @@ function appendProse(c, text){ curBlock(c).textContent+=text; if(es) stick(); }
 /* a container for the tool rows triggered by the current commentary */
 function callsContainer(c){
   const box=document.createElement("div"); box.className="calls";
-  c.flow.appendChild(box); c.curCalls=box; return box;
+  c.flow.appendChild(box); c.curCalls=box; c.swarmBatch=null; return box;
+}
+function _isSwarmModel(m){
+  return /^local-(?:swarm$|preset-swarm-)/.test(String(m||""));
+}
+function _fmtAgentModel(m){
+  const s=String(m||"");
+  const sw=/^local-preset-(.+?)(?:-r(\d+))?$/.exec(s);
+  if(sw){
+    const idx=sw[2]?parseInt(sw[2],10):0;
+    return _isSwarmModel(s) ? (sw[1]+" #"+(idx+1)) : sw[1];
+  }
+  return s;
+}
+function _ensureSwarmBatch(c){
+  if(c.swarmBatch && c.swarmBatch.el.parentElement===c.curCalls) return c.swarmBatch;
+  const el=document.createElement("div");
+  el.className="callrow swarm-batch run open";
+  el.innerHTML="<div class='sb-head'><span class='spin'></span>"+
+               "<span class='cn'>◇ swarm</span>"+
+               "<span class='meta'></span></div>"+
+               "<div class='sb-bar'><div class='sb-fill'></div></div>"+
+               "<div class='sb-workers'></div>";
+  el.querySelector(".sb-head").onclick=()=>el.classList.toggle("open");
+  c.curCalls.appendChild(el);
+  c.swarmBatch={el, workers:el.querySelector(".sb-workers"), total:0, ok:0, err:0,
+    tokens:0, replicas:new Set()};
+  return c.swarmBatch;
+}
+function _updateSwarmBatch(b){
+  if(!b) return;
+  const done=b.ok+b.err, running=Math.max(0, b.total-done);
+  const pct=b.total?Math.round((done/b.total)*100):0;
+  const fill=b.el.querySelector(".sb-fill");
+  if(fill) fill.style.width=pct+"%";
+  const parts=[`${done}/${b.total} done`];
+  if(running>0) parts.push(`${running} running`);
+  if(b.err>0) parts.push(`${b.err} failed`);
+  if(b.replicas.size>0) parts.push(`${b.replicas.size} replica${b.replicas.size===1?"":"s"}`);
+  if(b.tokens>0) parts.push(fmtTok(b.tokens)+" tok");
+  const meta=b.el.querySelector(".sb-head .meta");
+  if(meta) meta.textContent=parts.join(" · ");
+  const cn=b.el.querySelector(".sb-head .cn");
+  if(running===0 && b.total>0){
+    b.el.classList.remove("run");
+    b.el.classList.add("done");
+    if(b.err>0) b.el.classList.add("has-err");
+    const sp=b.el.querySelector(".sb-head .spin"); if(sp) sp.remove();
+    if(cn){
+      cn.classList.remove("ok","err","warn");
+      cn.classList.add(b.err===0?"ok":(b.ok>0?"warn":"err"));
+      cn.textContent=(b.err===0?"✓ ":"✗ ")+"◇ swarm";
+    }
+  }
 }
 function fmtDur(ms){ ms=Math.max(0, ms||0);
   return ms<1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(ms<10000?1:0)+"s"; }
@@ -1136,6 +1201,7 @@ function applyEvent(c, ev){
       break;
     case "tool_result":
       debugRow(c, "tool_result", {tool:d.tool, status:d.status, latency:d.latency_ms+"ms", tokens:d.tokens_used||null});
+      if(d.tool==="agent.fanout"){ c.swarmBatch=null; if(es) scheduleModelsRefresh(); }
       addToolResult(c, d); break;
     case "confirmation":
       debugRow(c, "confirmation", d);
@@ -1215,31 +1281,59 @@ function applyEvent(c, ev){
     case "subagent_start": {
       debugRow(c, "subagent_start", d);
       if(!c.curCalls) callsContainer(c);
+      const isSwarm=_isSwarmModel(d.model);
+      const agentName=d.name||"sub-agent";
       const el=document.createElement("div"); el.className="callrow delegated agent run";
+      el.dataset.agentName=agentName;
       el.innerHTML="<div class='crhead'><span class='spin'></span>"+
-                   "<span class='cn'>◇ "+esc_html(d.name||"sub-agent")+"</span>"+
-                   "<span class='meta'>"+esc_html(d.model||"")+"</span></div>"+
+                   "<span class='cn'>◇ "+esc_html(agentName)+"</span>"+
+                   "<span class='meta'>"+esc_html(_fmtAgentModel(d.model))+"</span></div>"+
                    (d.task?"<div class='atask'></div>":"");
       if(d.task){ const at=el.querySelector(".atask"); at.textContent=d.task;
         at.title="click to expand the full task";
         at.onclick=()=>at.classList.toggle("open"); }
-      c.curCalls.appendChild(el);
+      if(isSwarm){
+        const batch=_ensureSwarmBatch(c);
+        el._swarmBatch=batch;
+        batch.total+=1;
+        if(d.model) batch.replicas.add(d.model);
+        batch.workers.appendChild(el);
+        _updateSwarmBatch(batch);
+        if(es) scheduleModelsRefresh();
+      } else {
+        c.curCalls.appendChild(el);
+      }
       (c.agents=c.agents||[]).push(el);
       if(es) stick();
       break;
     }
     case "subagent_finish": {
       debugRow(c, "subagent_finish", d);
-      const el=(c.agents||[]).find(a=>a.classList.contains("run"));
+      const want=d.name||"sub-agent";
+      const agents=c.agents||[];
+      const el=agents.find(a=>a.classList.contains("run") && a.dataset.agentName===want)
+        || agents.find(a=>a.classList.contains("run"));
       if(el){
         el.classList.remove("run");
         const s=el.querySelector(".spin"); if(s) s.remove();
         const cn=el.querySelector(".cn");
-        if(cn){ cn.classList.add(d.status==="ok"?"ok":"err");
-                cn.textContent=(d.status==="ok"?"✓ ":"✗ ")+cn.textContent; }
+        const ok=d.status==="ok";
+        if(cn){ cn.classList.add(ok?"ok":"err");
+                cn.textContent=(ok?"✓ ":"✗ ")+cn.textContent; }
         const tk=((d.budget||{}).tokens||{});
         const meta=el.querySelector(".meta");
-        if(meta && tk.total) meta.textContent=fmtTok(tk.total)+" tok";
+        if(meta && tk.total){
+          const baseMeta=meta.textContent;
+          meta.textContent=el._swarmBatch && baseMeta
+            ? baseMeta+" · "+fmtTok(tk.total)+" tok"
+            : fmtTok(tk.total)+" tok";
+        }
+        if(el._swarmBatch){
+          const b=el._swarmBatch;
+          if(ok) b.ok+=1; else b.err+=1;
+          if(tk.total) b.tokens+=tk.total;
+          _updateSwarmBatch(b);
+        }
       }
       break;
     }

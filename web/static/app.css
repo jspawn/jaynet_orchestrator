@@ -119,6 +119,7 @@
   .models-foot .mrow{display:flex;align-items:center;gap:7px;font-size:11px;min-width:0}
   .models-foot .mdot{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:var(--muted)}
   .models-foot .mdot.on{background:var(--ok);box-shadow:0 0 5px var(--ok)}
+  .models-foot .mdot.standby{background:transparent;border:1.5px solid var(--muted)}
   .models-foot .mdot.off{background:var(--err)}
   .models-foot .mlabel{color:var(--muted);flex:0 0 auto;text-transform:uppercase;letter-spacing:.5px;font-size:10px}
   .models-foot .mname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -287,6 +288,23 @@
   .callgroup.open .cgroup-head.exp::after{content:"\25BE"}
   .cgroup-n{color:var(--muted);margin-left:6px;font-weight:600}
   .cgroup-err{color:var(--err);margin-left:8px;font-size:11px}
+  /* parallel swarm batch container: keeps 10–32 concurrent workers compact & scannable */
+  .swarm-batch{border:1px solid var(--border);border-radius:8px;margin:4px 0;padding:4px 8px;
+    background:color-mix(in srgb,var(--panel) 55%,transparent)}
+  .swarm-batch.run{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+  .swarm-batch .sb-head{display:flex;align-items:center;gap:6px;cursor:pointer;min-height:22px;user-select:none}
+  .swarm-batch .sb-head::after{content:"\25B8";color:var(--muted);font-size:9px;margin-left:auto}
+  .swarm-batch.open .sb-head::after{content:"\25BE"}
+  .swarm-batch .sb-bar{height:2px;background:var(--border);border-radius:2px;overflow:hidden;margin:3px 0 2px}
+  .swarm-batch .sb-fill{height:100%;width:0%;background:var(--accent);transition:width .2s ease}
+  .swarm-batch.done .sb-fill{background:var(--ok)}
+  .swarm-batch.has-err .sb-fill{background:var(--warn)}
+  .swarm-batch .sb-workers{display:none;max-height:240px;overflow-y:auto;margin-top:4px;
+    border-top:1px solid var(--border-soft);padding-top:4px;
+    scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+  .swarm-batch.open .sb-workers{display:flex;flex-direction:column;gap:2px}
+  .swarm-batch .sb-workers .callrow.run{margin-left:0;padding:1px 6px}
+  .swarm-batch .sb-workers .atask{-webkit-line-clamp:1}
   .llm-prompt{margin:2px 0 0;padding:4px 8px;font-size:11px;color:var(--muted);
     background:#0a0d12;border:1px solid var(--border);border-radius:var(--r-xs);
     border-bottom:none;border-bottom-left-radius:0;border-bottom-right-radius:0;

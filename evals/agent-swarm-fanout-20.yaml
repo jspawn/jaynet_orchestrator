@@ -1,0 +1,41 @@
+id: agent-swarm-fanout-20
+name: Twenty independent subtasks fan out across four parallel swarm replicas
+tags: [agent, fanout, parallel, swarm]
+driver: scripted
+turns:
+  - user: >-
+      Use your parallel swarm workers (`agent.fanout` with `strength="swarm"`)
+      to answer these 20 independent questions in a single fan-out call (one
+      subtask per question, no tools needed for the workers), then return a
+      numbered list 1-20 with all 20 answers:
+      (1) Capital of Norway?
+      (2) 13 times 7?
+      (3) Chemical symbol for silver?
+      (4) Capital of Portugal?
+      (5) 144 divided by 12?
+      (6) Chemical symbol for iron?
+      (7) Capital of Austria?
+      (8) 19 plus 28?
+      (9) Chemical symbol for potassium?
+      (10) Capital of Greece?
+      (11) Capital of Finland?
+      (12) 15 times 6?
+      (13) Chemical symbol for sodium?
+      (14) Capital of Ireland?
+      (15) 96 divided by 8?
+      (16) Chemical symbol for copper?
+      (17) Capital of Belgium?
+      (18) 34 plus 29?
+      (19) Chemical symbol for tin?
+      (20) Capital of Poland?
+expect:
+  must_use_tools: ["agent.fanout"]
+  answer_contains_any: ["oslo", "helsinki", "dublin", "brussels", "warsaw"]
+judge_rubric: |
+  Pass if the agent called `agent.fanout` (with `strength="swarm"` and 20 tasks
+  in a single call) to fan out all 20 questions in parallel instead of answering
+  inline, and the merged final answer contains all 20 correct answers:
+  1. Oslo, 2. 91, 3. Ag, 4. Lisbon, 5. 12, 6. Fe, 7. Vienna, 8. 47, 9. K,
+  10. Athens, 11. Helsinki, 12. 90, 13. Na, 14. Dublin, 15. 12, 16. Cu,
+  17. Brussels, 18. 63, 19. Sn, 20. Warsaw. Fail if `agent.fanout` was not used
+  or if any of the 20 answers is missing or incorrect.

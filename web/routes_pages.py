@@ -62,6 +62,57 @@ async def _attach_chat_card(out: dict, config: dict, card_fn,
     out["chat"] = cc
 
 
+def _attach_swarm_card(out: dict, config: dict) -> None:
+    """Include a `swarm` model card when a swarm preset is configured."""
+    from runtime.paths import SERVE_DIR
+    from web.routes_procs import _swarm_live_entries
+    serve_cfg = (config.get("tools") or {}).get("serve") or {}
+    state_dir = serve_cfg.get("state_dir") or str(SERVE_DIR)
+    presets, live = _swarm_live_entries(config, state_dir)
+    if not presets:
+        return
+    primary = presets[0]
+    p_cfg = (((config.get("models") or {}).get("presets") or {})
+             .get(primary["name"]) or {})
+    p_path = p_cfg.get("preset")
+    d = parse_preset(p_path) if isinstance(p_path, (str, Path)) and p_path else {}
+    model_name = primary["name"]
+    if d.get("MODEL_PATH", "").strip():
+        model_name = Path(d["MODEL_PATH"].strip()).name
+    elif d.get("ALIAS", "").strip():
+        model_name = d["ALIAS"].strip()
+    active_reps = len(live)
+    active_slots = sum(sp["slots"] for _, sp, _ in live)
+    max_reps = sum(sp["max_replicas"] for sp in presets)
+    max_slots = sum(sp["max_replicas"] * sp["slots"] for sp in presets)
+    workers = [
+        f"gpu{e['gpu']}:{e['port']}" if e.get("gpu") else f"cpu:{e.get('port', '')}"
+        for e, _, _ in live
+    ]
+    settings: dict[str, str] = {
+        "preset": primary["name"],
+        "capacity": f"{primary['slots']} slots/replica · up to {max_reps} replicas ({max_slots} slots)",
+    }
+    if active_reps:
+        settings["active"] = f"{active_reps}/{max_reps} replicas · {active_slots} parallel slots"
+        settings["workers"] = ", ".join(workers)
+    else:
+        settings["mode"] = "standby — auto-launches on demand via agent.fanout"
+    out["swarm"] = {
+        "alias": primary["alias"] or "local-swarm",
+        "preset": primary["name"],
+        "model": model_name,
+        "online": True if active_reps else None,
+        "standby": active_reps == 0,
+        "replicas": active_reps,
+        "max_replicas": max_reps,
+        "slots": active_slots,
+        "slots_per_replica": primary["slots"],
+        "max_slots": max_slots,
+        "settings": settings,
+    }
+
+
 def register(app, s):
     runtime = s.runtime
     users = s.users
@@ -273,6 +324,7 @@ def register(app, s):
                 cc["model"] = underlying[specialist_alias]   # at least the real backend model
             out["specialist"] = cc
         await _attach_chat_card(out, runtime.config, card, underlying)
+        _attach_swarm_card(out, runtime.config)
         return out
 
     # ---- two-factor (self-service) ----

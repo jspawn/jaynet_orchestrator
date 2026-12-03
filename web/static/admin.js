@@ -786,7 +786,11 @@ function renderPresetRows(){
     const slots=slotOf(p.name).map(s=>`<span class="pill up">${esc(s)}</span>`).join(" ");
     const ranks=(p.strengths||[]).map(t=>presetStrengthRank(p,t));
     const priorityTip=`Global priority ${i+1}: matching strength routing and failover try this order. Boot model slots stay independent.${ranks.length?"\n"+ranks.join("\n"):""}`;
-    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}${chatTop&&chatTop.name===p.name?' <span class="pill up" title="First non-archived local-chat preset in catalog priority order">chat mode</span>':""}${!p.archived&&p.alias==="local-swarm"?' <span class="pill up" title="Parallel swarm worker replica (routed via agent.fanout strength=swarm)">swarm</span>':""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
+    const swProf=p.profile||{};
+    const swCap=(!p.archived&&p.alias==="local-swarm")
+      ? ((swProf.concurrency||swProf.max_replicas)?` · ${swProf.concurrency||1}×${swProf.max_replicas||1}`:"")
+      : "";
+    return `<tr class="preset-row${p.archived?" muted":""}" data-preset-name="${esc(p.name)}" draggable="true"${p.archived?' style="opacity:.55"':""}><td class="preset-priority-cell"><span class="preset-drag-handle" title="Drag to reorder priority">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td><td><b>${esc(p.name)}</b>${p.archived?' <span class="pill">archived</span>':""}${fallback&&fallback.name===p.name?' <span class="pill preset-fallback" title="First non-archived local-orchestrator preset in catalog priority order">last fallback</span>':""}${chatTop&&chatTop.name===p.name?' <span class="pill up" title="First non-archived local-chat preset in catalog priority order">chat mode</span>':""}${!p.archived&&p.alias==="local-swarm"?` <span class="pill up" title="Parallel swarm worker replica (routed via agent.fanout strength=swarm; ${esc(swProf.concurrency||1)} slots × up to ${esc(swProf.max_replicas||1)} replicas)">swarm${esc(swCap)}</span>`:""}</td><td>${slots}</td><td>${p.remote_host?`<span class="pill">remote${p.backend&&p.backend!=="llama"?" · "+esc(p.backend):""}</span> ${esc(p.remote_host)}`:esc(gpuLabel(p.gpu))}</td><td class="muted">${esc(p.binary||"default")}</td><td>${p.port??""}</td>
       <td class="muted">${esc(p.alias||"")}</td><td>${vramCell(p)}</td>
       <td>${(p.strengths||[]).map(t=>`<span class="pill" title="${esc(presetStrengthRank(p,t)+" — exact-tag holders in catalog order")}">${esc(t)}</span>`).join(" ")}</td>
       <td class="muted" style="font-size:12px">${esc(p.role||"")}</td>
@@ -1326,6 +1330,7 @@ function peRemoteSync(){
   portEl.disabled=!!(on&&m);
   portEl.title=portEl.disabled?"the endpoint URL carries the port":"";
   if(portEl.disabled) portEl.value=m[1];
+  peSwarmSync();
 }
 $("#peRemote").onchange=peRemoteSync;
 $("#peRemoteHost").oninput=peRemoteSync;
@@ -1341,6 +1346,13 @@ function peAliasSet(val){
     sel.value="__custom__"; inp.value=v; inp.style.display="";
   }
 }
+function peSwarmSync(){
+  const row=$("#peSwarmRow"); if(!row) return;
+  const on=!$("#peRemote").checked && (
+    $("#peAlias").value.trim()==="local-swarm" || peStrengthsValue().includes("swarm")
+  );
+  row.style.display=on?"":"none";
+}
 if($("#peAliasSel")) $("#peAliasSel").onchange=()=>{
   const sel=$("#peAliasSel"), inp=$("#peAlias");
   if(sel.value==="__custom__"){
@@ -1349,7 +1361,10 @@ if($("#peAliasSel")) $("#peAliasSel").onchange=()=>{
   }else{
     inp.value=sel.value; inp.style.display="none";
   }
+  peSwarmSync();
 };
+if($("#peAlias")) $("#peAlias").oninput=peSwarmSync;
+if($("#peStrengthsMsel")) $("#peStrengthsMsel").addEventListener("change", peSwarmSync);
 function editPreset(name, duplicate){
   const p=name?_presets.presets.find(x=>x.name===name):null;
   _peTarget=(p&&!duplicate)?p.name:null;
@@ -1384,8 +1399,11 @@ function editPreset(name, duplicate){
   $("#peArchived").checked=!!(p&&p.archived);
   const _prof=(p&&p.profile)||{};
   $("#peProfile").value=Object.keys(_prof).length?JSON.stringify(_prof,null,1):"";
+  if($("#peSwarmSlots")) $("#peSwarmSlots").value=_prof.concurrency!=null?_prof.concurrency:"";
+  if($("#peSwarmMaxRep")) $("#peSwarmMaxRep").value=_prof.max_replicas!=null?_prof.max_replicas:"";
   peLoadConf((p&&p.conf)||"");
   peRemoteSync();
+  peSwarmSync();
   $("#presetEditSec").style.display="block";
   $("#presetEditSec").scrollIntoView({behavior:"smooth",block:"nearest"});
 }
@@ -1416,6 +1434,11 @@ $("#peSave").onclick=async()=>{
     catch(e){ note($("#peNote"),"harness profile: invalid JSON — "+e.message,false); return; }
     if(typeof profile!=="object"||profile===null||Array.isArray(profile)){
       note($("#peNote"),"harness profile must be a JSON object",false); return; }
+  }
+  if($("#peSwarmRow") && $("#peSwarmRow").style.display!=="none"){
+    const _sl=$("#peSwarmSlots").value.trim(), _mr=$("#peSwarmMaxRep").value.trim();
+    if(_sl!=="") profile.concurrency=parseInt(_sl,10); else delete profile.concurrency;
+    if(_mr!=="") profile.max_replicas=parseInt(_mr,10); else delete profile.max_replicas;
   }
   const body={ name:$("#peName").value.trim(), role:$("#peRole").value,
     alias:$("#peAlias").value.trim()||null,
@@ -1764,14 +1787,30 @@ $("#reloadBudget").onclick=loadBudget;
 
 loadPrompt(); loadWorkerPrompts("base"); loadStatus(); loadUpdates(); loadHardware(); loadLogs(); loadUsers(); loadRag(); loadBudget(); loadUsage(); loadUsagePerUser(); loadPlugins();
 
-// ---- managed processes ----
+// ---- managed processes & swarm workers ----
 let _procTimer = null;
 let _procExpanded = new Set();
 let _usageExpanded = new Set();
+let _swarmLogExpanded = new Set();
+let _swarmUsageExpanded = new Set();
+let _swarmData = null;
 async function loadProcs(){
   try {
-    const d = await (await api("/api/admin/processes")).json();
+    const [pr, sr] = await Promise.all([
+      api("/api/admin/processes"),
+      api("/api/admin/swarm").catch(()=>null),
+    ]);
+    const d = await pr.json();
     renderProcs(d);
+    if(sr && sr.ok){
+      const sd = await sr.json();
+      _swarmData = sd;
+      renderSwarm(sd);
+      for(const rep of (sd.replicas||[])){
+        if(!_swarmLogExpanded.has(rep.name)) continue;
+        refreshSwarmLog(rep.name);
+      }
+    }
     // Load logs for each process
     for(const name of Object.keys(d)){
       const ld = await (await api("/api/admin/processes/"+name+"/logs?lines=200")).json();
@@ -1970,6 +2009,219 @@ function stopProcPolling(){
   if(_procTimer){ clearInterval(_procTimer); _procTimer=null; }
 }
 $("#refreshProcs").onclick=loadProcs;
+
+// ---- swarm workers panel (Admin → Models → Servers) ----
+function _swarmCardEl(name){
+  return Array.from(document.querySelectorAll("#swarmCards .proc-card"))
+    .find(el=>el.dataset.swarm===name)||null;
+}
+function renderSwarm(data){
+  const sumEl=$("#swarmSummary"), box=$("#swarmCards");
+  const launchBtn=$("#swarmLaunch"), stopAllBtn=$("#swarmStopAll");
+  if(!sumEl || !box) return;
+  const presets=data.presets||[], reps=data.replicas||[], sm=data.summary||{};
+  if(launchBtn){
+    const canLaunch=presets.some(p=>!p.remote_host && (p.active_replicas||0)<(p.max_replicas||1));
+    launchBtn.hidden=!canLaunch;
+  }
+  if(stopAllBtn) stopAllBtn.hidden=!reps.length;
+  if(!presets.length){
+    sumEl.innerHTML="";
+    box.innerHTML="<p class='muted'>No swarm presets configured — set a preset's alias to <code>local-swarm</code> in Models → Presets to enable parallel swarm workers.</p>";
+    return;
+  }
+  const chips=[];
+  const active=sm.active_replicas||0, maxR=sm.max_replicas||0;
+  const activeSlots=sm.active_slots||0, maxSlots=sm.max_slots||0, busy=sm.busy_slots||0;
+  chips.push(`<span class="swarm-chip ${active?(busy?"busy":"on"):""}">${active}/${maxR} replicas · ${active?activeSlots+"/"+maxSlots+" slots":"standby (max "+maxSlots+" slots)"}</span>`);
+  if(busy>0) chips.push(`<span class="swarm-chip busy">${busy} busy now</span>`);
+  for(const [gk,cnt] of Object.entries(sm.by_gpu||{})){
+    chips.push(`<span class="swarm-chip">${esc(gk)}: ${cnt}</span>`);
+  }
+  sumEl.innerHTML=chips.join("");
+  if(!reps.length){
+    box.innerHTML=presets.map(p=>{
+      const gpus=(p.gpus||[]).length?("GPU "+p.gpus.join(", ")):"CPU";
+      const vram=p.vram_gib!=null?` · ${p.vram_gib} GiB/replica`:"";
+      return `<div class="swarm-standby"><b>${esc(p.name)}</b>`
+        +`<span class="swarm-badge">standby</span>`
+        +`<span>${esc(p.slots)} slots × up to ${esc(p.max_replicas)} replicas · ${esc(gpus)}${esc(vram)} · base :${esc(p.base_port)}</span></div>`;
+    }).join("");
+    return;
+  }
+  const curNames=Array.from(box.querySelectorAll(".proc-card")).map(el=>el.dataset.swarm);
+  const nextNames=reps.map(r=>r.name);
+  if(curNames.length!==nextNames.length || curNames.some((n,i)=>n!==nextNames[i])){
+    box.innerHTML="";
+    for(const r of reps){
+      const card=document.createElement("div");
+      card.className="proc-card";
+      card.dataset.swarm=r.name;
+      card.innerHTML=`
+        <div class="proc-head">
+          <span class="proc-name"></span>
+          <span class="swarm-badge" data-role="gpu"></span>
+          <span class="swarm-badge" data-role="port"></span>
+          <span class="swarm-badge" data-role="slots"></span>
+          <span class="proc-status" data-role="status"></span>
+        </div>
+        <div class="proc-meta" data-role="meta"></div>
+        <div class="proc-btns">
+          <button class="mini danger" data-act="stop">stop</button>
+          <button class="proc-log-toggle" data-act="usage">▸ usage</button>
+          <button class="proc-log-toggle" data-act="log">▸ logs</button>
+          <button class="proc-log-toggle" data-act="copy-logs" title="Copy the latest 200 log lines">copy logs</button>
+          <span class="proc-stats" data-role="stats"></span>
+        </div>
+        <div class="proc-usage" data-role="usage-panel" hidden></div>
+        <div class="proc-log${_swarmLogExpanded.has(r.name)?" expanded":""}" data-role="log-panel" ${_swarmLogExpanded.has(r.name)?"":"hidden"}>
+          <pre></pre>
+        </div>`;
+      card.querySelector(".proc-name").textContent=r.preset+" #"+(r.idx+1);
+      card.querySelector('[data-act="stop"]').onclick=()=>stopSwarmReplica(r.name);
+      card.querySelector('[data-act="usage"]').onclick=()=>toggleSwarmUsage(r.name);
+      card.querySelector('[data-act="log"]').onclick=()=>toggleSwarmLog(r.name);
+      card.querySelector('[data-act="copy-logs"]').onclick=()=>copySwarmLogs(r.name);
+      box.appendChild(card);
+    }
+  }
+  for(const r of reps){
+    const card=_swarmCardEl(r.name); if(!card) continue;
+    const st=r.stats||{};
+    const busyNow=st.requests_processing||0;
+    const defNow=st.requests_deferred||0;
+    card.querySelector('[data-role="gpu"]').textContent=r.gpu?("GPU "+r.gpu):"CPU";
+    card.querySelector('[data-role="port"]').textContent=":"+r.port;
+    card.querySelector('[data-role="slots"]').textContent=busyNow>0
+      ? `${busyNow}/${r.slots} busy`+(defNow?` (+${defNow} queued)`:"")
+      : `${r.slots} slots`;
+    const stEl=card.querySelector('[data-role="status"]');
+    stEl.textContent=(busyNow>0?"serving":"alive")+(r.pid?" (pid "+r.pid+")":"");
+    stEl.className="proc-status "+(busyNow>0?"busy":"alive");
+    const parts=[`target: ${r.target}`];
+    if(r.model && r.model!==r.preset) parts.push("model: "+r.model);
+    if(r.uptime_s!=null){ const m=Math.floor(r.uptime_s/60), sec=Math.floor(r.uptime_s%60); parts.push("uptime: "+m+"m "+sec+"s"); }
+    card.querySelector('[data-role="meta"]').textContent=parts.join("  ·  ");
+    const ps=[];
+    if(st.gen_tps_avg!=null) ps.push("gen "+st.gen_tps_avg+" tok/s");
+    if(st.prompt_tps_avg!=null) ps.push("pp "+st.prompt_tps_avg+" tok/s");
+    if(st.tokens_generated!=null) ps.push(st.tokens_generated+" tok");
+    card.querySelector('[data-role="stats"]').textContent=ps.join("  ·  ");
+    const uBtn=card.querySelector('[data-act="usage"]');
+    const uPanel=card.querySelector('[data-role="usage-panel"]');
+    uBtn.textContent=(_swarmUsageExpanded.has(r.name)?"▾":"▸")+" usage";
+    uPanel.hidden=!_swarmUsageExpanded.has(r.name);
+    if(!uPanel.hidden && !uPanel.dataset.loaded) loadSwarmUsage(r.name);
+    const lBtn=card.querySelector('[data-act="log"]');
+    lBtn.textContent=(_swarmLogExpanded.has(r.name)?"▾":"▸")+" logs";
+  }
+}
+async function refreshSwarmLog(name){
+  const card=_swarmCardEl(name); if(!card) return;
+  const logEl=card.querySelector('[data-role="log-panel"] pre'); if(!logEl) return;
+  try{
+    const ld=await (await api("/api/admin/swarm/"+encodeURIComponent(name)+"/logs?lines=200")).json();
+    const box=logEl.parentElement;
+    const atBottom=box.scrollTop+box.clientHeight>=box.scrollHeight-20;
+    logEl.textContent=(ld.lines||[]).join("\n");
+    if(atBottom) box.scrollTop=box.scrollHeight;
+  }catch(_){}
+}
+async function loadSwarmUsage(name){
+  const card=_swarmCardEl(name); if(!card) return;
+  const el=card.querySelector('[data-role="usage-panel"]'); if(!el) return;
+  el.dataset.loaded="1";
+  el.innerHTML="<p class='muted'>Reading live replica usage…</p>";
+  try{
+    const r=await api("/api/admin/swarm/"+encodeURIComponent(name)+"/usage");
+    const d=await r.json();
+    if(!r.ok){ el.innerHTML=`<p class="note err">${esc(d.detail||"usage unavailable")}</p>`; return; }
+    const ram=d.ram||{}, disk=d.disk||{}, mounts={};
+    (disk.mounts||[]).forEach(m=>{ mounts[m.path]=m; });
+    const vramRows=(d.vram||[]).map(v=>`<tr><td>GPU ${esc(v.gpu)}</td><td>${_gib(v.process_gib)}</td><td>${_gib(v.card_used_gib)}</td><td>${_gib(v.card_total_gib)}</td></tr>`).join("");
+    const diskRows=(disk.artifacts||[]).map(a=>{
+      const m=mounts[a.mount]||{};
+      return `<tr><td>${esc(a.kind)}</td><td class="usage-path">${esc(a.path)}${a.error?`<br><span class="s-err">${esc(a.error)}</span>`:""}</td><td>${_gib(a.size_gib)}</td><td>${esc(a.mount||"—")}</td><td>${_gib(m.free_gib)}</td></tr>`;
+    }).join("");
+    el.innerHTML=`
+      <div class="row"><b>${esc(d.preset)}</b><span class="muted">replica ${esc(d.slot)} · pid ${esc(d.pid)}</span>
+        <button class="mini" data-usage-refresh>refresh</button><span class="muted">${esc(d.collected_at||"")}</span></div>
+      <div class="grid usage-grid">
+        <div class="stat"><div class="k">Host RAM · ${esc(ram.processes||0)} processes</div><div class="v">${_gib(ram.used_gib)}</div><div class="muted">${esc(ram.source||"unavailable")}</div></div>
+        <div class="stat"><div class="k">Model artifacts</div><div class="v">${_gib(disk.total_gib)}</div><div class="muted">weights, projector and draft on disk</div></div>
+        <div class="stat"><div class="k">Per-process VRAM source</div><div class="v usage-source">${esc(d.vram_source||"unavailable")}</div><div class="muted">whole-card totals include other tenants</div></div>
+      </div>
+      <h2>VRAM per GPU</h2>
+      ${vramRows?`<table><thead><tr><th>GPU</th><th>This replica</th><th>Whole card used</th><th>Card total</th></tr></thead><tbody>${vramRows}</tbody></table>`:"<p class='muted'>No GPU VRAM reported — CPU replica or unavailable telemetry.</p>"}
+      <h2>Model artifacts on disk</h2>
+      ${diskRows?`<table><thead><tr><th>Artifact</th><th>Path</th><th>Size</th><th>Filesystem</th><th>Free</th></tr></thead><tbody>${diskRows}</tbody></table>`:"<p class='muted'>No local model artifacts found.</p>"}
+      ${(d.warnings||[]).length?`<p class="note err">${esc(d.warnings.join(" · "))}</p>`:""}`;
+    el.querySelector("[data-usage-refresh]").onclick=()=>loadSwarmUsage(name);
+  }catch(e){ el.innerHTML=`<p class="note err">usage probe failed: ${esc(e)}</p>`; }
+}
+function toggleSwarmUsage(name){
+  const card=_swarmCardEl(name); if(!card) return;
+  const el=card.querySelector('[data-role="usage-panel"]');
+  const btn=card.querySelector('[data-act="usage"]');
+  if(el.hidden){ el.hidden=false; _swarmUsageExpanded.add(name); loadSwarmUsage(name); }
+  else { el.hidden=true; _swarmUsageExpanded.delete(name); }
+  if(btn) btn.textContent=(el.hidden?"▸":"▾")+" usage";
+}
+function toggleSwarmLog(name){
+  const card=_swarmCardEl(name); if(!card) return;
+  const el=card.querySelector('[data-role="log-panel"]');
+  const btn=card.querySelector('[data-act="log"]');
+  if(el.hidden){ el.hidden=false; el.classList.add("expanded"); _swarmLogExpanded.add(name); refreshSwarmLog(name); }
+  else { el.hidden=true; el.classList.remove("expanded"); _swarmLogExpanded.delete(name); }
+  if(btn) btn.textContent=(el.hidden?"▸":"▾")+" logs";
+}
+async function copySwarmLogs(name){
+  const card=_swarmCardEl(name); if(!card) return;
+  const el=card.querySelector('[data-role="log-panel"] pre');
+  if(!el) return;
+  if(!el.textContent) await refreshSwarmLog(name);
+  let ok=true;
+  try{ await navigator.clipboard.writeText(el.textContent); }
+  catch(_){
+    const ta=document.createElement("textarea");
+    ta.value=el.textContent; ta.style.position="fixed"; ta.style.opacity="0";
+    document.body.appendChild(ta); ta.select();
+    try{ ok=document.execCommand("copy"); }catch(e){ ok=false; }
+    ta.remove();
+  }
+  note($("#swarmNote"), ok?("copied logs for "+name):("copy failed for "+name), ok);
+}
+async function stopSwarmReplica(name){
+  if(!await dlgConfirm("Stop swarm replica '"+name+"'? In-flight workers on it will fail.", {yes:"stop"})) return;
+  const r=await api("/api/admin/swarm/"+encodeURIComponent(name)+"/stop", {method:"POST"});
+  const j=await r.json().catch(()=>({}));
+  note($("#swarmNote"), r.ok?("stopped "+name):(j.detail||"stop failed"), r.ok);
+  _swarmLogExpanded.delete(name); _swarmUsageExpanded.delete(name);
+  setTimeout(loadProcs, 400);
+}
+if($("#swarmStopAll")) $("#swarmStopAll").onclick=async()=>{
+  if(!await dlgConfirm("Stop ALL running swarm worker replicas? Frees VRAM immediately; brain is untouched.", {yes:"stop all"})) return;
+  const r=await api("/api/admin/swarm/stop-all", {method:"POST"});
+  const j=await r.json().catch(()=>({}));
+  note($("#swarmNote"), r.ok?("stopped "+(j.stopped||[]).length+" replica(s)"):(j.detail||"stop-all failed"), r.ok);
+  _swarmLogExpanded.clear(); _swarmUsageExpanded.clear();
+  setTimeout(loadProcs, 400);
+};
+if($("#swarmLaunch")) $("#swarmLaunch").onclick=async()=>{
+  const btn=$("#swarmLaunch"); btn.disabled=true;
+  note($("#swarmNote"), "launching co-resident swarm replica…", true);
+  try{
+    const r=await api("/api/admin/swarm/launch", {method:"POST", headers:{"content-type":"application/json"}, body:"{}"});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok && j.replica){
+      const rep=j.replica;
+      note($("#swarmNote"), `started ${rep.preset} on ${rep.gpu?"GPU "+rep.gpu:"CPU"} :${rep.port}`, true);
+    }else{
+      note($("#swarmNote"), j.detail||"launch failed", false);
+    }
+  }catch(e){ note($("#swarmNote"), "launch failed: "+e, false); }
+  finally{ btn.disabled=false; setTimeout(loadProcs, 400); }
+};
 
 // ---- config editor ----
 let _cfgFlat={}, _cfgOverrides={}, _cfgEdits={}, _cfgHelp={};

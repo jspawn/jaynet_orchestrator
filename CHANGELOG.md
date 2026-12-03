@@ -5,6 +5,38 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.59.2 — 2026-12-03
+
+- **Swarm Web GUI — Admin & Chat (`web/routes_procs.py`, `web/routes_pages.py`,
+  `web/static/admin.{html,js,css}`, `web/static/app.{js,css}`,
+  `web/static/index.html`, `tests/test_admin_swarm.py`):**
+  - Adds `/api/admin/swarm`, `/api/admin/swarm/{name}/{logs,usage}`,
+    `/api/admin/swarm/{name}/stop`, `/api/admin/swarm/stop-all`, and
+    `/api/admin/swarm/launch` (VRAM/RAM-safe co-resident launch, zero eviction)
+    plus `requests_processing` / `requests_deferred` slot telemetry from
+    llama-server `/metrics`.
+  - Adds a live **Swarm workers** section in **Admin → Models → Servers** with
+    replica/slot/GPU summary chips, per-replica cards (GPU, port, live
+    `busy/slots`, tok/s, expandable per-replica VRAM/RAM usage and logs, stop),
+    `+ launch replica`, `stop all`, and standby capacity display.
+  - Adds dedicated **swarm capacity** (`slots / replica` and `max replicas`)
+    fields to the **Models → Presets** editor and capacity badges (`swarm · 5×4`)
+    in the presets table.
+  - Adds a `swarm` card to `/api/models` and the Chat UI sidebar footer
+    (live `replicas×slots` green indicator vs neutral `standby` dot + GPU/port
+    tooltip), fixes out-of-order parallel `subagent_finish` matching by worker
+    name, and groups concurrent swarm workers into a collapsible `.swarm-batch`
+    progress card.
+- **20-way swarm fan-out support (`tools/agent/fanout.py`,
+  `skills/swarm/SKILL.md`, `presets/swarm-voltron-1-1-mini.conf`,
+  `evals/agent-swarm-fanout-20.yaml`):** raises `agent.fanout` `_MAX_TASKS`
+  from `16` to `32`, calibrates `swarm-voltron-1-1-mini` `vram_gib` from `5` to
+  `7` GiB (matching its ~6.3 GiB live footprint so 2 replicas/GPU fit cleanly
+  alongside Occamy), and adds the 20-item `agent-swarm-fanout-20` eval case.
+
+- **Dependency security pin (`requirements.lock`, `requirements-tools.lock`):**
+  bumps `lxml-html-clean` from `0.4.5` to `0.4.7` (`CVE-2026-141555`).
+
 ## 1.59.1 — 2026-12-03
 
 - **Eval case schema fix (`evals/agent-swarm-fanout-10.yaml`):** replaces

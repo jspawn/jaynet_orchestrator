@@ -30,7 +30,7 @@ jsonschema-specifications==2025.9.1
 justext==3.0.2
 kiwisolver==1.5.0
 lxml==6.1.2
-lxml-html-clean==0.4.5
+lxml-html-clean==0.4.7
 markdown-it-py==4.2.0
 matplotlib==3.11.1
 mcp==2.2.0
