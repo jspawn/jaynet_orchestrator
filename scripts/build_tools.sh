@@ -868,9 +868,16 @@ PATCH
  void stream_session_manager::gc_loop() {
 PATCH
     cat > "${BASE_DIR}/patches/llama-stream-session-cap.patch" <<'PATCH'
+--- a/tools/server/server-stream.h
++++ b/tools/server/server-stream.h
+@@ -27,3 +27,4 @@
+     stream_session(std::string conversation_id_, size_t max_bytes_);
++    uint64_t    seq;        // monotonic creation order, for age-based cap eviction
+     stream_session(const stream_session &)             = delete;
+     stream_session & operator=(const stream_session &) = delete;
 --- a/tools/server/server-stream.cpp
 +++ b/tools/server/server-stream.cpp
-@@ -16,7 +16,12 @@
+@@ -12,7 +12,12 @@
  namespace {
  constexpr int64_t STREAM_SESSION_TTL_SECONDS         = 300;
  constexpr size_t  STREAM_SESSION_MAX_BYTES           = 4 * 1024 * 1024;
@@ -883,15 +890,7 @@ PATCH
  constexpr int64_t STREAM_READ_WAKE_INTERVAL_MS       = 200;
  
  int64_t now_seconds() {
-@@ -75,6 +80,7 @@
- struct stream_session {
-     std::string conversation_id;
-     int64_t     started_ts; // unix seconds at construction
-+    uint64_t    seq;        // monotonic creation order, for age-based cap eviction
- 
-     stream_session(std::string conversation_id_, size_t max_bytes_);
-     stream_session(const stream_session &)             = delete;
-@@ -111,6 +117,7 @@
+@@ -70,6 +76,7 @@
  stream_session::stream_session(std::string conversation_id_, size_t max_bytes_)
      : conversation_id(std::move(conversation_id_))
      , started_ts(now_seconds())
@@ -899,7 +898,7 @@ PATCH
      , prefix_dropped(0)
      , cap_bytes(max_bytes_)
      , done(false)
-@@ -236,6 +243,7 @@
+@@ -204,6 +211,7 @@
      // evict any previous session on the same conv, this guarantees the invariant
      // "one conv = at most one live session" and propagates cancel to its producer
      stream_session_ptr previous;
@@ -907,7 +906,7 @@ PATCH
      auto fresh = std::make_shared<stream_session>(conversation_id, STREAM_SESSION_MAX_BYTES);
      {
          std::unique_lock<std::shared_mutex> lock(map_mu);
-@@ -244,6 +252,21 @@
+@@ -212,6 +220,21 @@
              previous = it->second;
              it->second = fresh;
          } else {
@@ -929,7 +928,7 @@ PATCH
              sessions.emplace(conversation_id, fresh);
          }
      }
-@@ -251,6 +274,11 @@
+@@ -219,6 +242,11 @@
          previous->cancel();
          previous->finalize();
      }
