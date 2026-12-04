@@ -547,3 +547,77 @@ def test_saber_occamy_maps_self_contained_w4a8_pack(tmp_path):
     (pack / "rank1/dense.pack").unlink()
     with pytest.raises(ValueError, match="rank1/dense.pack"):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+
+def test_saber_qwen4_maps_self_contained_w4a8_ple_and_dflash2(tmp_path):
+    pack = tmp_path / "qwen4-35b-a3b-mxfp4-w4a8"
+    for rel in ("manifest.json", "config.json", "tokenizer.json",
+                "chat_template.jinja", "rank0/dense.pack",
+                "rank1/dense.pack", "shared/dense.pack",
+                "ple/ple_table.bin", "ple/ple_index.json"):
+        p = pack / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("ok")
+    draft = tmp_path / "qwen4-35b-a3b-dflash2"
+    for rel in ("manifest.json", "dflash2.pack", "config.json"):
+        p = draft / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("ok")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    binary = repo / "saber"
+    binary.write_text("")
+    conf = {
+        "SABER_MODEL": "qwen4",
+        "MODEL_PATH": str(pack),
+        "MTP_MODEL": str(draft),
+        "SABER_REPO": str(repo),
+        "SABER_BIN": str(binary),
+        "CTX_SIZE": "262144",
+        "MAX_NUM_SEQS": "1",
+    }
+    argv, env, warns = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="qwen4-35b-a3b-w4a8-saber-tp2"))
+    assert argv == ["/bin/x"]
+    assert env["SABER_MODEL"] == "qwen4"
+    assert env["QWEN4_PACK"] == str(pack)
+    assert env["QWEN4_DFLASH2_PACK"] == str(draft)
+    assert env["USE_DFLASH2"] == "1"
+    assert env["SERVED_NAME"] == "qwen4-35b-a3b-w4a8-saber-tp2"
+    assert env["HIP_DEVICES"] == "0,1" and "DEVICE" not in env
+    assert env["MAX_CTX"] == "262144" and env["MAX_REQUESTS"] == "1"
+    assert warns == []
+
+    with pytest.raises(ValueError, match="two GPUs"):
+        build_argv("saber", conf, **_kwargs(gpu="0"))
+
+    (draft / "dflash2.pack").unlink()
+    with pytest.raises(ValueError, match="dflash2.pack"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+    conf.pop("MTP_MODEL")
+    _, env_nodraft, _ = build_argv("saber", conf, **_kwargs(gpu="0,1"))
+    assert env_nodraft["QWEN4_DFLASH2_PACK"] == ""
+    assert env_nodraft["USE_DFLASH2"] == "0"
+
+    (pack / "ple/ple_table.bin").unlink()
+    with pytest.raises(ValueError, match="ple/ple_table.bin"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+
+def test_saber_daisyrose_and_kolibri_accept_self_contained_packs(tmp_path):
+    for model, ckpt_key, pack_key in (
+        ("daisyrose", "DAISY_CHECKPOINT", "DAISY_PACK"),
+        ("kolibri", "KOLIBRI_CHECKPOINT", "KOLIBRI_PACK"),
+    ):
+        pack = tmp_path / f"{model}-self"
+        pack.mkdir()
+        for rel in ("manifest.json", "rank0.pack", "rank1.pack",
+                    "config.json", "tokenizer.json", "chat_template.jinja"):
+            (pack / rel).write_text("ok")
+        conf = {"SABER_MODEL": model, "MODEL_PATH": str(pack),
+                "CTX_SIZE": "262144", "MAX_NUM_SEQS": "1"}
+        _, env, warns = build_argv("saber", conf, **_kwargs(gpu="0,1"))
+        assert env[pack_key] == str(pack)
+        assert env[ckpt_key] == str(pack)
+        assert warns == []

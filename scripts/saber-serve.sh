@@ -18,6 +18,8 @@ elif [[ "$SABER_MODEL" == kolibri ]]; then
     NATIVE_LAUNCHER="${SABER_KOLIBRI_LAUNCHER:-$SABER_REPO/tools/kolibri_serve_native.sh}"
 elif [[ "$SABER_MODEL" == daisyrose ]]; then
     NATIVE_LAUNCHER="${SABER_DAISYROSE_LAUNCHER:-$SABER_REPO/tools/serve_daisyrose_native.sh}"
+elif [[ "$SABER_MODEL" == qwen4 ]]; then
+    NATIVE_LAUNCHER="${SABER_QWEN4_LAUNCHER:-$SABER_REPO/tools/serve_qwen4_native.sh}"
 fi
 RUNTIME="${SABER_RUNTIME:-auto}"
 if [[ "$RUNTIME" != auto && "$RUNTIME" != native && "$RUNTIME" != container ]]; then
@@ -26,7 +28,7 @@ if [[ "$RUNTIME" != auto && "$RUNTIME" != native && "$RUNTIME" != container ]]; 
 fi
 
 TP_ARGS=()
-if [[ "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose ]]; then
+if [[ "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose || "$SABER_MODEL" == qwen4 ]]; then
     [[ "${HIP_DEVICES:-}" =~ ^[0-9]+,[0-9]+$ ]] \
         || { echo "saber: $SABER_MODEL needs HIP_DEVICES=<card,card> (TP=2)" >&2; exit 1; }
 elif [[ -n "${DEVICE:-}" ]]; then
@@ -78,7 +80,7 @@ if [[ "$RUNTIME" != container && -x "$NATIVE_LAUNCHER" ]]; then
     rc=$?
     exit "$rc"
 fi
-if [[ "$RUNTIME" == native || "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose ]]; then
+if [[ "$RUNTIME" == native || "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose || "$SABER_MODEL" == qwen4 ]]; then
     echo "saber: native launcher not executable: $NATIVE_LAUNCHER" >&2
     exit 1
 fi

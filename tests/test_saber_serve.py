@@ -279,6 +279,26 @@ printf 'daisyrose:%s\\n' "$*" >> "$FAKE_LOG"
     assert "--tp" not in log.read_text()
 
 
+def test_saber_qwen4_uses_native_launcher_without_27b_tp_args(tmp_path):
+    repo, bindir = _fake_native(tmp_path)
+    native = repo / "tools" / "serve_qwen4_native.sh"
+    native.write_text("""#!/usr/bin/env bash
+HOST=${HOST:-127.0.0.1}
+set -u
+printf 'qwen4:%s\\n' "$*" >> "$FAKE_LOG"
+""")
+    native.chmod(0o755)
+    env, log = _env(tmp_path, repo, bindir)
+    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "qwen4",
+                "HIP_DEVICES": "0,1"})
+    result = subprocess.run(
+        [str(SCRIPT), "--no-capture"], env=env,
+        capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert "qwen4:--no-build --no-capture" in log.read_text()
+    assert "--tp" not in log.read_text()
+
+
 def test_build_tools_default_native_and_keep_container_fallback():
     build = (Path(__file__).parents[1] / "scripts" / "build_tools.sh").read_text()
     assert 'local mode="${SABER_BUILD:-native}"' in build
@@ -297,6 +317,7 @@ def test_native_compatibility_wrappers_delegate_to_unified_checkout():
         "saber-ripple-native.sh": "ripple_serve_native.sh",
         "saber-kolibri-native.sh": "kolibri_serve_native.sh",
         "saber-occamy-native.sh": "serve_occamy_native.sh",
+        "saber-qwen4-native.sh": "serve_qwen4_native.sh",
     }
     for script, launcher in mapping.items():
         text = (root / "scripts" / script).read_text()

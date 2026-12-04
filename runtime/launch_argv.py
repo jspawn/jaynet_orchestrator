@@ -233,7 +233,7 @@ def _saber_kolibri_env(conf: dict[str, str], cards: list[str], *, host: str,
     if len(cards) != 2:
         raise ValueError("saber Kolibri needs two GPUs (TP=2)")
     model = (conf.get("MODEL_PATH") or "").strip()
-    checkpoint = (conf.get("KOLIBRI_CHECKPOINT") or "").strip()
+    checkpoint = (conf.get("KOLIBRI_CHECKPOINT") or "").strip() or model
     repo = (conf.get("SABER_REPO") or "").strip()
     if repo and not os.path.isdir(repo):
         raise ValueError(f"saber Kolibri repository not found: {repo}")
@@ -268,7 +268,7 @@ def _saber_daisyrose_env(conf: dict[str, str], cards: list[str], *, host: str,
     if len(cards) != 2:
         raise ValueError("saber DaisyRose needs two GPUs (TP=2)")
     model = (conf.get("MODEL_PATH") or "").strip()
-    checkpoint = (conf.get("DAISY_CHECKPOINT") or "").strip()
+    checkpoint = (conf.get("DAISY_CHECKPOINT") or "").strip() or model
     repo = (conf.get("SABER_REPO") or "").strip()
     binary = (conf.get("SABER_BIN") or "").strip()
     if repo and not os.path.isdir(repo):
@@ -336,12 +336,63 @@ def _saber_flashnext_env(conf: dict[str, str], cards: list[str], *, host: str,
     return env
 
 
+def _saber_qwen4_env(conf: dict[str, str], cards: list[str], *, host: str,
+                     port: str, alias: str) -> dict[str, str]:
+    """Validate the Qwen4-35B-A3B W4A8 + PLE (+ optional DFlash2) packs and env."""
+    if len(cards) != 2:
+        raise ValueError("saber Qwen4 needs two GPUs (TP=2)")
+    model = (conf.get("MODEL_PATH") or "").strip()
+    draft = (conf.get("MTP_MODEL") or "").strip()
+    repo = (conf.get("SABER_REPO") or "").strip()
+    binary = (conf.get("SABER_BIN") or "").strip()
+    if repo and not os.path.isdir(repo):
+        raise ValueError(f"saber Qwen4 repository not found: {repo}")
+    if binary and not os.path.isfile(binary):
+        raise ValueError(f"saber Qwen4 binary not found: {binary}")
+    if not os.path.isdir(model):
+        raise ValueError(f"saber Qwen4 pack directory not found: {model or '<unset>'}")
+    for relative in ("manifest.json", "rank0/dense.pack", "rank1/dense.pack",
+                     "shared/dense.pack", "ple/ple_table.bin",
+                     "ple/ple_index.json", "config.json", "tokenizer.json",
+                     "chat_template.jinja"):
+        if not os.path.isfile(os.path.join(model, relative)):
+            raise ValueError(f"saber Qwen4 pack file not found: {model}/{relative}")
+    if draft:
+        if not os.path.isdir(draft):
+            raise ValueError(f"saber Qwen4 DFlash2 pack directory not found: {draft}")
+        for relative in ("manifest.json", "dflash2.pack", "config.json"):
+            if not os.path.isfile(os.path.join(draft, relative)):
+                raise ValueError(
+                    f"saber Qwen4 DFlash2 pack file not found: {draft}/{relative}")
+    env = {
+        "PORT": str(port), "HOST": host, "SABER_MODEL": "qwen4",
+        "QWEN4_PACK": model, "QWEN4_DFLASH2_PACK": draft,
+        "USE_DFLASH2": "1" if draft else "0",
+        "SERVED_NAME": alias or "qwen4-35b-a3b",
+        "CNAME": f"saber-jaynet-{port}", "HIP_DEVICES": ",".join(cards),
+        "MAX_REQUESTS": conf.get("MAX_NUM_SEQS") or "1",
+    }
+    if repo:
+        env["SABER_REPO"] = repo
+    if binary:
+        env["SABER_BIN"] = binary
+    if conf.get("CTX_SIZE"):
+        env["MAX_CTX"] = conf["CTX_SIZE"]
+    if conf.get("PREFIX_CACHE_MIB"):
+        env["PREFIX_CACHE_MIB"] = conf["PREFIX_CACHE_MIB"]
+    if conf.get("PLE_CACHE_MIB"):
+        env["PLE_CACHE_MIB"] = conf["PLE_CACHE_MIB"]
+    return env
+
+
 def _saber_env(conf: dict[str, str], cards: list[str], *, host: str,
                port: str, alias: str) -> dict[str, str]:
     """Validate a managed Saber pack and render its native launcher's env."""
     model = (conf.get("MODEL_PATH") or "").strip()
     if conf.get("SABER_MODEL") == "occamy":
         return _saber_occamy_env(conf, cards, host=host, port=port, alias=alias)
+    if conf.get("SABER_MODEL") == "qwen4":
+        return _saber_qwen4_env(conf, cards, host=host, port=port, alias=alias)
     if conf.get("SABER_MODEL") == "inkling":
         return _saber_inkling_env(conf, cards, host=host, port=port, alias=alias)
     if conf.get("SABER_MODEL") == "kolibri":
