@@ -139,6 +139,33 @@ class FinalAnswerGuard:
         raise NotImplementedError
 
 
+def _can_switch_think(gctx: GuardContext, *, require_call_think: bool = True) -> bool:
+    """True when the active local model supports the per-turn thinking switch."""
+    if require_call_think and not gctx.call_think:
+        return False
+    rt = gctx.runtime
+    model = gctx.eff_model
+    think_aliases = getattr(
+        rt, "_think_aliases",
+        getattr(rt, "_think_switch_aliases", None))
+    return _is_local_model(model, rt._local_aliases) and (
+        think_aliases is None or model in think_aliases)
+
+
+def _needs_tool_action(gctx: GuardContext, rs: RunState) -> bool:
+    """True when no tool has run yet on a task expecting tool/file work."""
+    if rs.any_tool_turn >= 0:
+        return False
+    if rs.just_reply_armed:
+        return True
+    if rs.verify_state.get("active") and not rs.verify_state.get("passed"):
+        return True
+    missing_fn = getattr(gctx.runtime, "_missing_deliverables", None)
+    if callable(missing_fn) and gctx.ctx is not None:
+        return bool(missing_fn(gctx.ctx, gctx.user_message, ""))
+    return False
+
+
 class CompletionCapGuard(FinalAnswerGuard):
     """A generation cut at the completion cap DURING REASONING comes back
     finish_reason 'length' with no content at all (thinking ate the whole
@@ -155,22 +182,16 @@ class CompletionCapGuard(FinalAnswerGuard):
         # Retry with thinking OFF when the backend honors the jinja switch:
         # the alternative (think again) just re-burns the cap. Cloud/other
         # backends keep the plain nudge — they run at provider default anyway.
-        rt = self.gctx.runtime
         model = self.gctx.eff_model
-        think_aliases = getattr(
-            rt, "_think_aliases",
-            getattr(rt, "_think_switch_aliases", None))
-        switchable = self.gctx.call_think and _is_local_model(
-            model, rt._local_aliases) and (
-            think_aliases is None or model in think_aliases)
-        compute_no_tools = rs.just_reply_armed and rs.any_tool_turn < 0
-        if compute_no_tools:
+        switchable = _can_switch_think(self.gctx, require_call_think=True)
+        needs_tool = _needs_tool_action(self.gctx, rs)
+        if needs_tool:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning before calling any tool. "
-                       "Do not keep solving this in your head — run code.check "
-                       "(language=python) to compute and verify it, or "
-                       "web.search for fresh facts, then give your final "
-                       "answer.")
+                       "Do not keep solving this in your head — run a short "
+                       "tool call now (fs.write, code.check with "
+                       "language=python, web.search, or specialist.delegate), "
+                       "then give your final answer.")
         else:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning and contained no "
@@ -182,7 +203,7 @@ class CompletionCapGuard(FinalAnswerGuard):
         tail = (self.gctx.turn.get("reasoning_tail") or "").strip()
         if tail:
             closing = ("\nDo not re-derive in prose — run a short tool call now."
-                       if compute_no_tools
+                       if needs_tool
                        else "\nDo not restart — conclude now.")
             message += ("\n\nYour reasoning was cut off; it "
                         "ended with:\n…" + tail[-900:] + closing)
@@ -203,14 +224,26 @@ class TruncationGuard(FinalAnswerGuard):
         if not answer.strip() \
                 or self.gctx.turn.get("finish_reason") != "length":
             return None
+        # Keep thinking OFF on the retry when the backend supports it — if this
+        # turn was already a think-off retry of a cap-out (live: tb-regex-log),
+        # letting thinking turn back ON just re-burns 8192 empty tokens.
+        keep_think_off = _can_switch_think(self.gctx, require_call_think=False)
+        if _needs_tool_action(self.gctx, rs):
+            message = ("Your previous reply was cut off at the completion-"
+                       "token cap mid-sentence before calling any tool. Stop "
+                       "deriving in prose — issue a short tool call now "
+                       "(fs.write, code.check, or specialist.delegate) to "
+                       "complete the work, then give a concise final answer.")
+        else:
+            message = ("Your previous reply was cut off at the "
+                       "completion-token cap mid-sentence. Restate your "
+                       "final answer concisely — a few sentences, no "
+                       "tool calls.")
         return Nudge("model_turn_truncated",
                      {"model": self.gctx.eff_model,
                       "completion_tokens": (self.gctx.turn.get("usage") or {})
                       .get("completion_tokens")},
-                     "Your previous reply was cut off at the "
-                     "completion-token cap mid-sentence. Restate your "
-                     "final answer concisely — a few sentences, no "
-                     "tool calls.")
+                     message, think_off=keep_think_off)
 
 
 class EmptyFinalGuard(FinalAnswerGuard):

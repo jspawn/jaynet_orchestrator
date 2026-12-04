@@ -5,6 +5,28 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.60.3 — 2026-12-04
+
+- **Harness & tool recovery fixes from the `v1.60.2` eval delta (`runtime/final_guards.py`,
+  `runtime/loop.py`, `tools/web/search_fetch.py`, `tools/skill/load.py`,
+  `runtime/todos.py`, `tests/test_eval_delta_fixes.py`):**
+  - **`CompletionCapGuard` & `TruncationGuard` on 0-tool runs:** When a turn
+    hits the completion cap before calling any tool on a task with an active
+    verify spec, `just_reply_armed`, or missing named deliverables (e.g.,
+    `tb-regex-log`), the nudge now asks for a concise tool call instead of
+    forbidding tool calls; `TruncationGuard` also keeps `think_off=True` for
+    local switchable models so retrying a think-off truncated turn does not
+    flip thinking back on and cap empty again.
+  - **`web.search` relaxed-query fallback:** When a query containing exact
+    quotes or boolean `OR`/`AND` operators returns 0 results across all
+    backends, `WebSearch` retries once with quotes and boolean operators
+    stripped before reporting search degraded.
+  - **`skill.load` parameter alias:** Accepts `skill` as an alias for `name`
+    and returns an explicit missing-`name` error when empty.
+  - **`todos` prose-requirement clear hint:** `action="verify"` on a
+    requirement without a shell check now explicitly suggests
+    `todos(requirements=[])` alongside `todos(requirements=[...])`.
+
 ## 1.60.2 — 2026-12-03
 
 - **Mobile viewport & virtual-keyboard layout (`web/static/index.html`,

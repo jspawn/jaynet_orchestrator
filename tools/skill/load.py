@@ -40,11 +40,20 @@ class SkillLoad(Tool):
     }
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        name = (args.get("name") or "").strip()
+        # Accept `skill` as an alias for `name` (models occasionally call
+        # skill.load(skill="image") and previously got "no such skill: ''").
+        name = (args.get("name") or args.get("skill") or "").strip()
+        user_dir = paths.user_skills_dir(getattr(ctx, "owner", None))
+        if not name:
+            available = ", ".join(discover_skills_layered_cached(
+                _skills_dir(ctx), paths.CUSTOM_SKILLS_DIR,
+                user_dir=user_dir).keys()) or "(none)"
+            return ToolResult(
+                status="error", result=None,
+                error=f"missing 'name' parameter — pass name='<skill>'. Available: {available}")
         if name in (getattr(ctx, "disabled_skills", None) or ()):
             return ToolResult(status="error", result=None,
                               error=f"skill {name!r} is not available in this run")
-        user_dir = paths.user_skills_dir(getattr(ctx, "owner", None))
         payload = load_skill(_skills_dir(ctx), name,
                              custom_dir=paths.CUSTOM_SKILLS_DIR,
                              user_dir=user_dir)

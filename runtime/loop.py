@@ -2327,6 +2327,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         rewriting tests (the tamper guard above still applies)."""
         verify_spec = self._normalize_verify(verify)
         rs.verify_state = {"attempts": 0, "passed": False,
+                        "active": verify_spec is not None,
                         "baseline": (self._snapshot_protected(work_root, verify_spec["protect"])
                                      if verify_spec and verify_spec["protect"] else {})}
         if verify_spec is not None and verify_spec.get("hook") is None \

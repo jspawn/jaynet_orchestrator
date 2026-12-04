@@ -360,8 +360,9 @@ class TodoList:
             if not rc or not rc.get("check"):
                 return [], _err(
                     f"requirement {text[:60]!r} has no shell check — "
-                    "if it is a prose/format requirement you verified yourself, "
-                    "clear it via todos(requirements=[...]) omitting it "
+                    "if you verified this prose/format requirement yourself, "
+                    "clear it via todos(requirements=[]) (with no action) or "
+                    "todos(requirements=[...]) omitting it "
                     "(or attach a shell check with '| check: <cmd>')")
             return [{"kind": "requirement", "text": text,
                      "check": rc["check"]}], None

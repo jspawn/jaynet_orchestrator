@@ -336,6 +336,17 @@ def _parse_ddg_html(body: str, n: int) -> list[dict]:
     return out
 
 
+def _relax_search_query(query: str) -> str | None:
+    """Strip exact-phrase quotes and boolean OR/AND operators when a strict
+    query returns zero results across all search backends."""
+    stripped = re.sub(r'["“”]+', " ", query)
+    stripped = re.sub(r"\b(?:OR|AND)\b", " ", stripped)
+    stripped = re.sub(r"\s+", " ", stripped).strip()
+    if not stripped or stripped == query.strip():
+        return None
+    return stripped
+
+
 class WebSearch(Tool):
     name = "web.search"
     read_only = True
@@ -355,23 +366,19 @@ class WebSearch(Tool):
         "required": ["query"],
     }
 
-    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        query = args["query"]
-        n = min(int(args.get("max_results", 5)), 10)
-        cfg = ctx.config.get("tools", {}).get("web", {})
-        endpoint = cfg.get("search_endpoint")
-
-        # Priority: SearxNG -> Tavily -> DDG. Falls through on failure AND on
-        # ZERO results: an empty list usually means a degraded backend (DDG
-        # bot-block page, quota error body) rather than "nothing exists" —
-        # returning [] silently lets the model conclude "no sources found"
-        # and hallucinate instead of reporting that search is broken.
-        errors = []
+    async def _try_backends(
+        self, query: str, n: int, cfg: dict, endpoint: str | None, ctx: ToolContext,
+    ) -> tuple[list[dict] | None, list[str]]:
+        # Priority: SearxNG -> Tavily -> DDG -> headless browser. Falls through
+        # on failure AND on ZERO results: an empty list usually means a degraded
+        # backend (DDG bot-block page, quota error body) rather than "nothing
+        # exists".
+        errors: list[str] = []
         if endpoint:
             try:
                 res = await self._search_searxng(endpoint, query, n)
                 if res:
-                    return ToolResult(status="ok", result=res)
+                    return res, errors
                 errors.append("searxng: 0 results")
             except Exception as e:
                 errors.append(f"searxng: {type(e).__name__}: {e}")
@@ -380,7 +387,7 @@ class WebSearch(Tool):
             try:
                 res = await self._search_tavily(query, n, cfg)
                 if res:
-                    return ToolResult(status="ok", result=res)
+                    return res, errors
                 errors.append("tavily: 0 results")
             except Exception as e:
                 errors.append(f"tavily: {type(e).__name__}: {e}")
@@ -388,7 +395,7 @@ class WebSearch(Tool):
         try:
             res = await self._search_ddg(query, n)
             if res:
-                return ToolResult(status="ok", result=res)
+                return res, errors
             errors.append("ddg: 0 results (bot-blocked?)")
         except Exception as e:
             errors.append(f"ddg: {type(e).__name__}: {e}")
@@ -400,10 +407,32 @@ class WebSearch(Tool):
             try:
                 res = await self._search_browser(query, n, ctx)
                 if res:
-                    return ToolResult(status="ok", result=res)
+                    return res, errors
                 errors.append("browser: 0 results")
             except Exception as e:
                 errors.append(f"browser: {type(e).__name__}: {e}")
+        return None, errors
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        query = args["query"]
+        n = min(int(args.get("max_results", 5)), 10)
+        cfg = ctx.config.get("tools", {}).get("web", {})
+        endpoint = cfg.get("search_endpoint")
+
+        res, errors = await self._try_backends(query, n, cfg, endpoint, ctx)
+        if res:
+            return ToolResult(status="ok", result=res)
+
+        # Quoted phrases and boolean OR/AND frequently return 0 hits on
+        # SearXNG/DDG even when plain-keyword queries succeed (seen live on
+        # gaia-7d4a7d1d / gaia-cabe07ed). Retry once relaxed before failing.
+        relaxed = _relax_search_query(query)
+        if relaxed:
+            res2, errors2 = await self._try_backends(relaxed, n, cfg, endpoint, ctx)
+            if res2:
+                return ToolResult(status="ok", result=res2)
+            errors.append(f"relaxed({relaxed!r}): " + "; ".join(errors2))
+
         return ToolResult(
             status="error", result=None,
             error="no search backend returned results — web search is "
