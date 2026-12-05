@@ -673,6 +673,7 @@ models:
     reasoning: "math, logic, planning, tricky deduction"
     security: "security research, exploit analysis, pentesting"
     vision: "image understanding"
+    ocr: "document OCR, tables, charts, forms, math formulas, and dense printed text extraction"
     visual-web: "rendered-page understanding — screenshots, visual layout, indentation, positioning"
     dom-analysis: "DOM and raw-HTML analysis — page structure, selectors, markup-level evidence"
     multi-step: "multi-step reasoning chains, puzzles, long sequential computations"

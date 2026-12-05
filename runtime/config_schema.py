@@ -422,6 +422,8 @@ class ModelsConfig(_Section):
                         "selectors, markup-level evidence",
         "multi-step": "multi-step reasoning chains, puzzles, long "
                       "sequential computations",
+        "ocr": "document OCR, tables, charts, forms, math formulas, "
+               "and dense printed text extraction",
         "osint": "open-source intelligence, threat intel, investigative "
                  "research — source grading, attribution, geolocation, "
                  "passive recon",

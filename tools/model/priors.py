@@ -23,6 +23,14 @@ _PRIORS: list[tuple[str, list[str], str]] = [
      "SWE-bench/LiveCodeBench coder line"),
     ("codestral", ["coding"], "LiveCodeBench coder line"),
     ("devstral", ["coding"], "SWE-bench coder line"),
+    # --- document OCR / visual extraction specialists ---
+    ("granite-vision", ["ocr"],
+     "IBM Granite Vision document/chart/table/form VDU line"),
+    ("granite-docling", ["ocr"],
+     "IBM Granite Docling full-page document/formula/table converter"),
+    ("glm-ocr", ["ocr"], "GLM-OCR dense text/table/formula parser"),
+    ("paddleocr-vl", ["ocr"], "PaddleOCR-VL document/formula/chart OCR line"),
+    ("deepseek-ocr", ["ocr"], "DeepSeek-OCR document-to-markdown parser"),
     # --- security fine-tunes ---
     ("dolphin", ["security"],
      "uncensored fine-tune line, common pentest/CTF choice"),

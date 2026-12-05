@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.61.2 — 2026-12-05
+
+- **`ocr` strength & new vision/OCR reference presets (`config/runtime.yaml`,
+  `runtime/config_schema.py`, `runtime/eval_strengths.py`,
+  `tools/model/priors.py`, `skills/image/SKILL.md`, `presets/`):**
+  - Registered the `ocr` strength tag (`"document OCR, tables, charts, forms,
+    math formulas, and dense printed text extraction"`), mapped `ocr` /
+    `document` / `table` / `chart` eval case tags, added model-family priors
+    (`granite-vision`, `granite-docling`, `glm-ocr`, `paddleocr-vl`,
+    `deepseek-ocr`), and documented `ocr` delegation in `skills/image/SKILL.md`.
+  - Added reference presets for CPU document/OCR models
+    (`presets/vision-granite-5-0-4b.conf`,
+    `presets/vision-granite-docling-v2-2b.conf`) and GPU image captioning
+    (`presets/vision-pixtral-12b-captioner.conf`).
+
 ## 1.61.1 — 2026-12-05
 
 - **Eval-driven harness & vision fixes (`runtime/todos.py`,

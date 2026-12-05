@@ -31,7 +31,10 @@ it's really text you need.
 For dense printed text, tables, math worksheets, or exact numbers/codes,
 **cross-check** the vision description against `tesseract` (below) in a
 separate `code.check` step before computing — small local vision models can
-misread digits, fractions, or tight rows.
+misread digits, fractions, or tight rows. If an `ocr`-tagged preset is
+configured (e.g. Granite Vision / Docling), you can also route dense charts,
+tables, forms, or document OCR via `specialist.delegate(strength="ocr", ...)`
+or call that preset directly via `llm.call(model=..., images=[...])`.
 
 ## Text in the image (OCR) — exact text & cross-check
 
