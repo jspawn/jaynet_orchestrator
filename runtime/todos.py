@@ -243,6 +243,10 @@ class TodoList:
                 return _err("; ".join(errs[:3])
                             + (" …" if len(errs) > 3 else ""))
             return None
+        if "requirements" in payload and not any(
+                payload.get(k) is not None
+                for k in ("id", "title", "items", "status", "note", "desc", "check")):
+            return None
         msg = self._update_one(payload)
         return _err(msg) if msg else None
 
@@ -253,8 +257,13 @@ class TodoList:
         if it is None:
             ref = payload.get("title") or payload.get("id") or "?"
             if not self.items:
-                return ("no todos yet — create them first (action 'add' or a "
+                hint = ("no todos yet — create them first (action 'add' or a "
                         "full-set update with items), then update by id")
+                if self.requirements:
+                    hint += (". You have open requirements — to clear verified "
+                             "prose requirements, call todos(requirements=[]) "
+                             "with no action (or pass only the remaining ones)")
+                return hint
             return (f"{str(ref)[:40]}: needs the id or exact title of an "
                     "existing item — current: "
                     + ", ".join(f"{i['id']}={i['title'][:30]}"

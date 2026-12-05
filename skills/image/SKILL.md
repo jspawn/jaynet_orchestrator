@@ -28,7 +28,12 @@ If the vision slot isn't running or assigned, the call returns a clear error
 saying so — don't retry blindly; tell the user, or fall back to OCR below if
 it's really text you need.
 
-## Text in the image (OCR) — the always-available fallback
+For dense printed text, tables, math worksheets, or exact numbers/codes,
+**cross-check** the vision description against `tesseract` (below) in a
+separate `code.check` step before computing — small local vision models can
+misread digits, fractions, or tight rows.
+
+## Text in the image (OCR) — exact text & cross-check
 
 For screenshots, scans, or photos of documents, extract the text with
 `tesseract` via **code.check** — synchronous, the text comes straight back in
@@ -39,8 +44,8 @@ the result:
 (Needs `tesseract` — shipped in the devbox toolchain container and common on
 the host. If it's missing, say so rather than guessing the content.) For
 multi-language or better accuracy, `tesseract <img> stdout -l eng+deu --psm 6`.
-Use this when no vision slot is running, or when you only need the text and a
-cheap local pass beats a model call.
+Use this to cross-check dense printed text or numbers from `llm.call`, when you
+only need exact text, or when no vision slot is running.
 
 ## Notes
 

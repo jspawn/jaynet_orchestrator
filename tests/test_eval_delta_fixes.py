@@ -10,7 +10,12 @@ import types
 
 import pytest
 
-from runtime.final_guards import CompletionCapGuard, GuardContext, TruncationGuard
+from runtime.final_guards import (
+    CompletionCapGuard,
+    GuardContext,
+    RequirementsGuard,
+    TruncationGuard,
+)
 from runtime.run_state import RunState
 from runtime.todos import TodoList
 from runtime.tool_base import ToolContext
@@ -141,3 +146,64 @@ def test_todos_verify_prose_requirement_points_to_empty_requirements_clear():
     res = tl.apply({"action": "verify", "requirement": "Output format"})
     assert res["status"] == "error"
     assert "todos(requirements=[])" in res["error"]
+
+
+@pytest.mark.asyncio
+async def test_todos_empty_update_and_requirements_guard_show_clear_syntax():
+    tl = TodoList()
+    tl.ensure_requirement("[must] Comma-separated numbers only")
+
+    # Updating a nonexistent todo item when only prose requirements exist
+    # explains how to clear requirements directly.
+    err = tl.apply({"action": "update", "id": 1, "status": "done"})
+    assert err["status"] == "error"
+    assert "no todos yet" in err["error"]
+    assert "todos(requirements=[])" in err["error"]
+
+    # RequirementsGuard nudge explicitly shows the clear call syntax.
+    rs = RunState(budget=None)
+    rs.todo_list = tl
+    gctx = GuardContext(
+        runtime=_fake_rt(), ctx=None, cfg={}, user_message="list numbers",
+        depth=0, eff_model="local-orchestrator", turn={}, call_think=True,
+    )
+    nudge = await RequirementsGuard(gctx).check(rs, "1, 2, 3")
+    assert nudge is not None
+    assert "todos(requirements=[])" in nudge.message
+    assert "todos(requirements=[...])" in nudge.message
+
+    # action="update" with only requirements=[] is accepted cleanly.
+    ok = tl.apply({"action": "update", "requirements": []})
+    assert ok["status"] == "ok"
+    assert ok["requirements"] == []
+
+
+@pytest.mark.asyncio
+async def test_cap_guard_mid_run_allows_short_tool_call_until_wrap_up():
+    rt = _fake_rt("local-orchestrator")
+    rs = RunState(budget=None)
+    rs.any_tool_turn = 2
+    rs.wrap_up = False
+    gctx = GuardContext(
+        runtime=rt, ctx=None, cfg={}, user_message="compute answer",
+        depth=0, eff_model="local-orchestrator",
+        turn={
+            "finish_reason": "length",
+            "usage": {"completion_tokens": 8192},
+            "reasoning_tail": "Need to verify the count with a script",
+        },
+        call_think=True,
+    )
+    mid = await CompletionCapGuard(gctx).check(rs, "")
+    assert mid is not None
+    assert mid.think_off is True
+    assert "no tool calls" not in mid.message.lower()
+    assert "short tool call" in mid.message.lower()
+    assert "Do not restart" in mid.message
+
+    # In tools-off wrap_up mode, cap guard still forbids tool calls.
+    rs.wrap_up = True
+    wrap = await CompletionCapGuard(gctx).check(rs, "")
+    assert wrap is not None
+    assert "no tool calls" in wrap.message.lower()
+    assert "Do not restart — conclude now." in wrap.message

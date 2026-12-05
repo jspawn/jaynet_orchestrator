@@ -159,3 +159,11 @@ def test_llm_call_uses_model_conversation_scope(monkeypatch):
     run(CallCloudLLM().execute(
         {"model": "glm", "task": "summarize", "system": "Be exact."}, ctx))
     assert seen["system"] == "Be exact."
+
+    # Multimodal image calls skip Caveman so OCR / visual transcriptions stay verbatim.
+    ctx.spawn = object()
+    run(CallCloudLLM().execute(
+        {"model": "local-vision", "task": "transcribe text",
+         "system": "Be exact.",
+         "images": ["data:image/png;base64,iVBORw0KGgo="]}, ctx))
+    assert seen["system"] == "Be exact."

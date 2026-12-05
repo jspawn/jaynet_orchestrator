@@ -460,9 +460,10 @@ class CallCloudLLM(Tool):
                 return ToolResult(status="error", result=None, error=err)
         from runtime import caveman as _caveman
         system = args.get("system")
-        if getattr(ctx, "spawn", None) is not None:
-            # Agent-loop result: another model consumes it. Direct /llm.call
-            # has no spawn provider and returns to the user — keep normal prose.
+        if getattr(ctx, "spawn", None) is not None and not data_urls:
+            # Agent-loop text result: another model consumes it. Skip for
+            # direct /llm.call (user-facing) and multimodal image calls
+            # (vision OCR / visual transcriptions need exact, uncompressed text).
             system = _caveman.append(system or "", ctx.config,
                                      "model_to_model") or None
         return await _call_via_litellm(

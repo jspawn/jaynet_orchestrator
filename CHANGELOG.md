@@ -5,6 +5,38 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.61.1 — 2026-12-05
+
+- **Eval-driven harness & vision fixes (`runtime/todos.py`,
+  `runtime/final_guards.py`, `tools/llm/cloud_models.py`,
+  `skills/image/SKILL.md`, `tests/test_eval_delta_fixes.py`,
+  `tests/test_caveman.py`):**
+  - **`todos` empty-items error & `RequirementsGuard` clear syntax:** When
+    `items` is empty and open `[must]` requirements exist, updating a missing
+    todo item now points directly to `todos(requirements=[])` with no action,
+    and `todos(action="update", requirements=[...])` with no item fields is
+    accepted cleanly. `RequirementsGuard` also shows the exact
+    `todos(requirements=[])` / `todos(requirements=[...])` syntax in its nudge.
+  - **Vision OCR cross-check & verbatim multimodal `llm.call`:** Updated
+    `skills/image/SKILL.md` to advise cross-checking dense printed text,
+    tables, math worksheets, and exact numbers with `tesseract` via
+    `code.check` before computing, and skipped Caveman `model_to_model`
+    compression on multimodal `llm.call` requests (`images=[...]`) so visual
+    transcriptions stay exact.
+  - **`CompletionCapGuard` mid-run recovery:** When a turn hits the completion
+    cap mid-run after tools have already executed and `wrap_up` is false, the
+    retry nudge now allows one short verification/compute tool call instead of
+    forbidding tool calls (preserving the no-tool-calls rule for direct-answer
+    prompts and `wrap_up` mode).
+
+## 1.61.0 — 2026-12-04
+
+- **Saber Qwen4-35B-A3B W4A8+DFlash2 backend & self-contained Saber packs
+  (`runtime/launch_argv.py`, `scripts/saber-serve.sh`,
+  `scripts/saber-qwen4-native.sh`, `presets/brain-qwen4-35b-a3b-w4a8-saber-tp2.conf`):**
+  - Added Saber Qwen4-35B-A3B W4A8+DFlash2 launch support and preset, plus
+    updated DaisyRose and Kolibri Saber preset pack paths.
+
 ## 1.60.3 — 2026-12-04
 
 - **Harness & tool recovery fixes from the `v1.60.2` eval delta (`runtime/final_guards.py`,

@@ -185,6 +185,7 @@ class CompletionCapGuard(FinalAnswerGuard):
         model = self.gctx.eff_model
         switchable = _can_switch_think(self.gctx, require_call_think=True)
         needs_tool = _needs_tool_action(self.gctx, rs)
+        mid_run = not needs_tool and rs.any_tool_turn >= 0 and not rs.wrap_up
         if needs_tool:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning before calling any tool. "
@@ -192,6 +193,12 @@ class CompletionCapGuard(FinalAnswerGuard):
                        "tool call now (fs.write, code.check with "
                        "language=python, web.search, or specialist.delegate), "
                        "then give your final answer.")
+        elif mid_run:
+            message = ("Your previous reply was cut off at the completion-"
+                       "token cap during reasoning and contained no "
+                       "answer. Either issue one short tool call to finish "
+                       "or verify your work, or reply now — briefly and "
+                       "directly.")
         else:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning and contained no "
@@ -202,9 +209,13 @@ class CompletionCapGuard(FinalAnswerGuard):
         # (and capping again).
         tail = (self.gctx.turn.get("reasoning_tail") or "").strip()
         if tail:
-            closing = ("\nDo not re-derive in prose — run a short tool call now."
-                       if needs_tool
-                       else "\nDo not restart — conclude now.")
+            if needs_tool:
+                closing = "\nDo not re-derive in prose — run a short tool call now."
+            elif mid_run:
+                closing = ("\nDo not restart — run one short verification "
+                           "tool call or conclude now.")
+            else:
+                closing = "\nDo not restart — conclude now."
             message += ("\n\nYour reasoning was cut off; it "
                         "ended with:\n…" + tail[-900:] + closing)
         return Nudge("model_turn_capped",
@@ -320,7 +331,9 @@ class RequirementsGuard(FinalAnswerGuard):
             "Requirements check: these [must] requirements "
             "are still open:\n- " + "\n- ".join(open_must) +
             "\nVerify each against your answer — satisfy "
-            "it, then drop it from the requirements list — "
+            "it, then drop it from the requirements list "
+            "(call todos(requirements=[]) when all are satisfied, "
+            "or todos(requirements=[...]) omitting satisfied entries) — "
             "then give your final answer. An entry marked "
             "'(check not verified)' has a machine check: "
             "make it pass (the check runs when the item is "
