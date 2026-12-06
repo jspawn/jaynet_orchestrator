@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.61.3 — 2026-12-06
+
+- **UI-Venus-1.5-30B-A3B vision & visual-web preset
+  (`presets/vision-ui-venus-1-5-30b-a3b.conf`):**
+  - Added reference GPU vision preset for `inclusionAI/UI-Venus-1.5-30B-A3B`
+    (`i1-Q5_K_M` + `mmproj-f16`, Qwen3-VL 30B-A3B MoE) targeting `local-vision`
+    with `vision` and `visual-web` strengths.
+
 ## 1.61.2 — 2026-12-05
 
 - **`ocr` strength & new vision/OCR reference presets (`config/runtime.yaml`,
