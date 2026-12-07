@@ -798,20 +798,12 @@ sync_repo() {
 # already-applied via reverse-check, detect an upstream merge via its marker
 # regex, and fail hard otherwise (upstream moved -> drop or rebase the patch).
 #
-# Patch 1, llama-sigterm-safe-exit: ggml-org/llama.cpp#29581 (still open). The
-#   "hit Ctrl+C twice" branch of signal_handler() calls exit() from inside the
-#   POSIX signal handler. exit() is not async-signal-safe: a second
-#   SIGTERM/SIGINT landing mid-teardown runs atexit handlers and static
-#   destructors on the interrupted stack -- observed as a deadlock in glibc
-#   free() (the issue's stack) and as std::terminate in
-#   ~stream_session_manager() -> stop_gc() -> thread::join() with a coredump
-#   (our stack, llama-server under systemd stop). Carries the maintainer's
-#   proposed one-liner verbatim (std::_Exit skips atexit/destructors), so an
-#   upstream merge is caught by the reverse-check.
-# Patch 2, llama-stop-gc-nothrow: defense-in-depth for the same coredump --
+# Patch 1, llama-stop-gc-nothrow: defense-in-depth for teardown coredumps --
 #   wraps stream_session_manager::stop_gc() in try/catch so a teardown
 #   exception can never become std::terminate. No upstream fix exists.
-# Patch 3, llama-stream-session-cap: upstream PR ggml-org/llama.cpp#30625
+#   Upstream #33481 fixed the related signal-handler exit path, so the former
+#   llama-sigterm-safe-exit patch was dropped.
+# Patch 2, llama-stream-session-cap: upstream PR ggml-org/llama.cpp#30625
 #   (still open, fixes #29498): the resumable-stream session map is keyed on
 #   the client-controlled X-Conversation-Id with no bound -- cap at 1024,
 #   evicting the stalest session.
@@ -834,28 +826,6 @@ apply_llama_patches() {
     mkdir -p "${BASE_DIR}/patches"
     # The patches are ours, so they are regenerated from heredocs every run --
     # no downloads, no sha256 needed, and edits here take effect immediately.
-    cat > "${BASE_DIR}/patches/llama-sigterm-safe-exit.patch" <<'PATCH'
---- a/tools/server/server.cpp
-+++ b/tools/server/server.cpp
-@@ -16,7 +16,8 @@
- #include <algorithm>
- #include <atomic>
- #include <clocale>
-+#include <cstdlib>
- #include <exception>
- #include <mutex>
- #include <signal.h>
- #include <thread> // for std::thread::hardware_concurrency
-@@ -30,7 +31,7 @@
-         // in case it hangs, we can force terminate the server by hitting Ctrl+C twice
-         // this is for better developer experience, we can remove when the server is stable enough
-         fprintf(stderr, "Received second interrupt, terminating immediately.\n");
--        exit(1);
-+        std::_Exit(1); // ggml-org/llama.cpp#29581: exit() is not async-signal-safe
-     }
- 
-     shutdown_handler(signal);
-PATCH
     cat > "${BASE_DIR}/patches/llama-stop-gc-nothrow.patch" <<'PATCH'
 --- a/tools/server/server-stream.cpp
 +++ b/tools/server/server-stream.cpp
@@ -959,7 +929,6 @@ PATCH
  }
  
 PATCH
-    _llama_patch_apply "$dir" llama-sigterm-safe-exit  tools/server/server.cpp        '_Exit(1)\|_exit(1)'
     _llama_patch_apply "$dir" llama-stop-gc-nothrow    tools/server/server-stream.cpp  ''
     _llama_patch_apply "$dir" llama-stream-session-cap tools/server/server-stream.cpp  'STREAM_SESSION_MAX_SESSIONS'
 }
