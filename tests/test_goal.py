@@ -29,12 +29,14 @@ def test_goal_store_roundtrip(tmp_path, monkeypatch):
     ok = users.set_goal("admin", {
         "objective": "build X", "criterion": "tests pass", "status": "active",
         "turn": 2, "tokens_total": 1234, "current_run": "r1",
+        "progress_fingerprint": "abc", "quiet_streak": 2,
         "started_at": "2026-07-23T10:00:00", "evil": "dropped",
         "log": [{"turn": i, "status": "ok", "note": f"n{i}"} for i in range(30)]})
     assert ok
     g = users.get_goal("admin")
     assert g["objective"] == "build X" and g["turn"] == 2
     assert g["tokens_total"] == 1234 and "evil" not in g
+    assert g["progress_fingerprint"] == "abc" and g["quiet_streak"] == 2
     assert len(g["log"]) == 20                          # capped
     assert g["log"][-1]["note"] == "n29"
     users.set_goal("admin", None)                       # clear
@@ -296,13 +298,53 @@ async def test_supervise_two_failures_block(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_supervise_turn_ceiling(tmp_path, monkeypatch):
     deps, calls = _deps(tmp_path, monkeypatch,
-                        [(_ok(), None), (_ok(), None)],
+                        [(_ok("first"), None), (_ok("second"), None)],
                         cfg={"max_turns": 2})
     deps.users.set_goal("admin", _goal_record())
     await goals_mod.supervise(deps, "admin")
     g = deps.users.get_goal("admin")
     assert g["status"] == "blocked" and len(calls) == 2
     assert "turn ceiling" in g["log"][-1]["note"]
+
+
+@pytest.mark.asyncio
+async def test_supervise_pauses_after_repeated_no_progress(tmp_path, monkeypatch):
+    deps, calls = _deps(tmp_path, monkeypatch,
+                        [(_ok("same"), None), (_ok("same"), None)],
+                        cfg={"max_turns": 5, "quiet_after": 2})
+    deps.users.set_goal("admin", _goal_record())
+    await goals_mod.supervise(deps, "admin")
+    goal = deps.users.get_goal("admin")
+    assert goal["status"] == "paused" and len(calls) == 2
+    assert goal["quiet_streak"] == 2 and len(goal["progress_fingerprint"]) == 64
+    assert goal["log"][-1]["status"] == "quiet"
+    assert "/goal resume" in goal["log"][-1]["note"]
+
+
+@pytest.mark.asyncio
+async def test_supervise_quiet_detection_counts_new_tool_trajectory(tmp_path, monkeypatch):
+    first = {**_ok("same"), "trajectory": "web.search"}
+    second = {**_ok("same"), "trajectory": "web.fetch"}
+    deps, calls = _deps(tmp_path, monkeypatch,
+                        [(first, None), (second, None)],
+                        cfg={"max_turns": 2, "quiet_after": 2})
+    deps.users.set_goal("admin", _goal_record())
+    await goals_mod.supervise(deps, "admin")
+    goal = deps.users.get_goal("admin")
+    assert goal["status"] == "blocked"             # ceiling, not a quiet pause
+    assert goal["quiet_streak"] == 1
+    assert goal["log"][-1]["status"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_supervise_quiet_detection_can_be_disabled(tmp_path, monkeypatch):
+    deps, calls = _deps(tmp_path, monkeypatch,
+                        [(_ok("same"), None), (_ok("same"), None)],
+                        cfg={"max_turns": 2, "quiet_after": 0})
+    deps.users.set_goal("admin", _goal_record())
+    await goals_mod.supervise(deps, "admin")
+    assert deps.users.get_goal("admin")["status"] == "blocked"
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio

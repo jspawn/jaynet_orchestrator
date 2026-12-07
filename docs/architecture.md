@@ -72,7 +72,12 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   asyncio tasks (same-loop only).
 
 - **Goal mode** (`/goal`) — user-bound objective pursued one turn per run by
-  the supervisor in `web/goals.py`, with ceilings and a completion judge.
+  the supervisor in `web/goals.py`, with ceilings, a completion judge and a
+  quiet no-progress pause after repeated identical answer/activity/state.
+- **Evidence & exploration** — KG writes can attach source/quote/trace receipts
+  (`tools/kg/evidence.py`); `trace.query(view="exploration")` projects raw trace
+  events into a read-only goal/intent/attempt/fact/finding ledger
+  (`tools/trace/exploration.py`) without storing a second transcript.
 - **Watchdog** (`web/watchdog.py`) — postmortem on stuck/failed runs; writes a
   capped, deduped report visible in the admin Flagged Chats page.
 - **Process manager** (`runtime/process_manager.py`, `runtime/launch_argv.py`) —

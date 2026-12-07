@@ -172,3 +172,37 @@ def test_associations_strengthen_and_return_related_context(ctx):
                        {"name": "RAG", "weight": 1.0}]
     duplicate = _run(tool, {"entities": ["qwen", "Qwen3"]}, ctx)
     assert duplicate.status == "error"
+
+
+def test_evidence_receipts_survive_alias_merge_and_dedup(ctx):
+    receipt = {"source": "https://example.test/model-card",
+               "quote": "Context length: 128K", "event_id": 17}
+    for _ in range(2):
+        r = _run(KgUpsertEntity(), {"name": "alternate", "evidence": [receipt]}, ctx)
+        assert r.status == "ok"
+    assert r.result["evidence_added"] == 0       # exact duplicate ignored
+    _run(KgUpsertEntity(), {"name": "canonical"}, ctx)
+    _run(KgAddRelation(), {"src": "alternate", "rel": "runs_on", "dst": "gpu-0",
+                           "evidence": [{"source": "serve.log",
+                                         "quote": "model loaded"}]}, ctx)
+    _run(KgAlias(), {"alias": "alternate", "target": "canonical", "merge": True}, ctx)
+
+    entities = _run(KgQuery(), {"name": "canonical"}, ctx).result["entities"]
+    assert entities[0]["evidence"] == [{
+        "id": 1, "run_id": "t", "event_id": 17,
+        "source": "https://example.test/model-card", "quote": "Context length: 128K",
+        "quote_sha256": entities[0]["evidence"][0]["quote_sha256"],
+        "captured_at": entities[0]["evidence"][0]["captured_at"],
+    }]
+    assert len(entities[0]["evidence"][0]["quote_sha256"]) == 64
+    edges = _run(KgNeighbors(), {"name": "canonical"}, ctx).result["edges"]
+    assert edges[0]["evidence"][0]["quote"] == "model loaded"
+    assert edges[0]["evidence"][0]["run_id"] == "t"
+
+
+def test_evidence_requires_a_real_receipt(ctx):
+    with pytest.raises(ValueError, match="source, quote, or event_id"):
+        _run(KgUpsertEntity(), {"name": "unsupported", "evidence": [{}]}, ctx)
+    with pytest.raises(ValueError, match="at most 10"):
+        _run(KgUpsertEntity(), {"name": "too-much",
+                                "evidence": [{"quote": str(i)} for i in range(11)]}, ctx)

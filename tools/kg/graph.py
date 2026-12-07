@@ -26,6 +26,7 @@ from pathlib import Path
 
 from runtime.owner_scope import legacy_owner, owner_clause, scoped_owner
 from runtime.tool_base import Tool, ToolContext, ToolResult
+from tools.kg import evidence
 
 
 def _db_path(ctx: ToolContext) -> str:
@@ -90,7 +91,7 @@ _SCHEMA = """
     );
     CREATE INDEX IF NOT EXISTS idx_assoc_src ON kg_association(owner, src);
     CREATE INDEX IF NOT EXISTS idx_assoc_dst ON kg_association(owner, dst);
-"""
+""" + evidence.SCHEMA
 
 
 def _ensure_schema(conn: sqlite3.Connection, legacy: str = "") -> None:
@@ -178,7 +179,8 @@ def delete_owner(db_path: str, owner: str) -> int:
     try:
         _ensure_schema(conn)
         removed = 0
-        for table in ("kg_relation", "kg_alias", "kg_association", "kg_entity"):
+        for table in ("kg_evidence", "kg_relation", "kg_alias",
+                      "kg_association", "kg_entity"):
             cur = conn.execute(f"DELETE FROM {table} WHERE owner = ?", (owner,))
             removed += cur.rowcount
         conn.commit()
@@ -248,6 +250,8 @@ def _merge_entity(conn: sqlite3.Connection, alias: str, target: str,
         (owner, alias)).fetchone()
     if source is None:
         return 0
+    evidence.move(conn, evidence.entity_key(alias), evidence.entity_key(target),
+                  owner=owner, kind="entity")
     dest = conn.execute(
         "SELECT type, attrs FROM kg_entity WHERE owner=? AND name=?",
         (owner, target)).fetchone()
@@ -263,13 +267,17 @@ def _merge_entity(conn: sqlite3.Connection, alias: str, target: str,
     for row in rows:
         src = target if row["src"] == alias else row["src"]
         dst = target if row["dst"] == alias else row["dst"]
+        old_key = evidence.relation_key(row["src"], row["rel"], row["dst"])
         if src == dst:
+            evidence.remove(conn, old_key, owner=owner, kind="relation")
             conn.execute("DELETE FROM kg_relation WHERE id=?", (row["id"],))
             continue
+        new_key = evidence.relation_key(src, row["rel"], dst)
         existing = conn.execute(
             "SELECT id, attrs FROM kg_relation "
             "WHERE owner=? AND src=? AND rel=? AND dst=?",
             (owner, src, row["rel"], dst)).fetchone()
+        evidence.move(conn, old_key, new_key, owner=owner, kind="relation")
         if existing is None:
             conn.execute("UPDATE kg_relation SET src=?, dst=?, ts=? WHERE id=?",
                          (src, dst, _now(), row["id"]))
@@ -285,11 +293,30 @@ def _merge_entity(conn: sqlite3.Connection, alias: str, target: str,
     return len(rows)
 
 
+_EVIDENCE_PROPERTY = {
+    "type": "array", "maxItems": 10,
+    "items": {
+        "type": "object",
+        "properties": {
+            "source": {"type": "string",
+                       "description": "Source URL, file path, or document name."},
+            "quote": {"type": "string",
+                      "description": "Verbatim supporting passage or command output."},
+            "event_id": {"type": "integer", "minimum": 0,
+                         "description": "Optional trace event ID supporting this fact."},
+        },
+    },
+    "description": "Optional evidence receipts. The current run ID is attached "
+                   "automatically; provenance alone does not mark a fact verified.",
+}
+
+
 class KgUpsertEntity(Tool):
     name = "kg.upsert_entity"
     description = ("Create or update a typed entity with JSON attributes. attrs are "
-                  "merged into any existing attrs. Use for things you want to track: "
-                  "models, datasets, GPUs, jobs, checkpoints, papers.")
+                  "merged into any existing attrs. Optional evidence receipts bind "
+                  "the fact to a source, verbatim quote and trace event. Use for "
+                  "models, datasets, GPUs, jobs, checkpoints and papers.")
     private = True
     parameters = {
         "type": "object",
@@ -297,6 +324,7 @@ class KgUpsertEntity(Tool):
             "name": {"type": "string", "description": "Unique entity name/id."},
             "type": {"type": "string", "description": "Entity type, e.g. 'model', 'dataset'."},
             "attrs": {"type": "object", "description": "Arbitrary JSON attributes."},
+            "evidence": _EVIDENCE_PROPERTY,
         },
         "required": ["name"],
     }
@@ -307,12 +335,16 @@ class KgUpsertEntity(Tool):
         try:
             name = _canonical(conn, args["name"], owner)
             _upsert_entity(conn, name, args.get("type", ""), args.get("attrs"), owner)
+            evidence_count = evidence.bind(
+                conn, args.get("evidence"), owner=owner, kind="entity",
+                key=evidence.entity_key(name), run_id=ctx.request_id)
             conn.commit()
             row = conn.execute(
                 "SELECT name, type, attrs, ts FROM kg_entity "
                 "WHERE owner=? AND name=?", (owner, name)).fetchone()
             d = dict(row)
             d["attrs"] = _attrs(d["attrs"])
+            d["evidence_added"] = evidence_count
             return ToolResult(status="ok", result=d)
         finally:
             conn.close()
@@ -321,8 +353,9 @@ class KgUpsertEntity(Tool):
 class KgAddRelation(Tool):
     name = "kg.add_relation"
     description = ("Add a directed relation src -[rel]-> dst. Both entities are "
-                  "auto-created if missing. Example: src='qwen3-35b', "
-                  "rel='quantized_as', dst='qwen3-35b-Q4_K_L'.")
+                  "auto-created if missing. Optional evidence receipts bind the "
+                  "edge to a source, verbatim quote and trace event. Example: "
+                  "src='qwen3-35b', rel='quantized_as', dst='qwen3-35b-Q4_K_L'.")
     private = True
     parameters = {
         "type": "object",
@@ -331,6 +364,7 @@ class KgAddRelation(Tool):
             "rel": {"type": "string", "description": "Relation/predicate."},
             "dst": {"type": "string"},
             "attrs": {"type": "object", "description": "Optional JSON attributes on the edge."},
+            "evidence": _EVIDENCE_PROPERTY,
         },
         "required": ["src", "rel", "dst"],
     }
@@ -351,9 +385,14 @@ class KgAddRelation(Tool):
                 (owner, src, args["rel"], dst,
                  json.dumps(args.get("attrs") or {}), _now()),
             )
+            evidence_count = evidence.bind(
+                conn, args.get("evidence"), owner=owner, kind="relation",
+                key=evidence.relation_key(src, args["rel"], dst),
+                run_id=ctx.request_id)
             conn.commit()
             return ToolResult(status="ok", result={
-                "edge": f"{src} -[{args['rel']}]-> {dst}"})
+                "edge": f"{src} -[{args['rel']}]-> {dst}",
+                "evidence_added": evidence_count})
         finally:
             conn.close()
 
@@ -512,6 +551,11 @@ class KgQuery(Tool):
                     "SELECT alias FROM kg_alias WHERE owner=? AND target=? ORDER BY alias",
                     (owner, d["name"])).fetchall()]
                 rows.append(d)
+            receipts = evidence.for_targets(
+                conn, "entity", [d["name"] for d in rows],
+                owner=None if all_owners else scoped_owner(ctx))
+            for d in rows:
+                d["evidence"] = receipts.get(d["name"], [])
             return ToolResult(status="ok", result={"entities": rows, "count": len(rows)})
         finally:
             conn.close()
@@ -573,6 +617,14 @@ class KgNeighbors(Tool):
                             seen.add(node)
                             next_frontier.add(node)
                 frontier = next_frontier
+            receipts = evidence.for_targets(
+                conn, "relation",
+                [evidence.relation_key(e["src"], e["rel"], e["dst"]) for e in edges],
+                owner=None if all_owners else scoped_owner(ctx))
+            for edge in edges:
+                key = evidence.relation_key(edge["src"], edge["rel"], edge["dst"])
+                if receipts.get(key):
+                    edge["evidence"] = receipts[key]
             related = []
             for row in conn.execute(
                     f"SELECT src, dst, weight FROM kg_association "
@@ -618,6 +670,9 @@ class KgRemoveRelation(Tool):
                 f"DELETE FROM kg_relation WHERE src=? AND rel=? AND dst=?{frag}",
                 (src, args["rel"], dst, *params),
             )
+            if cur.rowcount:
+                evidence.remove(conn, evidence.relation_key(src, args["rel"], dst),
+                                owner=owner, kind="relation")
             conn.commit()
             if cur.rowcount == 0:
                 return ToolResult(status="error", result=None, error="no such relation")

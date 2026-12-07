@@ -321,3 +321,20 @@ def test_pageindex_storage_is_per_owner(monkeypatch, tmp_path):
                      owner="alice")
     assert s["storage_path"] == "/tmp/pi"
     sys.modules.pop("pageindex_client_scope", None)
+
+
+def test_kg_evidence_stays_owner_scoped(tmp_path):
+    extra = {"kg": {"db_path": str(tmp_path / "kg.db")}}
+    alice = _ctx(tmp_path, "alice", extra_cfg=extra)
+    bob = _ctx(tmp_path, "bob", extra_cfg=extra)
+    for context, quote in ((alice, "alice source"), (bob, "bob source")):
+        _run(KgUpsertEntity(), {"name": "model-x",
+                                "evidence": [{"quote": quote}]}, context)
+    qa = _run(KgQuery(), {"name": "model-x"}, alice).result["entities"][0]
+    qb = _run(KgQuery(), {"name": "model-x"}, bob).result["entities"][0]
+    assert [e["quote"] for e in qa["evidence"]] == ["alice source"]
+    assert [e["quote"] for e in qb["evidence"]] == ["bob source"]
+    all_rows = _run(KgQuery(), {"name": "model-x", "all_owners": True}, alice)
+    quotes = {e["quote"] for row in all_rows.result["entities"]
+              for e in row["evidence"]}
+    assert quotes == {"alice source", "bob source"}

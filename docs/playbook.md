@@ -356,7 +356,9 @@ wiki — ends up queryable via `graph.query` and seedable into `kg.*`.
 The `wiki` skill states the doctrine itself: memory holds small facts, RAG
 holds raw sources, the wiki holds the synthesis. `kg.*` and `memory.*` even
 share one SQLite file — one "world model" substrate, structured and unstructured
-halves.
+halves. `kg.upsert_entity` and `kg.add_relation` also accept optional `evidence`
+receipts (`source`, verbatim `quote`, optional trace `event_id`); reads return
+the receipts beside the fact. A receipt is provenance, not automatic verification.
 
 Automatic knowledge handling stays deliberately narrow: explicit “remember/store
 …” requests are persisted once, and substantive depth-0 requests search up to
@@ -477,7 +479,11 @@ untouched. Eval → Proposals shows the versions and can restore an older one
 (including empty v0) by appending a new version, never deleting history.
 `trace.*` reads the run history back
 (`trace.query`) and mines recurring tool-call sequences worth compiling
-into new tools (`trace.mine`). The meta-instruments live next to it:
+into new tools (`trace.mine`). `trace.query(view="exploration", run_id=…)`
+projects the raw events into a bounded goal/intent/attempt/fact/finding ledger:
+todos and child agents show the work frontier, tool results retain failure
+receipts, and KG writes/verification keep their exact trace-event links. It is
+a read-only view, not a second transcript. The meta-instruments live next to it:
 `scripts/eval-peek.py` (per-case judge notes, guard telemetry — per-guard
 fire rate and pass-when-fired vs pass-when-quiet, the input for ablations)
 and `scripts/tool_value.py` (per-tool calls, error rates and ok-rate
@@ -512,7 +518,10 @@ harness injects into the next iteration. `/loop` takes an optional
 `| check: <cmd>` clause (also on `/goal`) that replaces the judge with a
 deterministic gate: the command runs in the workspace on every completion
 declaration, exit 0 means done, and the failure output rides into the next
-iteration. Rule of thumb: `/goal` when conversation context matters,
+iteration. By default, two consecutive turns with identical answer, tool
+trajectory and workspace state pause the goal instead of buying another run
+(`goal.quiet_after: 2`; 0 disables; `/goal resume` grants a fresh attempt).
+Rule of thumb: `/goal` when conversation context matters,
 `/loop` for long marathons on smaller models — and `| check:` whenever the
 finish line is machine-checkable.
 

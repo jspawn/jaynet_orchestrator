@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.62.0 — 2026-12-07
+
+- **Evidence-bound knowledge, exploration ledgers & quiet goals
+  (`tools/kg/evidence.py`, `tools/trace/exploration.py`, `web/goals.py`):**
+  - `kg.upsert_entity` and `kg.add_relation` accept owner-scoped evidence
+    receipts with source, verbatim quote and trace-event references; reads
+    expose them, alias merges preserve them, and deletion cleanup removes them.
+  - `trace.query(view="exploration")` projects existing trace events into a
+    bounded goal/intent/attempt/fact/finding ledger with lineage, failures and
+    coverage counters, without storing a second transcript.
+  - `/goal` and `/loop` pause after two consecutive turns with identical
+    answer, tool trajectory and workspace state (`goal.quiet_after`, default 2;
+    0 disables). `/goal resume` resets the streak for a fresh attempt.
+
 ## 1.61.3 — 2026-12-06
 
 - **UI-Venus-1.5-30B-A3B vision & visual-web preset

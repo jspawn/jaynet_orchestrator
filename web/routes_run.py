@@ -1014,6 +1014,10 @@ def register(app, s):
                     answer = "the goal is already running."
                 else:
                     goal["status"] = "active"
+                    # A deliberate resume grants one fresh attempt before quiet
+                    # no-progress detection can pause the goal again.
+                    goal["progress_fingerprint"] = ""
+                    goal["quiet_streak"] = 0
                     users.set_goal(username, goal)
                     _goal_kick(username)
                     answer = "goal resumed — the next turn launches now."

@@ -635,7 +635,7 @@ class UserStore:
         durable record."""
         clean: dict = {}
         for k in ("objective", "criterion", "status", "current_run", "started_at",
-                  "project_id"):
+                  "project_id", "progress_fingerprint"):
             v = (spec or {}).get(k)
             if v:
                 clean[k] = str(v)
@@ -644,6 +644,8 @@ class UserStore:
                 clean["turn"] = int(spec["turn"])
             if (spec or {}).get("tokens_total") is not None:
                 clean["tokens_total"] = int(spec["tokens_total"])
+            if (spec or {}).get("quiet_streak") is not None:
+                clean["quiet_streak"] = int((spec or {})["quiet_streak"])
         except (TypeError, ValueError):
             pass
         # /loop (fresh-context goal): the mode flag + the STATE.md spine

@@ -31,6 +31,8 @@ injected state spine. /goal keeps its accumulated-history behaviour.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import time
@@ -41,7 +43,8 @@ from runtime.proc import run as proc_run
 log = logging.getLogger(__name__)
 
 DEFAULTS = {"max_turns": 10, "max_total_tokens": 2_000_000,
-            "max_wall_clock_s": 3600, "judge": True, "check_timeout_s": 120}
+            "max_wall_clock_s": 3600, "judge": True, "check_timeout_s": 120,
+            "quiet_after": 2}
 
 MAX_LOG = 20            # users.set_goal also caps; keep the two in line
 _TAIL = 600             # chars of the previous answer folded into the next turn
@@ -55,6 +58,7 @@ def config(runtime) -> dict:
         if raw.get(k) is not None:
             cfg[k] = raw[k]
     cfg["max_turns"] = int(cfg["max_turns"] or 0)
+    cfg["quiet_after"] = int(cfg["quiet_after"] or 0)
     cfg["max_total_tokens"] = int(cfg["max_total_tokens"] or 0)
     cfg["max_wall_clock_s"] = float(cfg["max_wall_clock_s"] or 0)
     cfg["judge"] = bool(cfg["judge"])
@@ -248,6 +252,39 @@ def _read_state(deps, goal: dict, owner: str) -> str:
     return ""
 
 
+def _progress_fingerprint(goal: dict, result: dict) -> str:
+    """Hash observable progress, not the wall clock or token counter.
+
+    Identical answers alone are not enough: a different tool trajectory counts
+    as new evidence. /loop additionally includes its persisted STATE.md spine.
+    """
+    payload = {
+        "answer": (result.get("answer") or "").strip(),
+        "trajectory": result.get("trajectory") or "",
+        "files_changed": sorted(result.get("files_changed") or []),
+        "verified": result.get("verified"),
+        "open_must": result.get("open_must") or [],
+        "state": goal.get("state") or "",
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _pause_quiet(deps, username: str, goal: dict) -> None:
+    """Pause instead of burning another run on an unchanged work frontier."""
+    note = ("no new answer, tool trajectory, or workspace state for "
+            f"{int(goal.get('quiet_streak') or 0)} consecutive turns; "
+            "add information or change approach, then `/goal resume`")
+    goal["status"] = "paused"
+    goal["current_run"] = None
+    (goal.setdefault("log", [])).append({
+        "turn": int(goal.get("turn") or 0), "status": "quiet", "note": note})
+    _save(deps, username, goal)
+    _publish(deps, username, active_run=None,
+             user_message="⏸ goal paused — no new progress",
+             answer=note, status="ok")
+
+
 async def _run_check(deps, goal: dict, owner: str, cfg: dict) -> tuple[bool, str]:
     """The deterministic completion gate (`| check: <cmd>`): run the user's
     command in the goal's workspace — exit 0 means done, anything else feeds
@@ -407,6 +444,16 @@ async def supervise(deps, username: str) -> None:
                 return
         else:
             consecutive_failures = 0
+        if cfg["quiet_after"] and result.get("status") == "ok":
+            fingerprint = _progress_fingerprint(goal, result)
+            if fingerprint == goal.get("progress_fingerprint"):
+                goal["quiet_streak"] = int(goal.get("quiet_streak") or 0) + 1
+            else:
+                goal["progress_fingerprint"] = fingerprint
+                goal["quiet_streak"] = 1
+            if goal["quiet_streak"] >= cfg["quiet_after"]:
+                _pause_quiet(deps, username, goal)
+                return
         _save(deps, username, goal)
 
 

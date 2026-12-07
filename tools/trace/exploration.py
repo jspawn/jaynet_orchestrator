@@ -1,0 +1,149 @@
+"""Compact exploration ledger projected from a run's existing trace events.
+
+The raw event stream remains the source of truth. Todos become planned intents,
+sub-agent launches become executed intents, tool results become attempts, and KG
+writes/verification events become facts/findings linked back to their event IDs.
+No model write-back or duplicate transcript is required.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+
+_BOOKKEEPING = {"todos", "note.set", "run.badge", "context.pin"}
+_FACT_TOOLS = {"kg.upsert_entity", "kg.add_relation"}
+
+
+def _dict(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _clip(value, limit: int = 300) -> str:
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False, default=str)
+    value = value.strip()
+    return value if len(value) <= limit else value[:limit] + "…"
+
+
+def _node(kind: str, node_id: str, title: str, status: str, **extra) -> dict:
+    return {"node_id": node_id, "kind": kind, "title": _clip(title, 240),
+            "status": status, **extra}
+
+
+def _attempt_error(payload: dict) -> str:
+    if payload.get("status") == "error":
+        return _clip(payload.get("error") or "unknown tool error")
+    preview = _dict(payload.get("result_preview"))
+    result = preview.get("result")
+    result = result if isinstance(result, dict) else {}
+    if result.get("ok") is False or result.get("passed") is False:
+        return _clip(result.get("stderr") or result.get("error")
+                     or "tool returned a failed result")
+    code = result.get("exit_code")
+    if isinstance(code, int) and code != 0:
+        return _clip(result.get("stderr") or f"command exited {code}")
+    return ""
+
+
+def _fact(tool: str, args: dict, event_id: int) -> dict | None:
+    if tool == "kg.upsert_entity":
+        title = f"entity: {args.get('name', '?')}"
+    elif tool == "kg.add_relation":
+        title = f"relation: {args.get('src', '?')} -[{args.get('rel', '?')}]-> {args.get('dst', '?')}"
+    else:
+        return None
+    return _node("fact", f"fact:{event_id}", title, "captured",
+                 event_id=event_id, derived_from=f"attempt:{event_id}",
+                 evidence_count=len(args.get("evidence") or []))
+
+
+def build(run: dict, rows, limit: int) -> dict:
+    """Build a bounded node list plus full-run coverage counters."""
+    run_id = str(run["id"])
+    root_id = f"goal:{run_id}"
+    nodes = [_node("goal", root_id, run["user_message"] or "(content stripped)",
+                   run["status"] or "unknown")]
+    active_children: dict[str, list[dict]] = defaultdict(list)
+    attempts = 0
+    failed_attempts = 0
+
+    for row in rows:
+        kind = row["kind"]
+        event_id = int(row["id"])
+        payload = _dict(row["payload_json"])
+        iteration = row["iteration"]
+        if kind == "todos":
+            for item in payload.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                item_id = item.get("id", "?")
+                nodes.append(_node(
+                    "intent", f"todo:{event_id}:{item_id}",
+                    item.get("title") or "untitled intent",
+                    str(item.get("status") or "pending"), event_id=event_id,
+                    parent_id=root_id, source="todo", todo_id=item_id))
+        elif kind == "subagent_start":
+            name = str(payload.get("name") or "sub-agent")
+            child = _node("intent", f"subagent:{event_id}",
+                          payload.get("task") or name, "running",
+                          event_id=event_id, parent_id=root_id,
+                          source="subagent", name=name,
+                          model=payload.get("model") or "")
+            active_children[name].append(child)
+            nodes.append(child)
+        elif kind == "subagent_finish":
+            name = str(payload.get("name") or "sub-agent")
+            pending = active_children.get(name) or []
+            if pending:
+                child = pending.pop(0)
+                child["status"] = str(payload.get("status") or "unknown")
+                child["sub_run_id"] = payload.get("sub_run_id")
+        elif kind == "tool_result":
+            tool = str(payload.get("tool") or "")
+            if not tool or tool in _BOOKKEEPING:
+                continue
+            attempts += 1
+            error = _attempt_error(payload)
+            failed_attempts += bool(error)
+            status = "failed" if error else "ok"
+            nodes.append(_node(
+                "attempt", f"attempt:{event_id}", tool, status,
+                event_id=event_id, parent_id=root_id, iteration=iteration,
+                summary=_clip(error or payload.get("result_preview") or "", 300)))
+            if not error:
+                fact = _fact(tool, _dict(payload.get("args")), event_id)
+                if fact is not None:
+                    nodes.append(fact)
+        elif kind == "verify":
+            ok = payload.get("ok") is True
+            nodes.append(_node(
+                "finding", f"finding:{event_id}", "verification",
+                "verified" if ok else "failed", event_id=event_id,
+                parent_id=root_id,
+                summary=_clip(payload.get("report") or payload.get("error") or "")))
+
+    intents = [n for n in nodes if n["kind"] == "intent"]
+    facts = [n for n in nodes if n["kind"] == "fact"]
+    findings = [n for n in nodes if n["kind"] == "finding"]
+    summary = {
+        "intents": len(intents),
+        "open_intents": sum(n["status"] not in (
+            "done", "ok", "verified", "failed", "blocked", "cancelled",
+            "error", "stalled", "budget_exceeded") for n in intents),
+        "attempts": attempts,
+        "failed_attempts": failed_attempts,
+        "facts": len(facts),
+        "findings": len(findings),
+        "verified_findings": sum(n["status"] == "verified" for n in findings),
+    }
+    # Keep the goal plus the newest nodes; counters still describe the whole run.
+    selected = nodes if len(nodes) <= limit + 1 else [nodes[0], *nodes[-limit:]]
+    return {"view": "exploration", "run_id": run_id, "summary": summary,
+            "count": len(selected) - 1, "nodes": selected}

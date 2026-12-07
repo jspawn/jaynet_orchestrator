@@ -9,6 +9,8 @@ read-only, so it can never mutate the trace. Three views via `view`:
              agent can see "what did I just do / why did that tool fail".
 - failures : recent failed tool_results and error events across runs — the fastest
              way to answer "what went wrong and where".
+- exploration: a compact goal/intent/attempt/fact/finding ledger projected from
+               one run's events, with trace links and coverage counters.
 
 Opens the DB in SQLite read-only mode (mode=ro) regardless of anything else, and
 bounds every result. Private: the trace holds local args/results.
@@ -63,7 +65,9 @@ class TraceQuery(Tool):
     description = (
         "Read your own run history back (read-only): view=runs lists recent runs "
         "with status/cost; view=events replays one run's tool calls and results "
-        "(needs run_id); view=failures surfaces recent tool failures across runs. "
+        "(needs run_id); view=failures surfaces recent tool failures across runs; "
+        "view=exploration projects one run into a compact goal/intent/attempt/"
+        "fact/finding ledger with evidence event links and open-item counts. "
         "Use to recover from a mistake mid-task or to debug why a tool failed. "
         "Scoped to YOUR runs only; all_owners=true is an admin/debug escape hatch "
         "that reads every user's runs."
@@ -79,9 +83,11 @@ class TraceQuery(Tool):
     parameters = {
         "type": "object",
         "properties": {
-            "view": {"type": "string", "enum": ["runs", "events", "failures"],
+            "view": {"type": "string",
+                     "enum": ["runs", "events", "failures", "exploration"],
                      "default": "runs"},
-            "run_id": {"type": "string", "description": "Required for view=events."},
+            "run_id": {"type": "string",
+                       "description": "Required for view=events or exploration."},
             "kind": {"type": "string", "enum": ["model_turn", "tool_call", "tool_result", "error"],
                      "description": "events: filter to one event kind."},
             "all_owners": {"type": "boolean", "default": False,
@@ -130,6 +136,24 @@ class TraceQuery(Tool):
                 } for r in rows]
                 return ToolResult(status="ok", result={"view": "runs", "count": len(runs),
                                                         "runs": runs}, tool_name=self.name)
+
+            if view == "exploration":
+                run_id = args.get("run_id") or ctx.request_id
+                frag, params = runs_clause(ctx, all_owners)
+                run = conn.execute(
+                    "SELECT id, status, user_message FROM runs WHERE id=?" + frag,
+                    [run_id, *params]).fetchone()
+                if run is None:
+                    return ToolResult(status="error", result=None, tool_name=self.name,
+                                      error="run not found or not owned by this user")
+                frag, params = events_clause(ctx, all_owners)
+                rows = conn.execute(
+                    "SELECT id, kind, iteration, payload_json FROM events "
+                    "WHERE run_id=?" + frag + " ORDER BY id ASC",
+                    [run_id, *params]).fetchall()
+                from tools.trace.exploration import build
+                return ToolResult(status="ok", tool_name=self.name,
+                                  result=build(dict(run), rows, limit))
 
             if view == "events":
                 run_id = args.get("run_id")
