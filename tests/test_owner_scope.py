@@ -335,6 +335,15 @@ def test_kg_evidence_stays_owner_scoped(tmp_path):
     assert [e["quote"] for e in qa["evidence"]] == ["alice source"]
     assert [e["quote"] for e in qb["evidence"]] == ["bob source"]
     all_rows = _run(KgQuery(), {"name": "model-x", "all_owners": True}, alice)
-    quotes = {e["quote"] for row in all_rows.result["entities"]
-              for e in row["evidence"]}
-    assert quotes == {"alice source", "bob source"}
+    per_row = [[e["quote"] for e in row["evidence"]]
+               for row in all_rows.result["entities"]]
+    assert sorted(per_row) == [["alice source"], ["bob source"]]
+
+    # Same-named relations across owners keep their receipts separate too.
+    for context, quote in ((alice, "alice edge"), (bob, "bob edge")):
+        _run(KgAddRelation(), {"src": "model-x", "rel": "runs_on", "dst": "gpu-0",
+                               "evidence": [{"quote": quote}]}, context)
+    neigh = _run(KgNeighbors(), {"name": "model-x", "all_owners": True}, alice)
+    edge_quotes = sorted([e["quote"] for e in edge.get("evidence", [])]
+                         for edge in neigh.result["edges"])
+    assert edge_quotes == [["alice edge"], ["bob edge"]]

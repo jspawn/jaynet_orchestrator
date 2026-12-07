@@ -543,19 +543,27 @@ class KgQuery(Tool):
             sql += "ORDER BY name LIMIT ?"
             params.append(int(args.get("limit", 25)))
             rows = []
+            row_owners: list[str] = []
             for r in conn.execute(sql, params).fetchall():
                 d = dict(r)
                 owner = d.pop("owner")
+                row_owners.append(owner)
                 d["attrs"] = _attrs(d["attrs"])
                 d["aliases"] = [row[0] for row in conn.execute(
                     "SELECT alias FROM kg_alias WHERE owner=? AND target=? ORDER BY alias",
                     (owner, d["name"])).fetchall()]
                 rows.append(d)
-            receipts = evidence.for_targets(
-                conn, "entity", [d["name"] for d in rows],
-                owner=None if all_owners else scoped_owner(ctx))
-            for d in rows:
-                d["evidence"] = receipts.get(d["name"], [])
+            if all_owners:
+                receipts_by_owner = evidence.for_owner_targets(
+                    conn, "entity", [(o, d["name"]) for o, d in zip(row_owners, rows)])
+                for o, d in zip(row_owners, rows):
+                    d["evidence"] = receipts_by_owner.get((o, d["name"]), [])
+            else:
+                receipts = evidence.for_targets(
+                    conn, "entity", [d["name"] for d in rows],
+                    owner=scoped_owner(ctx))
+                for d in rows:
+                    d["evidence"] = receipts.get(d["name"], [])
             return ToolResult(status="ok", result={"entities": rows, "count": len(rows)})
         finally:
             conn.close()
@@ -597,34 +605,48 @@ class KgNeighbors(Tool):
             seen = {start}
             frontier = {start}
             edges = []
+            edge_owners: list[str] = []
+            seen_edges: set[tuple[str, str, str, str]] = set()
             for _ in range(int(args.get("depth", 1))):
                 if not frontier:
                     break
                 placeholders = ",".join("?" * len(frontier))
                 rows = conn.execute(
-                    f"SELECT src, rel, dst FROM kg_relation "
+                    f"SELECT owner, src, rel, dst FROM kg_relation "
                     f"WHERE (src IN ({placeholders}) OR dst IN ({placeholders}))"
                     f"{frag}",
                     list(frontier) + list(frontier) + fparams,
                 ).fetchall()
                 next_frontier = set()
                 for r in rows:
-                    edge = {"src": r["src"], "rel": r["rel"], "dst": r["dst"]}
-                    if edge not in edges:
-                        edges.append(edge)
+                    edge_sig = (r["owner"], r["src"], r["rel"], r["dst"])
+                    if edge_sig not in seen_edges:
+                        seen_edges.add(edge_sig)
+                        edges.append({"src": r["src"], "rel": r["rel"], "dst": r["dst"]})
+                        edge_owners.append(r["owner"])
                     for node in (r["src"], r["dst"]):
                         if node not in seen:
                             seen.add(node)
                             next_frontier.add(node)
                 frontier = next_frontier
-            receipts = evidence.for_targets(
-                conn, "relation",
-                [evidence.relation_key(e["src"], e["rel"], e["dst"]) for e in edges],
-                owner=None if all_owners else scoped_owner(ctx))
-            for edge in edges:
-                key = evidence.relation_key(edge["src"], edge["rel"], edge["dst"])
-                if receipts.get(key):
-                    edge["evidence"] = receipts[key]
+            if all_owners:
+                receipts_by_owner = evidence.for_owner_targets(
+                    conn, "relation",
+                    [(o, evidence.relation_key(e["src"], e["rel"], e["dst"]))
+                     for o, e in zip(edge_owners, edges)])
+                for o, edge in zip(edge_owners, edges):
+                    key = evidence.relation_key(edge["src"], edge["rel"], edge["dst"])
+                    if receipts_by_owner.get((o, key)):
+                        edge["evidence"] = receipts_by_owner[(o, key)]
+            else:
+                receipts = evidence.for_targets(
+                    conn, "relation",
+                    [evidence.relation_key(e["src"], e["rel"], e["dst"]) for e in edges],
+                    owner=scoped_owner(ctx))
+                for edge in edges:
+                    key = evidence.relation_key(edge["src"], edge["rel"], edge["dst"])
+                    if receipts.get(key):
+                        edge["evidence"] = receipts[key]
             related = []
             for row in conn.execute(
                     f"SELECT src, dst, weight FROM kg_association "

@@ -58,7 +58,8 @@ def config(runtime) -> dict:
         if raw.get(k) is not None:
             cfg[k] = raw[k]
     cfg["max_turns"] = int(cfg["max_turns"] or 0)
-    cfg["quiet_after"] = int(cfg["quiet_after"] or 0)
+    raw_quiet = int(cfg["quiet_after"] or 0)
+    cfg["quiet_after"] = 0 if raw_quiet <= 0 else max(2, raw_quiet)
     cfg["max_total_tokens"] = int(cfg["max_total_tokens"] or 0)
     cfg["max_wall_clock_s"] = float(cfg["max_wall_clock_s"] or 0)
     cfg["judge"] = bool(cfg["judge"])
@@ -252,7 +253,8 @@ def _read_state(deps, goal: dict, owner: str) -> str:
     return ""
 
 
-def _progress_fingerprint(goal: dict, result: dict) -> str:
+def _progress_fingerprint(goal: dict, result: dict,
+                          *, gate_note: str = "") -> str:
     """Hash observable progress, not the wall clock or token counter.
 
     Identical answers alone are not enough: a different tool trajectory counts
@@ -265,9 +267,28 @@ def _progress_fingerprint(goal: dict, result: dict) -> str:
         "verified": result.get("verified"),
         "open_must": result.get("open_must") or [],
         "state": goal.get("state") or "",
+        "gate": gate_note,
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _record_quiet(deps, username: str, goal: dict, result: dict, cfg: dict,
+                  *, gate_note: str = "") -> bool:
+    """Update the no-progress streak; pause and return True when quiet_after hits."""
+    limit = cfg["quiet_after"]
+    if limit < 2 or result.get("status") != "ok":
+        return False
+    fingerprint = _progress_fingerprint(goal, result, gate_note=gate_note)
+    if fingerprint == goal.get("progress_fingerprint"):
+        goal["quiet_streak"] = int(goal.get("quiet_streak") or 0) + 1
+    else:
+        goal["progress_fingerprint"] = fingerprint
+        goal["quiet_streak"] = 1
+    if goal["quiet_streak"] >= limit:
+        _pause_quiet(deps, username, goal)
+        return True
+    return False
 
 
 def _pause_quiet(deps, username: str, goal: dict) -> None:
@@ -418,6 +439,9 @@ async def supervise(deps, username: str) -> None:
                     (goal.setdefault("log", [])).append(
                         {"turn": turn, "status": "check",
                          "note": f"completion check failed: {out}"})
+                    if _record_quiet(deps, username, goal, result, cfg,
+                                     gate_note=f"check:{out}"):
+                        return
                     _save(deps, username, goal)
                     continue                   # another iteration, failure logged
             elif cfg["judge"]:
@@ -427,6 +451,9 @@ async def supervise(deps, username: str) -> None:
                     (goal.setdefault("log", [])).append(
                         {"turn": turn, "status": "judge",
                          "note": f"completion rejected: {why}"})
+                    if _record_quiet(deps, username, goal, result, cfg,
+                                     gate_note="judge_rejected"):
+                        return
                     _save(deps, username, goal)
                     continue                       # another turn, objection logged
             _finish(deps, username, goal, "done", decl["text"])
@@ -444,16 +471,8 @@ async def supervise(deps, username: str) -> None:
                 return
         else:
             consecutive_failures = 0
-        if cfg["quiet_after"] and result.get("status") == "ok":
-            fingerprint = _progress_fingerprint(goal, result)
-            if fingerprint == goal.get("progress_fingerprint"):
-                goal["quiet_streak"] = int(goal.get("quiet_streak") or 0) + 1
-            else:
-                goal["progress_fingerprint"] = fingerprint
-                goal["quiet_streak"] = 1
-            if goal["quiet_streak"] >= cfg["quiet_after"]:
-                _pause_quiet(deps, username, goal)
-                return
+        if _record_quiet(deps, username, goal, result, cfg):
+            return
         _save(deps, username, goal)
 
 

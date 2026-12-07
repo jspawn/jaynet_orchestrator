@@ -83,3 +83,39 @@ def test_exploration_respects_run_ownership(traced):
                   _ctx(traced, owner="bob"))
     assert denied.status == "error"
     assert "not owned" in denied.error
+
+
+def test_exploration_reconciles_todo_snapshots_and_truncated_errors(tmp_path):
+    db = tmp_path / "trace.db"
+    trace = Trace(db)
+    trace.start_run("run-2", "fix tests", owner="alice")
+    trace.log("run-2", "todos", 0, {"items": [
+        {"id": 1, "title": "inspect", "status": "working"},
+        {"id": 2, "title": "patch", "status": "pending"},
+        {"id": 3, "title": "obsolete", "status": "pending"},
+    ]})
+    trace.log("run-2", "todos", 1, {"items": [
+        {"id": 1, "title": "inspect", "status": "done"},
+        {"id": 2, "title": "patch", "status": "working"},
+    ]})
+    trace.log("run-2", "todos", 2, {"items": [
+        {"id": 1, "title": "inspect", "status": "done"},
+        {"id": 2, "title": "patch", "status": "done"},
+    ]})
+    # Truncated non-JSON result_preview still detects failed exit_code.
+    trace.log("run-2", "tool_result", 1, {
+        "tool": "code.run", "status": "ok",
+        "result_preview": '{"status": "ok", "result": {"exit_code": 2, "stdout": "long...',
+    })
+    trace.finish_run("run-2", "ok", "done")
+    trace.close()
+
+    ledger = _run(TraceQuery(), {"view": "exploration", "run_id": "run-2"},
+                  _ctx(db)).result
+    assert ledger["summary"]["intents"] == 2
+    assert ledger["summary"]["open_intents"] == 0
+    assert ledger["summary"]["attempts"] == 1
+    assert ledger["summary"]["failed_attempts"] == 1
+    todo_nodes = [n for n in ledger["nodes"] if n.get("source") == "todo"]
+    assert [n["node_id"] for n in todo_nodes] == ["todo:1", "todo:2"]
+    assert all(n["status"] == "done" for n in todo_nodes)

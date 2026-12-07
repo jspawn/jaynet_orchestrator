@@ -206,3 +206,6 @@ def test_evidence_requires_a_real_receipt(ctx):
     with pytest.raises(ValueError, match="at most 10"):
         _run(KgUpsertEntity(), {"name": "too-much",
                                 "evidence": [{"quote": str(i)} for i in range(11)]}, ctx)
+    with pytest.raises(ValueError, match="integer"):
+        _run(KgUpsertEntity(), {"name": "bool-eid",
+                                "evidence": [{"event_id": True}]}, ctx)

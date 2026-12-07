@@ -348,6 +348,38 @@ async def test_supervise_quiet_detection_can_be_disabled(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_supervise_quiet_detection_catches_repeated_rejected_completion(
+        tmp_path, monkeypatch):
+    async def reject(_rt, _goal, _ans):
+        return False, "criterion not verified"
+
+    monkeypatch.setattr(goals_mod, "_judge", reject)
+    deps, calls = _deps(
+        tmp_path, monkeypatch,
+        [(_ok("done!"), {"status": "complete", "text": "done"}),
+         (_ok("done!"), {"status": "complete", "text": "done"})],
+        cfg={"max_turns": 5, "quiet_after": 2, "judge": True})
+    deps.users.set_goal("admin", _goal_record())
+    await goals_mod.supervise(deps, "admin")
+    goal = deps.users.get_goal("admin")
+    assert goal["status"] == "paused" and len(calls) == 2
+    assert goal["log"][-1]["status"] == "quiet"
+
+
+@pytest.mark.asyncio
+async def test_supervise_quiet_after_one_does_not_pause_on_turn_one(
+        tmp_path, monkeypatch):
+    deps, calls = _deps(tmp_path, monkeypatch,
+                        [(_ok("first"), None), (_ok("second"), None)],
+                        cfg={"max_turns": 2, "quiet_after": 1})
+    deps.users.set_goal("admin", _goal_record())
+    await goals_mod.supervise(deps, "admin")
+    goal = deps.users.get_goal("admin")
+    assert len(calls) == 2
+    assert goal["status"] == "blocked"  # hit max_turns, did not pause on turn 1
+
+
+@pytest.mark.asyncio
 async def test_supervise_token_ceiling_stops_before_launch(tmp_path, monkeypatch):
     deps, calls = _deps(tmp_path, monkeypatch, [(_ok(), None)],
                         cfg={"max_turns": 5, "max_total_tokens": 500})

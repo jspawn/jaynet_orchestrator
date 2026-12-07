@@ -64,8 +64,11 @@ def bind(conn: sqlite3.Connection, items, *, owner: str, kind: str, key: str,
             raise ValueError("each evidence receipt must be an object")
         source = _clip(item.get("source"), _SOURCE_CAP)
         quote = _clip(item.get("quote"), _QUOTE_CAP)
+        raw_eid = item.get("event_id")
+        if isinstance(raw_eid, bool):
+            raise ValueError("evidence event_id must be an integer")
         try:
-            event_id = int(item.get("event_id") or 0)
+            event_id = int(raw_eid or 0)
         except (TypeError, ValueError) as e:
             raise ValueError("evidence event_id must be an integer") from e
         if event_id < 0:
@@ -110,6 +113,22 @@ def for_targets(conn: sqlite3.Connection, kind: str, keys: list[str], *,
                 "source": row[4], "quote": _clip(row[5], _QUERY_QUOTE_CAP),
                 "quote_sha256": row[6], "captured_at": row[7],
             })
+    return out
+
+
+def for_owner_targets(conn: sqlite3.Connection, kind: str,
+                      targets: list[tuple[str, str]], *,
+                      per_target: int = 3) -> dict[tuple[str, str], list[dict]]:
+    """Owner-scoped receipt lookup for all_owners=true queries so same-named
+    entities/relations from different users never share receipts."""
+    by_owner: dict[str, list[str]] = {}
+    for owner, key in targets:
+        by_owner.setdefault(owner, []).append(key)
+    out: dict[tuple[str, str], list[dict]] = {}
+    for owner, keys in by_owner.items():
+        for key, rows in for_targets(
+                conn, kind, keys, owner=owner, per_target=per_target).items():
+            out[(owner, key)] = rows
     return out
 
 
