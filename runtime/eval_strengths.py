@@ -39,6 +39,15 @@ CASE_STRENGTH_TAGS: dict[str, frozenset[str]] = {
     "ocr": frozenset({
         "ocr", "document", "table", "chart",
     }),
+    "ocr-vision": frozenset({
+        "ocr", "ocr-vision", "document", "table", "chart",
+    }),
+    "screenshot-vision": frozenset({
+        "screenshot-vision", "visual-web", "screenshot", "gui",
+    }),
+    "photo-vision": frozenset({
+        "photo-vision", "photo", "captioning",
+    }),
 }
 
 _EXPLICIT_PREFIX = "strength:"

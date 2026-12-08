@@ -372,3 +372,86 @@ def test_vision_model_falls_back_from_text_only_slot_to_catalog_vision():
     cfg = _empty_vision_slot_cfg()
     cfg["tools"]["llm"]["vision_model"] = "local-specialist"
     assert M._vision_model(cfg) == "local-vision"
+
+
+def test_vision_strength_routes_to_matching_specialist_and_uses_temp_zero(
+        fake_http, monkeypatch, tmp_path):
+    """Cleaned vision strengths route to exact specialists:
+    general 'vision' -> Flash-Next, 'screenshot-vision' -> UI-Venus,
+    'ocr-vision' -> Granite, 'photo-vision' -> Pixtral, and multimodal
+    calls use temperature=0.0 (deterministic reads)."""
+    from runtime.tool_base import ToolResult
+    from tools.model import catalog as cat
+    (tmp_path / "img.png").write_bytes(b"\x89PNG" + b"x" * 16)
+
+    cfg = {
+        "models": {
+            "slots": {"brain": "brain-qwen4", "vision": "", "specialist": ""},
+            "presets": {
+                "vision-venus": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True},
+                    "strengths": ["screenshot-vision", "visual-web"],
+                },
+                "flashnext": {
+                    "alias": "local-specialist", "port": 8080,
+                    "caps": {"vision": True},
+                    "strengths": ["allround", "coding", "vision"],
+                },
+                "vision-pixtral": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True},
+                    "strengths": ["photo-vision"],
+                },
+                "vision-granite": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True},
+                    "strengths": ["ocr-vision", "ocr"],
+                },
+            },
+        },
+        "tools": {"llm": {"vision_swap_wait_s": 0.1}},
+    }
+
+    assert M._vision_candidates(cfg)[0] == "flashnext"
+    assert M._vision_candidates(cfg, strength="screenshot-vision")[0] == "vision-venus"
+    assert M._vision_candidates(cfg, strength="ocr-vision")[0] == "vision-granite"
+    assert M._vision_candidates(cfg, strength="photo-vision")[0] == "vision-pixtral"
+    # Unknown/missing specialist tag falls back to general 'vision' first.
+    assert M._vision_candidates(cfg, strength="medical-vision")[0] == "flashnext"
+
+    # Even if flashnext is already live, explicit strength='ocr-vision' swaps
+    # in vision-granite instead of hijacking the call with the lower-priority
+    # live general model.
+    live: set[str] = {"flashnext"}
+    swapped: list[str] = []
+
+    async def fake_live(c, name):
+        return {"preset": name} if name in live else None
+
+    async def fake_use(self, args, ctx):
+        swapped.append(args["preset"])
+        live.add(args["preset"])
+        return ToolResult(status="ok", result={"status": "started", "evicted": []})
+
+    monkeypatch.setattr(cat, "live_preset", fake_live)
+    monkeypatch.setattr(cat.ModelUse, "execute", fake_use)
+
+    # 1. Default (general vision): flashnext is already live -> zero swap!
+    r_gen = _run({"task": "describe", "images": ["img.png"]}, _ctx(tmp_path, cfg))
+    assert r_gen.status == "ok"
+    assert swapped == []
+    assert fake_http.posts[-1]["json"]["model"] == "local-preset-flashnext"
+    assert fake_http.posts[-1]["json"]["temperature"] == 0.0
+
+    # 2. Explicit strength='ocr-vision': swaps in vision-granite!
+    r_ocr = _run({"task": "ocr", "images": ["img.png"], "strength": "ocr-vision"},
+                 _ctx(tmp_path, cfg))
+    assert r_ocr.status == "ok"
+    assert swapped == ["vision-granite"]
+    assert fake_http.posts[-1]["json"]["model"] == "local-preset-vision-granite"
+
+    # 3. Text-only call keeps temperature=0.3.
+    r_txt = _run({"model": "gemini", "task": "hello"}, _ctx(tmp_path, cfg))
+    assert r_txt.status == "ok"
+    assert fake_http.posts[-1]["json"]["temperature"] == 0.3

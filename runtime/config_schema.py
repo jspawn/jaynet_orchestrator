@@ -424,16 +424,24 @@ class ModelsConfig(_Section):
                       "sequential computations",
         "ocr": "document OCR, tables, charts, forms, math formulas, "
                "and dense printed text extraction",
+        "ocr-vision": "document OCR, dense printed text, tables, charts, "
+                      "forms, scans, and math formulas",
         "osint": "open-source intelligence, threat intel, investigative "
                  "research — source grading, attribution, geolocation, "
                  "passive recon",
+        "photo-vision": "natural photos, scenes, artwork, and rich visual "
+                        "captioning",
         "reasoning": "math, logic, planning, tricky deduction",
         "research": "literature and web research, analysis, synthesis",
+        "screenshot-vision": "GUI screenshots, rendered web pages, app "
+                             "interfaces, visual layout, and UI element "
+                             "grounding",
         "security": "security research, exploit analysis, pentesting",
         "swarm": "fast parallel map-reduce workers (multi-slot, multi-GPU) "
                  "for batch extraction, summarizing/triaging N files or URLs, "
                  "or best-of-N",
-        "vision": "image understanding",
+        "vision": "general-purpose image understanding, visual reasoning, "
+                  "diagrams, puzzles, and vision triage",
         "visual-web": "rendered-page understanding — screenshots, visual "
                       "layout, indentation, positioning",
     }
