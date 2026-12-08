@@ -319,7 +319,7 @@ EMBED_FLAGS=()
 # available explicitly for mismatched cards. The --help probe runs only when
 # a multi-card launch actually needs the mode.
 _SPLIT_MULTI=""
-if [[ -n "$_GPU" && "$_GPU" == *,* ]] || { [[ -z "$_GPU" ]] && [[ "$MODE" != "name" ]]; }; then
+if [[ "$GPU_LAYERS" != "0" ]] && { [[ -n "$_GPU" && "$_GPU" == *,* ]] || { [[ -z "$_GPU" ]] && [[ "$MODE" != "name" ]]; }; }; then
     _SPLIT_MULTI="$SPLIT_MODE"
     if [[ "$_SPLIT_MULTI" == "none" ]]; then
         if "$LLAMA_BIN" --help 2>&1 | grep -q "split-mode.*tensor"; then
@@ -331,19 +331,21 @@ if [[ -n "$_GPU" && "$_GPU" == *,* ]] || { [[ -z "$_GPU" ]] && [[ "$MODE" != "na
 fi
 MULTI_GPU_FLAGS=()
 if [[ -z "$_GPU" ]]; then
-    if [[ "$MODE" == "name" ]]; then
+    if [[ "$MODE" == "name" || "$GPU_LAYERS" == "0" ]]; then
         GPU_LAYERS="0"
-        export "${_DEVICE_ENV}="
+        [[ -n "$_DEVICE_ENV" ]] && export "${_DEVICE_ENV}="
     else
         MULTI_GPU_FLAGS=(--split-mode "$_SPLIT_MULTI")
         [[ -n "$TENSOR_SPLIT" ]] && MULTI_GPU_FLAGS+=(--tensor-split "$TENSOR_SPLIT")
     fi
 elif [[ "$_GPU" == *,* ]]; then
-    export "${_DEVICE_ENV}=${_GPU}"
-    MULTI_GPU_FLAGS=(--split-mode "$_SPLIT_MULTI")
-    [[ -n "$TENSOR_SPLIT" ]] && MULTI_GPU_FLAGS+=(--tensor-split "$TENSOR_SPLIT")
+    [[ -n "$_DEVICE_ENV" ]] && export "${_DEVICE_ENV}=${_GPU}"
+    if [[ "$GPU_LAYERS" != "0" ]]; then
+        MULTI_GPU_FLAGS=(--split-mode "$_SPLIT_MULTI")
+        [[ -n "$TENSOR_SPLIT" ]] && MULTI_GPU_FLAGS+=(--tensor-split "$TENSOR_SPLIT")
+    fi
 else
-    export "${_DEVICE_ENV}=${_GPU}"
+    [[ -n "$_DEVICE_ENV" ]] && export "${_DEVICE_ENV}=${_GPU}"
 fi
 export GPU_MAX_HW_QUEUES="${GPU_MAX_HW_QUEUES:-1}"
 # Pin the vision media marker so external consumers (e.g. a probed jevify

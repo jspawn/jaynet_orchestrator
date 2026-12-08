@@ -114,6 +114,29 @@ def test_split_mode_layer_explicit_override(tmp_path):
     assert "--split-mode layer" in r.stdout
 
 
+def test_file_mode_cpu_only_skips_split_mode(tmp_path):
+    """CPU-only presets (GPU_LAYERS=0, no GPU pin) launched in file mode
+    (ServeStart / model.use) must never pass --split-mode tensor: CPU-only
+    llama.cpp rejects LLAMA_SPLIT_MODE_TENSOR with 'needs >= 1 devices'
+    (live: vision-granite-5-0-4b)."""
+    _write(tmp_path / "model.gguf", "x")
+    fake = _write(tmp_path / "llama-cpu",
+                  "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then\n"
+                  "  echo '--split-mode {none,layer,row,tensor}'; fi\n")
+    os.chmod(fake, 0o755)
+    conf = _conf(tmp_path, f"LLAMA_BIN={fake}\nDEVICE_ENV=\nGPU_LAYERS=0\n")
+    env = dict(os.environ)
+    env.pop("LLAMA_BIN", None)
+    env["JAYNET_HOME"] = str(ROOT)
+    env["JAYNET_PRESETS_DB"] = str(tmp_path / "presets.db")
+    r = subprocess.run(["bash", str(SCRIPT), "--preset", conf, "-d"], env=env,
+                       text=True, capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert "--n-gpu-layers 0" in r.stdout
+    assert "--split-mode" not in r.stdout
+    assert "--tensor-split" not in r.stdout
+
+
 def test_gpu_mmproj_enforces_min_ubatch(tmp_path):
     mmproj = _write(tmp_path / "mmproj.gguf", "x")
     conf = _conf(tmp_path, f"MMPROJ={mmproj}\nMMPROJ_OFFLOAD=on\nUBATCH_SIZE=128\n")
