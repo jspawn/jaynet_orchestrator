@@ -207,3 +207,134 @@ async def test_cap_guard_mid_run_allows_short_tool_call_until_wrap_up():
     assert wrap is not None
     assert "no tool calls" in wrap.message.lower()
     assert "Do not restart — conclude now." in wrap.message
+
+
+@pytest.mark.asyncio
+async def test_cap_guard_escalates_to_run_wide_think_off_and_wrap_up():
+    """Repeated cap-outs across tool resets lock thinking off on the 2nd hit,
+    close tools (wrap_up) on the 3rd hit, and stop firing after max_run_fires."""
+    from runtime.final_guards import _reset_answer_guards, apply_final_guards
+
+    rt = _fake_rt("local-orchestrator")
+    rs = RunState(budget=types.SimpleNamespace(iterations=1))
+    rs.any_tool_turn = 1
+    gctx = GuardContext(
+        runtime=rt, ctx=None, cfg={}, user_message="research question",
+        depth=0, eff_model="local-orchestrator",
+    )
+    cap_guard = CompletionCapGuard(gctx)
+    fa_guards = [cap_guard]
+    events: list[tuple[str, dict]] = []
+
+    async def emit(kind, _it, data):
+        events.append((kind, data))
+
+    turn = {"finish_reason": "length", "usage": {"completion_tokens": 8192}}
+
+    # Cap #1: one-turn think_off_next only; run-wide lock stays off.
+    nudged, _ = await apply_final_guards(
+        fa_guards, gctx, rs, "", turn=turn, call_think=True,
+        max_bounces=4, run_id="r1", emit=emit, guards_off=set(), last_clean=None,
+    )
+    assert nudged is True
+    assert rs.think_off_next is True
+    assert rs.think_off_run is False
+    assert rs.wrap_up is False
+    assert events[0] == ("model_turn_capped", {
+        "model": "local-orchestrator", "think_off": True,
+        "think_off_run": False, "completion_tokens": 8192,
+    })
+
+    # Simulate tool execution resetting per-answer guards + consuming think_off_next.
+    rs.think_off_next = False
+    rs.answer_bounces = 0
+    _reset_answer_guards(fa_guards)
+
+    # Cap #2: escalates to run-wide think_off_run=True so subsequent turns stay off.
+    nudged2, _ = await apply_final_guards(
+        fa_guards, gctx, rs, "", turn=turn, call_think=True,
+        max_bounces=4, run_id="r1", emit=emit, guards_off=set(), last_clean=None,
+    )
+    assert nudged2 is True
+    assert rs.think_off_next is True
+    assert rs.think_off_run is True
+    assert rs.wrap_up is False
+    assert "disabled for the rest of this run" in rs.messages[-1]["content"].lower()
+    capped_ev2 = [d for k, d in events if k == "model_turn_capped"][1]
+    assert capped_ev2["think_off_run"] is True
+
+    # Simulate another tool call (even with thinking off) -> Cap #3 closes tools.
+    rs.think_off_next = False
+    rs.answer_bounces = 0
+    _reset_answer_guards(fa_guards)
+    nudged3, _ = await apply_final_guards(
+        fa_guards, gctx, rs, "", turn=turn, call_think=False,
+        max_bounces=4, run_id="r1", emit=emit, guards_off=set(), last_clean=None,
+    )
+    assert nudged3 is True
+    assert rs.wrap_up is True
+    assert "no tool calls" in rs.messages[-1]["content"].lower()
+
+    # Cap #4: beyond max_run_fires (3), guard stops firing — no infinite loop.
+    rs.answer_bounces = 0
+    _reset_answer_guards(fa_guards)
+    nudged4, _ = await apply_final_guards(
+        fa_guards, gctx, rs, "", turn=turn, call_think=False,
+        max_bounces=4, run_id="r1", emit=emit, guards_off=set(), last_clean=None,
+    )
+    assert nudged4 is False
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_thinking_off_after_repeated_cap_outs():
+    """End-to-end AgentRuntime check: after 2 cap-outs interleaved with a tool
+    call, the 3rd+ turn runs with think=False even after another tool call."""
+    from test_loop_regressions import _final, _Registry, _runtime, _tc
+
+    from runtime.tool_base import Tool, ToolResult
+
+    class _PingTool(Tool):
+        name = "demo.ping"
+        description = "ping"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, args, ctx):
+            return ToolResult(status="ok", result="pong")
+
+    reg = _Registry([], real={"demo.ping": _PingTool()})
+    rt, _ = _runtime(reg, [])
+    rt.config = {
+        **rt.config,
+        "orchestrator": {**rt.config["orchestrator"], "think": True},
+        "agent": {"just_reply_check": False, "deliverable_check": {"enabled": False}},
+    }
+    rt._local_aliases = frozenset({"local-orchestrator"})
+
+    seen_think: list[bool] = []
+    # Turn 1 (think=True): empty cap #1 -> nudge (think_off_next)
+    # Turn 2 (think=False): tool call -> resets cap, re-enables think
+    # Turn 3 (think=True): empty cap #2 -> nudge (think_off_run=True!)
+    # Turn 4 (think=False): tool call -> resets cap, think_off_run STAYS True
+    # Turn 5 (think=False!): final answer
+    scripted = [
+        {"message": {"role": "assistant", "content": ""},
+         "finish_reason": "length", "usage": {"prompt_tokens": 100, "completion_tokens": 8192}},
+        {"message": _tc("demo.ping", "{}"),
+         "finish_reason": "tool_calls", "usage": {"prompt_tokens": 120, "completion_tokens": 20}},
+        {"message": {"role": "assistant", "content": ""},
+         "finish_reason": "length", "usage": {"prompt_tokens": 150, "completion_tokens": 8192}},
+        {"message": _tc("demo.ping", "{}"),
+         "finish_reason": "tool_calls", "usage": {"prompt_tokens": 180, "completion_tokens": 20}},
+        {"message": _final("FINAL ANSWER: 42"),
+         "finish_reason": "stop", "usage": {"prompt_tokens": 200, "completion_tokens": 10}},
+    ]
+
+    async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
+        seen_think.append(think)
+        return scripted.pop(0)
+
+    rt._model_turn = fake_turn
+    out = await rt.run("solve it")
+    assert out["status"] == "ok"
+    assert out["answer"] == "FINAL ANSWER: 42"
+    assert seen_think == [True, False, True, False, False]

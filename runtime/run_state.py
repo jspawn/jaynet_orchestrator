@@ -99,6 +99,7 @@ class RunState:
     # agent.max_bounces_per_answer (audit item 7), counted per answer and
     # reset by any turn with tool calls.
     think_off_next: bool = False
+    think_off_run: bool = False
     answer_bounces: int = 0
     deliverable_warned: bool = False
     # Verify-the-delegate + just-reply guard inputs (the one-shot flags

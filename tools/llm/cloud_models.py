@@ -20,7 +20,9 @@ Token-efficiency principles:
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import json
 import os
 import time
@@ -109,6 +111,15 @@ def resolve_model_alias(name: str | None, config: dict | None = None) -> str | N
         return model_map[name]
     if name in litellm_aliases:
         return name
+    if config:
+        from runtime.preset_store import parse_internal_preset_alias
+        presets = ((config.get("models") or {}).get("presets") or {})
+        pname, _ = parse_internal_preset_alias(name, presets)
+        if pname:
+            p = presets.get(pname) or {}
+            if not p.get("archived") and p.get("alias") and (
+                    p.get("port") or (p.get("remote_host") or "").strip()):
+                return name
     norm = name.strip().lower().replace("_", "-")
     if norm in litellm_aliases:
         return norm
@@ -131,12 +142,45 @@ _IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 
 
+def _vision_candidates(config: dict | None) -> list[str]:
+    """Ordered active, allowed, vision-capable catalog presets with static/remote
+    `local-preset-<name>` deployments in LiteLLM.
+
+    Priority tiers (catalog order preserved within each tier):
+    1. Presets tagged 'vision' in `strengths`.
+    2. Other presets with `alias == 'local-vision'` (e.g. OCR specialists).
+    3. Any other vision-capable preset (`caps.vision == True`).
+    """
+    from runtime.preset_store import preset_allowed
+    presets = (((config or {}).get("models") or {}).get("presets") or {})
+    tiers: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for name, p in presets.items():
+        if not isinstance(p, dict) or p.get("archived"):
+            continue
+        if not (p.get("caps") or {}).get("vision"):
+            continue
+        if not p.get("alias") or not (
+                p.get("port") or (p.get("remote_host") or "").strip()):
+            continue
+        if not preset_allowed(config or {}, name):
+            continue
+        strengths = list(p.get("strengths") or [])
+        if "vision" in strengths:
+            tiers[0].append(name)
+        elif p.get("alias") == "local-vision":
+            tiers[1].append(name)
+        else:
+            tiers[2].append(name)
+    return tiers[0] + tiers[1] + tiers[2]
+
+
 def _vision_model(config: dict | None) -> str:
     """The alias image calls route to when no explicit model is given.
 
     If a local override (e.g. stale ``local-specialist``) resolves to a
     text-only slot while ``local-vision`` is assigned a vision-capable
-    preset, prefer ``local-vision`` instead of sending images to a known
+    preset (or vision-capable presets exist in the catalog for on-demand
+    routing), prefer ``local-vision`` instead of sending images to a known
     text-only server.
     """
     cfg = config or {}
@@ -147,9 +191,161 @@ def _vision_model(config: dict | None) -> str:
         from runtime.preset_store import vision_for_alias
         if (is_local_alias(configured, cfg)
                 and not vision_for_alias(cfg, configured)
-                and vision_for_alias(cfg, "local-vision")):
+                and (vision_for_alias(cfg, "local-vision")
+                     or _vision_candidates(cfg))):
             return "local-vision"
     return configured
+
+
+async def _emit_vision_progress(ctx: ToolContext, label: str,
+                                *, ok: bool | None = None) -> None:
+    _emit = getattr(ctx, "emit", None)
+    if not _emit:
+        return
+    payload: dict = {"label": label, "type": "stage"}
+    if ok is not None:
+        payload["ok"] = ok
+    with contextlib.suppress(Exception):
+        await _emit("progress", payload)
+
+
+async def _wait_vision_preset(config: dict, preset_name: str,
+                              wait_s: float) -> bool:
+    """Poll `live_preset` until the swapped-in vision model answers."""
+    from tools.model.catalog import live_preset
+    deadline = time.monotonic() + max(0.0, wait_s)
+    delay = 0.5
+    while True:
+        if await live_preset(config, preset_name):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(delay, remaining))
+        delay = min(2.0, delay * 2)
+
+
+async def _restore_vision_evicted(ctx: ToolContext, evicted: list[dict],
+                                  *, prior_restore=None) -> tuple[list[str], bool]:
+    """Restore any models evicted for an on-demand vision swap."""
+    from tools.model.catalog import restore_evicted
+    if prior_restore is not None:
+        notes = [str(prior_restore)]
+    elif evicted:
+        notes = await restore_evicted(ctx, evicted)
+    else:
+        return [], False
+    failed = any(n.startswith("FAILED") for n in notes)
+    if failed:
+        await _emit_vision_progress(
+            ctx,
+            "restore FAILED — evicted models may be down, check Admin → Models → Servers",
+            ok=False,
+        )
+    return notes, failed
+
+
+async def _call_local_vision_on_demand(
+    task: str, payload: str | None, system: str | None, want_json: bool,
+    think: bool | None, ctx: ToolContext, images: list[str],
+) -> ToolResult:
+    """Route a `local-vision` image call when the `vision` boot slot is empty.
+
+    Mirrors `specialist.delegate`: reuse any already-live vision preset in
+    catalog priority order first, otherwise swap in the highest-priority local
+    vision preset via `ModelUse`, send the call to its exact `local-preset-*`
+    deployment, and restore any evicted models (e.g. the 2-GPU brain) in
+    `finally` before returning.
+    """
+    from runtime.preset_store import allowed_presets, internal_preset_alias
+    from tools.model.catalog import ModelUse, live_preset
+
+    cfg = ctx.config or {}
+    cands = _vision_candidates(cfg)
+    if not cands:
+        if allowed_presets(cfg) is not None:
+            return ToolResult(
+                status="error", result=None,
+                error="no vision-capable preset is in this run's allowed_presets",
+            )
+        return ToolResult(
+            status="error", result=None,
+            error=_vision_error("no vision preset is assigned to the vision "
+                                "slot or available in the catalog"),
+        )
+
+    # Phase 1: reuse an already-live vision-capable preset (zero swap cost).
+    live_hits = await asyncio.gather(*(live_preset(cfg, n) for n in cands))
+    for name, hit in zip(cands, live_hits, strict=True):
+        if hit:
+            return await _call_via_litellm(
+                internal_preset_alias(name), task, payload, system,
+                want_json, think, ctx, images=images,
+            )
+
+    # Phase 2: swap in a stopped local vision preset on demand.
+    presets = ((cfg.get("models") or {}).get("presets") or {})
+    llm_cfg = ((cfg.get("tools") or {}).get("llm") or {})
+    try:
+        wait_s = float(llm_cfg.get("vision_swap_wait_s", 120))
+    except (TypeError, ValueError):
+        wait_s = 120.0
+    swap_back = bool((cfg.get("models") or {}).get("swap_back", True))
+    failures: list[str] = []
+
+    for name in cands:
+        p = presets.get(name) or {}
+        if (p.get("remote_host") or "").strip():
+            failures.append(f"remote vision preset '{name}' is offline")
+            continue
+        if (getattr(ctx, "owner", None) is not None
+                and not getattr(ctx, "is_admin", False)):
+            failures.append(f"vision preset '{name}' needs a GPU swap "
+                            "(admin-only for shared-host safety)")
+            continue
+        await _emit_vision_progress(
+            ctx, f"vision → swapping in '{name}' (loading takes a moment)…")
+        setattr(ctx, "_allow_brain_evict", True)
+        try:
+            res = await ModelUse().execute(
+                {"preset": name, "swap": True, "include_brain": True}, ctx)
+        finally:
+            setattr(ctx, "_allow_brain_evict", False)
+        launch = res.result or {}
+        evicted = list(launch.get("evicted") or [])
+        launch_state = str(launch.get("status") or launch.get("state") or "")
+        ok = (res.status == "ok"
+              and (not launch.get("hint") or launch_state == "starting"))
+        if ok:
+            ok = await _wait_vision_preset(cfg, name, wait_s)
+        if ok:
+            await _emit_vision_progress(
+                ctx, f"vision preset '{name}' loaded — analyzing image", ok=True)
+            try:
+                return await _call_via_litellm(
+                    internal_preset_alias(name), task, payload, system,
+                    want_json, think, ctx, images=images,
+                )
+            finally:
+                if evicted and swap_back:
+                    await _emit_vision_progress(
+                        ctx, "handing the hardware back — restoring evicted models…")
+                    await _restore_vision_evicted(ctx, evicted)
+
+        err = f"could not swap in '{name}' ({res.error or launch.get('status')})"
+        notes, restore_failed = await _restore_vision_evicted(
+            ctx, evicted, prior_restore=launch.get("restore"))
+        if restore_failed:
+            return ToolResult(
+                status="error", result=None,
+                error=_vision_error(f"{err}; restore failed: {'; '.join(notes)}"),
+            )
+        failures.append(err)
+
+    return ToolResult(
+        status="error", result=None,
+        error=_vision_error("; ".join(failures) or "no local vision preset could be loaded"),
+    )
 
 
 def _load_images(images: list, ctx: ToolContext) -> tuple[list[str], str | None]:
@@ -466,6 +662,15 @@ class CallCloudLLM(Tool):
             # (vision OCR / visual transcriptions need exact, uncompressed text).
             system = _caveman.append(system or "", ctx.config,
                                      "model_to_model") or None
+        if data_urls and resolve_model_alias(model, ctx.config) == "local-vision":
+            from runtime.preset_store import slot_preset_name
+            presets = (((ctx.config or {}).get("models") or {}).get("presets") or {})
+            if presets and not slot_preset_name(ctx.config, "vision"):
+                return await _call_local_vision_on_demand(
+                    args["task"], args.get("payload"), system,
+                    args.get("format") == "json", args.get("think"),
+                    ctx, data_urls,
+                )
         return await _call_via_litellm(
             model, args["task"], args.get("payload"),
             system, args.get("format") == "json",

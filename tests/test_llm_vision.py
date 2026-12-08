@@ -197,3 +197,178 @@ def test_timeout_budgets_and_config_override(fake_http, tmp_path):
         assert seen == [30, 900]
     finally:
         M.httpx.AsyncClient = _FakeClient
+
+
+def _empty_vision_slot_cfg(**extra_models):
+    return {
+        "models": {
+            "slots": {"brain": "brain-qwen4", "vision": "", "specialist": ""},
+            "presets": {
+                "brain-qwen4": {
+                    "alias": "local-orchestrator", "port": 8090,
+                    "caps": {"vision": False}, "strengths": ["reasoning"],
+                },
+                "vision-ocr": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True}, "strengths": ["ocr"],
+                },
+                "vision-venus": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True}, "strengths": ["vision"],
+                },
+                "vision-pixtral": {
+                    "alias": "local-vision", "port": 8098,
+                    "caps": {"vision": True}, "strengths": ["vision"],
+                },
+            },
+            **extra_models,
+        },
+        "tools": {"llm": {"vision_swap_wait_s": 0.1}},
+    }
+
+
+def test_vision_on_demand_reuses_live_preset_when_slot_empty(
+        fake_http, monkeypatch, tmp_path):
+    from tools.model import catalog as cat
+    (tmp_path / "board.png").write_bytes(b"\x89PNG" + b"x" * 16)
+    swap_calls = []
+
+    async def fake_live(cfg, name):
+        if name == "vision-venus":
+            return {"preset": name, "serving": "venus", "alias": "local-vision"}
+        return None
+
+    async def fail_use(self, args, ctx):
+        swap_calls.append(args)
+        raise AssertionError("should not swap when a vision preset is live")
+
+    monkeypatch.setattr(cat, "live_preset", fake_live)
+    monkeypatch.setattr(cat.ModelUse, "execute", fail_use)
+    r = _run({"task": "read board", "images": ["board.png"]},
+             _ctx(tmp_path, _empty_vision_slot_cfg()))
+    assert r.status == "ok"
+    assert swap_calls == []
+    assert fake_http.posts[0]["json"]["model"] == "local-preset-vision-venus"
+
+
+def test_vision_on_demand_swaps_in_and_restores_evicted_brain(
+        fake_http, monkeypatch, tmp_path):
+    from runtime.tool_base import ToolResult
+    from tools.model import catalog as cat
+    (tmp_path / "sheet.png").write_bytes(b"\x89PNG" + b"x" * 16)
+    live: set[str] = set()
+    use_calls: list[tuple[dict, bool]] = []
+    restored: list[list[dict]] = []
+
+    async def fake_live(cfg, name):
+        if name in live:
+            return {"preset": name, "serving": name, "alias": "local-vision"}
+        return None
+
+    async def fake_use(self, args, ctx):
+        use_calls.append((dict(args), bool(getattr(ctx, "_allow_brain_evict", False))))
+        live.add(args["preset"])
+        return ToolResult(
+            status="ok",
+            result={"status": "started",
+                    "evicted": [{"kind": "slot", "slot": "brain",
+                                 "preset": "brain-qwen4"}]},
+        )
+
+    async def fake_restore(ctx, records):
+        restored.append(list(records))
+        return ["restored brain-qwen4 on slot 'brain'"]
+
+    monkeypatch.setattr(cat, "live_preset", fake_live)
+    monkeypatch.setattr(cat.ModelUse, "execute", fake_use)
+    monkeypatch.setattr(cat, "restore_evicted", fake_restore)
+
+    # First call succeeds and restores the evicted brain.
+    r = _run({"task": "read fractions", "images": ["sheet.png"]},
+             _ctx(tmp_path, _empty_vision_slot_cfg()))
+    assert r.status == "ok"
+    assert use_calls == [({"preset": "vision-venus", "swap": True,
+                           "include_brain": True}, True)]
+    assert fake_http.posts[0]["json"]["model"] == "local-preset-vision-venus"
+    assert len(restored) == 1 and restored[0][0]["preset"] == "brain-qwen4"
+
+    # Even if the HTTP call errors, the evicted brain is still restored.
+    live.clear()
+    _FakeClient.raise_exc = httpx.ReadTimeout("slow")
+    r2 = _run({"model": "local-vision", "task": "read", "images": ["sheet.png"]},
+              _ctx(tmp_path, _empty_vision_slot_cfg()))
+    assert r2.status == "error" and "timed out" in r2.error
+    assert len(restored) == 2
+
+
+def test_vision_on_demand_falls_through_failed_swap_to_next_candidate(
+        fake_http, monkeypatch, tmp_path):
+    from runtime.tool_base import ToolResult
+    from tools.model import catalog as cat
+    (tmp_path / "img.png").write_bytes(b"\x89PNG" + b"x" * 16)
+    live: set[str] = set()
+    attempted: list[str] = []
+    restored: list[list[dict]] = []
+
+    async def fake_live(cfg, name):
+        return {"preset": name} if name in live else None
+
+    async def fake_use(self, args, ctx):
+        name = args["preset"]
+        attempted.append(name)
+        if name == "vision-venus":
+            return ToolResult(
+                status="error", error="OOM",
+                result={"evicted": [{"kind": "slot", "slot": "brain",
+                                     "preset": "brain-qwen4"}]},
+            )
+        live.add(name)
+        return ToolResult(status="ok", result={"status": "started", "evicted": []})
+
+    async def fake_restore(ctx, records):
+        restored.append(list(records))
+        return ["restored brain-qwen4"]
+
+    monkeypatch.setattr(cat, "live_preset", fake_live)
+    monkeypatch.setattr(cat.ModelUse, "execute", fake_use)
+    monkeypatch.setattr(cat, "restore_evicted", fake_restore)
+
+    r = _run({"task": "describe", "images": ["img.png"]},
+             _ctx(tmp_path, _empty_vision_slot_cfg()))
+    assert r.status == "ok"
+    assert attempted == ["vision-venus", "vision-pixtral"]
+    assert fake_http.posts[0]["json"]["model"] == "local-preset-vision-pixtral"
+    assert len(restored) == 1
+
+
+def test_vision_on_demand_respects_allowed_presets_and_non_admin_guard(
+        fake_http, monkeypatch, tmp_path):
+    from tools.model import catalog as cat
+    (tmp_path / "img.png").write_bytes(b"\x89PNG" + b"x" * 16)
+
+    async def fake_live(cfg, name):
+        return None
+
+    monkeypatch.setattr(cat, "live_preset", fake_live)
+
+    # allowed_presets restricted to text-only brain -> clear refusal, no HTTP.
+    cfg_restricted = _empty_vision_slot_cfg(allowed_presets=["brain-qwen4"])
+    r = _run({"task": "describe", "images": ["img.png"]},
+             _ctx(tmp_path, cfg_restricted))
+    assert r.status == "error" and "allowed_presets" in r.error
+    assert fake_http.posts == []
+
+    # Non-admin user cannot trigger a GPU swap on a shared host.
+    ctx_non_admin = ToolContext(
+        request_id="t", config=_empty_vision_slot_cfg(), budget=None,
+        work_root=tmp_path, owner="alice", is_admin=False,
+    )
+    r2 = _run({"task": "describe", "images": ["img.png"]}, ctx_non_admin)
+    assert r2.status == "error" and "admin-only" in r2.error
+    assert fake_http.posts == []
+
+
+def test_vision_model_falls_back_from_text_only_slot_to_catalog_vision():
+    cfg = _empty_vision_slot_cfg()
+    cfg["tools"]["llm"]["vision_model"] = "local-specialist"
+    assert M._vision_model(cfg) == "local-vision"

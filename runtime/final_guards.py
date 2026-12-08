@@ -87,11 +87,15 @@ def _markup_leaked(answer: str) -> bool:
 class Nudge:
     """One bounce: the loop emits `event` with `data`, appends `message` as
     a user turn and restarts. think_off retries the next model turn with
-    thinking disabled (the cap/empty guards' think-ate-the-budget cases)."""
+    thinking disabled; think_off_run keeps thinking disabled for the rest of
+    the run (repeated completion-cap ping-pong); wrap_up closes tools for the
+    final retry."""
     event: str
     data: dict
     message: str
     think_off: bool = False
+    think_off_run: bool = False
+    wrap_up: bool = False
 
 
 @dataclass
@@ -125,6 +129,7 @@ class FinalAnswerGuard:
     def __init__(self, gctx: GuardContext) -> None:
         self.gctx = gctx
         self.fired = False
+        self.total_fires = 0
         self.on = self.enabled(gctx.cfg)
 
     def enabled(self, cfg: dict) -> bool:
@@ -172,20 +177,30 @@ class CompletionCapGuard(FinalAnswerGuard):
     budget — seen live: tb-regex-log ended 'ok' with an empty answer after
     8192 tokens of pure thinking). Nudge once per answer sequence for a brief
     direct reply instead of ending the run empty-handed. Tool work re-arms the
-    guard: a later cap-out is a new answer, not a repeat of the old one."""
+    guard, but repeated cap-outs escalate: on the 2nd hit thinking is locked
+    off for the rest of the run (gaia-7673d772 / gaia-9318445f ping-ponged
+    10–14× between 8192-token thinking and 1-turn tool calls), on the 3rd hit
+    tools close for a direct reply, and after max_run_fires the guard stops."""
     name = "cap"
     reset_after_tools = True
+    max_run_fires = 3
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
         if answer.strip() or self.gctx.turn.get("finish_reason") != "length":
+            return None
+        if self.total_fires >= self.max_run_fires:
             return None
         # Retry with thinking OFF when the backend honors the jinja switch:
         # the alternative (think again) just re-burns the cap. Cloud/other
         # backends keep the plain nudge — they run at provider default anyway.
         model = self.gctx.eff_model
         switchable = _can_switch_think(self.gctx, require_call_think=True)
-        needs_tool = _needs_tool_action(self.gctx, rs)
-        mid_run = not needs_tool and rs.any_tool_turn >= 0 and not rs.wrap_up
+        repeated = self.total_fires >= 1
+        force_wrap = self.total_fires >= self.max_run_fires - 1
+        lock_think_off = repeated and switchable
+        needs_tool = False if force_wrap else _needs_tool_action(self.gctx, rs)
+        mid_run = (not force_wrap and not needs_tool
+                   and rs.any_tool_turn >= 0 and not rs.wrap_up)
         if needs_tool:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning before calling any tool. "
@@ -204,6 +219,9 @@ class CompletionCapGuard(FinalAnswerGuard):
                        "token cap during reasoning and contained no "
                        "answer. Reply now — briefly and directly, no "
                        "tool calls.")
+        if lock_think_off and not force_wrap:
+            message += (" Thinking is now disabled for the rest of this run "
+                        "to avoid repeated token-cap cutoffs.")
         # Replay the tail of the cut chain-of-thought so the model CONTINUES
         # from where it broke off instead of re-deriving the same chain
         # (and capping again).
@@ -220,9 +238,11 @@ class CompletionCapGuard(FinalAnswerGuard):
                         "ended with:\n…" + tail[-900:] + closing)
         return Nudge("model_turn_capped",
                      {"model": model, "think_off": switchable,
+                      "think_off_run": lock_think_off,
                       "completion_tokens": (self.gctx.turn.get("usage") or {})
                       .get("completion_tokens")},
-                     message, think_off=switchable)
+                     message, think_off=switchable,
+                     think_off_run=lock_think_off, wrap_up=force_wrap)
 
 
 class TruncationGuard(FinalAnswerGuard):
@@ -529,6 +549,7 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
             _fa_capped = _guard
             break
         _guard.fired = True
+        _guard.total_fires += 1
         rs.answer_bounces += 1
         _fa_nudge = _fa_n
         _fa_fired = _guard
@@ -560,6 +581,10 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
     elif _fa_nudge is not None:
         if _fa_nudge.think_off:
             rs.think_off_next = True
+        if _fa_nudge.think_off_run:
+            rs.think_off_run = True
+        if _fa_nudge.wrap_up:
+            rs.wrap_up = True
         await emit(_fa_nudge.event, rs.budget.iterations,
                    _fa_nudge.data)
         # Telemetry (audit P2 step 4): uniform guard_fired alongside the

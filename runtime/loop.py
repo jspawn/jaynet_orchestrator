@@ -1738,7 +1738,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _anchor, _anchor_mode = await self._turn_anchor(
                     rs, st, work_root=work_root, goal_text=goal_text)
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
-                call_think = think and not rs.think_off_next
+                call_think = think and not rs.think_off_next and not rs.think_off_run
                 rs.think_off_next = False
                 turn, msg, tool_calls = await self._run_model_turn(
                     rs, call_messages, _turn_tools, call_think,

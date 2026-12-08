@@ -64,6 +64,9 @@ _SPAWN_OK = {
     "code.delegate": "hidden legacy alias of specialist.delegate",
     "agent.spawn": "children are budget-capped sub-runs; model control is internal to the swap policy",
     "agent.fanout": "children are budget-capped sub-runs; model control is internal to the swap policy",
+    "llm.call": ("on-demand local-vision swap via ModelUse is internal to the "
+                 "swap policy and admin-gated on shared hosts"),
+    "eval.compare": "read-only comparison; shares helpers from tools.llm.cloud_models",
     # Read-only queries whose module also holds a spawner.
     "code.symbols": "read-only query (ctags)",
     "git.diff": "read-only query",

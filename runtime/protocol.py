@@ -252,7 +252,7 @@ EVENTS: dict[str, EventSpec] = {
         doc="final answer bounced: empty turn"),
     "model_turn_capped": EventSpec(
         required={"model": (str,), "think_off": (bool,)},
-        optional={"completion_tokens": (int, _NoneT)},
+        optional={"completion_tokens": (int, _NoneT), "think_off_run": (bool,)},
         doc="final answer bounced: reasoning hit the completion cap"),
     "model_turn_truncated": EventSpec(
         required=_s("model"),
