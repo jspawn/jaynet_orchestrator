@@ -11,12 +11,17 @@
   :root{--bg:#0e1116;--panel:#161b22;--panel2:#1c232c;--border:#2a313c;--fg:#d7dde5;
     --muted:#8b97a7;--accent:#DAA520;--err:#f07178}
   *{box-sizing:border-box}
-  body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
-    background:var(--bg);color:var(--fg);font:14px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+    background:var(--bg);color:var(--fg);font:14px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    padding:20px 16px}
+  .wrap{width:100%;max-width:320px;display:flex;flex-direction:column;align-items:center}
+  .logo{display:block;width:160px;height:auto;margin:0 auto 18px;mix-blend-mode:lighten;user-select:none}
   .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;
-    padding:28px;width:320px}
-  h1{font-size:18px;margin:0 0 4px;letter-spacing:.3px}
-  .sub{color:var(--muted);font-size:12px;margin-bottom:20px}
+    padding:24px 28px 28px;width:100%}
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:20px;text-align:center}
+  .sub-meta{margin-top:-16px;margin-bottom:18px;opacity:.85}
   label{display:block;color:var(--muted);font-size:12px;margin:12px 0 4px}
   input{width:100%;background:var(--panel2);color:var(--fg);border:1px solid var(--border);
     border-radius:8px;padding:9px 11px;font:inherit}
@@ -27,24 +32,27 @@
 </style>
 </head>
 <body>
-  <div class="card">
-    <h1>JayNet Orchestrator</h1>
-    <div class="sub">Sign in to continue</div>
-    <div class="sub" style="margin-top:2px">JayNet <span id="year"></span> - v<span id="ver"></span></div>
-    <script>document.getElementById('year').textContent = new Date().getFullYear();fetch('/api/health').then(r=>r.json()).then(d=>document.getElementById('ver').textContent=d.version).catch(()=>{});</script>
-    <form id="f">
-      <label for="u">Username</label>
-      <input id="u" autocomplete="username" autofocus>
-      <label for="p">Password</label>
-      <input id="p" type="password" autocomplete="current-password">
-      <div id="codewrap" style="display:none">
-        <label for="c">Authenticator code</label>
-        <input id="c" inputmode="numeric" autocomplete="one-time-code"
-               placeholder="6-digit or backup code">
-      </div>
-      <button type="submit" id="btn">Sign in</button>
-      <div class="err" id="err"></div>
-    </form>
+  <div class="wrap">
+    <img class="logo" src="/static/login-logo.png" alt="JayNet Orchestrator" width="160" height="206">
+    <div class="card">
+      <h1 class="sr-only">JayNet Orchestrator</h1>
+      <div class="sub">Sign in to continue</div>
+      <div class="sub sub-meta">JayNet <span id="year"></span> - v<span id="ver"></span></div>
+      <script>document.getElementById('year').textContent = new Date().getFullYear();fetch('/api/health').then(r=>r.json()).then(d=>document.getElementById('ver').textContent=d.version).catch(()=>{});</script>
+      <form id="f">
+        <label for="u">Username</label>
+        <input id="u" autocomplete="username" autofocus>
+        <label for="p">Password</label>
+        <input id="p" type="password" autocomplete="current-password">
+        <div id="codewrap" style="display:none">
+          <label for="c">Authenticator code</label>
+          <input id="c" inputmode="numeric" autocomplete="one-time-code"
+                 placeholder="6-digit or backup code">
+        </div>
+        <button type="submit" id="btn">Sign in</button>
+        <div class="err" id="err"></div>
+      </form>
+    </div>
   </div>
 <script>
   const $=s=>document.querySelector(s);
