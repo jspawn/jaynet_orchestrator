@@ -5,6 +5,37 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.63.1 — 2026-12-09
+
+- **Release-readiness audit fixes & login screen polish (`tools/llm/cloud_models.py`,
+  `web/routes_openai.py`, `tools/trace/query.py`, `tools/trace/exploration.py`,
+  `runtime/spawn_service.py`, `runtime/loop.py`, `runtime/protocol.py`,
+  `web/static/login.html`):**
+  - **Bounded `llm.call` response validation (B1):** Validated HTTP-200 sync and
+    streaming SSE payloads in `tools/llm/cloud_models.py` (`_extract_completion`,
+    `_parse_stream_chunk`) so malformed/empty `choices`, missing `message`, or
+    non-string content return bounded `ToolResult(status="error")` errors rather
+    than escaping as `TypeError`/`KeyError`/`IndexError`. Extracted
+    `_stream_litellm` to keep complexity below the ceiling.
+  - **Exact OpenAI `/v1` preset routing, top-level error envelope & sanitized
+    exceptions (B2, B3, S1):** Mapped preset names in `_resolve_v1_target()` to
+    their exact `local-preset-<name>` (`internal_preset_alias`) deployment while
+    keeping explicit shared aliases routed to the shared slot; serialized all
+    `/v1/chat/completions` HTTP 400/404/429/500 errors with a top-level
+    `{"error": {...}}` JSON body instead of FastAPI's nested `detail` envelope;
+    logged unexpected run exceptions server-side and returned a generic
+    `agent run failed (run_id: ...)` message without leaking host paths or
+    exception internals.
+  - **Exploration ledger bounds & parallel sub-agent correlation (B4, B5):**
+    Enforced declared `limit` (`1..100`) and `max_payload_chars` (`80..4000`)
+    integer bounds in `trace.query` (plus defensive `limit < 1` handling in
+    `exploration.build()`), and added per-launch `invocation_id` correlation on
+    `subagent_start`/`subagent_finish` events so parallel same-name sub-agents
+    finishing out of order attach status and `sub_run_id` to the exact intent.
+  - **Login screen logo (`5030acb`):** Added the JayNet Orchestrator logo
+    (`web/static/login-logo.png`) centered above the sign-in card with mobile
+    scroll-safe layout.
+
 ## 1.63.0 — 2026-12-08
 
 - **Vision specialist taxonomy, cropping workflow, Qwen4 native vision & Looped Flash-Next preset (`config/runtime.yaml`, `tools/llm/cloud_models.py`, `skills/image/SKILL.md`, `presets/`, `scripts/start-model.sh`):**

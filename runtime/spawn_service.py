@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -365,11 +366,12 @@ class SpawnService:
                     budget_obj.tokens_cached += ct_.get("cached", 0)
 
         child = None
+        invocation_id = uuid.uuid4().hex[:12]
         try:
             await emit("subagent_start", budget_obj.iterations, {
                 "name": name or "sub-agent", "depth": self.depth + 1,
                 "model": model or self.runtime.model, "tools": child_tools,
-                "task": task[:500],
+                "task": task[:500], "invocation_id": invocation_id,
             })
             async def _child_emit(t, d):
                 await emit(t, budget_obj.iterations, d)
@@ -438,7 +440,7 @@ class SpawnService:
         await emit("subagent_finish", budget_obj.iterations, {
             "name": name or "sub-agent", "depth": self.depth + 1,
             "status": child.get("status"), "sub_run_id": child.get("run_id"),
-            "budget": cs,
+            "budget": cs, "invocation_id": invocation_id,
         })
         # The web /cancel cancels THIS task once per run. If it landed while
         # the child ran, the child's own CancelledError handler swallowed it

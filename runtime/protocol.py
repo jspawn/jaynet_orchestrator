@@ -130,11 +130,12 @@ EVENTS: dict[str, EventSpec] = {
     # ---- sub-agents ----
     "subagent_start": EventSpec(
         required=_s("name", "model", "task") | {"depth": (int,)},
-        optional={"tools": (list, _NoneT)},
+        optional={"tools": (list, _NoneT), "invocation_id": _StrOpt},
         doc="a child run was spawned"),
     "subagent_finish": EventSpec(
         required={"name": (str,), "depth": (int,), "status": _StrOpt,
                   "sub_run_id": _StrOpt, "budget": (dict,)},
+        optional={"invocation_id": _StrOpt},
         doc="a child run returned"),
     "subcall": EventSpec(
         required={"model": (str,), "prompt_chars": (int,),

@@ -26,6 +26,7 @@ import contextlib
 import json
 import os
 import time
+from typing import Any
 
 import httpx
 
@@ -408,6 +409,108 @@ def _vision_error(err: str) -> str:
             "Admin → Models → Presets (Boot model slots), then retry.")
 
 
+_INVALID_COMPLETION_ERR = "upstream returned an invalid chat completion response"
+
+
+def _extract_completion(data: Any) -> tuple[str | None, dict, str | None]:
+    """Validate a non-streaming OpenAI chat completion payload."""
+    if not isinstance(data, dict):
+        return None, {}, _INVALID_COMPLETION_ERR
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, {}, _INVALID_COMPLETION_ERR
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None, {}, _INVALID_COMPLETION_ERR
+    msg = first.get("message")
+    if not isinstance(msg, dict):
+        return None, {}, _INVALID_COMPLETION_ERR
+    raw_content = msg.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        return None, {}, _INVALID_COMPLETION_ERR
+    usage = data.get("usage")
+    return raw_content or "", (usage if isinstance(usage, dict) else {}), None
+
+
+def _parse_stream_chunk(chunk: Any) -> tuple[str | None, dict | None, bool]:
+    """Validate one SSE chunk; returns `(delta_text, usage_dict, ok)`."""
+    if not isinstance(chunk, dict):
+        return None, None, False
+    raw_usage = chunk.get("usage")
+    if raw_usage is not None and not isinstance(raw_usage, dict):
+        return None, None, False
+    choices = chunk.get("choices")
+    if choices is None:
+        return None, raw_usage, True
+    if not isinstance(choices, list):
+        return None, None, False
+    if not choices:
+        return None, raw_usage, True
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None, None, False
+    delta = first.get("delta")
+    if delta is not None and not isinstance(delta, dict):
+        return None, None, False
+    piece = delta.get("content") if isinstance(delta, dict) else None
+    if piece is not None and not isinstance(piece, str):
+        return None, None, False
+    return (piece or None), raw_usage, True
+
+
+async def _stream_litellm(
+    body: dict, headers: dict, model: str, vision_target: bool,
+    ctx: ToolContext, start: float, on_token,
+) -> tuple[str | None, dict, ToolResult | None]:
+    """Run the streaming SSE branch for `_call_via_litellm`."""
+    body["stream"] = True
+    body["stream_options"] = {"include_usage": True}
+    parts: list[str] = []
+    usage: dict = {}
+    try:
+        async with httpx.AsyncClient(
+                timeout=_timeout_s(ctx.config, vision_target)) as client:
+            async with client.stream("POST", f"{_base(ctx)}/v1/chat/completions",
+                                     json=body, headers=headers) as r:
+                if r.status_code >= 400:
+                    raw = await r.aread()
+                    err = (f"HTTP {r.status_code}: "
+                           f"{raw.decode('utf-8','replace')[:500]}")
+                    return None, {}, ToolResult(
+                        status="error", result=None,
+                        error=(_vision_error(err) if vision_target else err),
+                        latency_ms=int((time.monotonic() - start) * 1000))
+                async for line in r.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    p = line[5:].strip()
+                    if p == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(p)
+                    except json.JSONDecodeError:
+                        continue
+                    delta, chunk_usage, ok = _parse_stream_chunk(chunk)
+                    if not ok:
+                        return None, {}, ToolResult(
+                            status="error", result=None,
+                            error=(_vision_error(_INVALID_COMPLETION_ERR)
+                                   if vision_target else _INVALID_COMPLETION_ERR),
+                            latency_ms=int((time.monotonic() - start) * 1000))
+                    if chunk_usage:
+                        usage = chunk_usage
+                    if delta:
+                        parts.append(delta)
+                        await on_token(delta, "llm.call", model)
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        return None, {}, ToolResult(
+            status="error", result=None,
+            error=(_vision_error(err) if vision_target else err),
+            latency_ms=int((time.monotonic() - start) * 1000))
+    return "".join(parts), usage, None
+
+
 async def _call_via_litellm(alias: str, task: str, payload: str | None,
                             system: str | None, want_json: bool,
                             think: bool | None, ctx: ToolContext,
@@ -487,48 +590,11 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
     if on_token:
         # Streaming path: forward the cloud model's tokens to the UI live, then
         # assemble the same content + usage the non-streaming path produces.
-        body["stream"] = True
-        body["stream_options"] = {"include_usage": True}
-        parts: list[str] = []
-        usage: dict = {}
-        try:
-            async with httpx.AsyncClient(
-                    timeout=_timeout_s(ctx.config, vision_target)) as client:
-                async with client.stream("POST", f"{_base(ctx)}/v1/chat/completions",
-                                         json=body, headers=headers) as r:
-                    if r.status_code >= 400:
-                        raw = await r.aread()
-                        err = (f"HTTP {r.status_code}: "
-                               f"{raw.decode('utf-8','replace')[:500]}")
-                        return ToolResult(status="error", result=None,
-                                          error=(_vision_error(err)
-                                                 if vision_target else err),
-                                          latency_ms=int((time.monotonic()-start)*1000))
-                    async for line in r.aiter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        p = line[5:].strip()
-                        if p == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(p)
-                        except json.JSONDecodeError:
-                            continue
-                        if chunk.get("usage"):
-                            usage = chunk["usage"]
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        delta = (choices[0].get("delta") or {}).get("content")
-                        if delta:
-                            parts.append(delta)
-                            await on_token(delta, "llm.call", model)
-        except Exception as e:
-            err = f"{type(e).__name__}: {e}"
-            return ToolResult(status="error", result=None,
-                              error=(_vision_error(err) if vision_target else err),
-                              latency_ms=int((time.monotonic() - start) * 1000))
-        content = "".join(parts)
+        streamed, usage, err_res = await _stream_litellm(
+            body, headers, model, vision_target, ctx, start, on_token)
+        if err_res is not None:
+            return err_res
+        content = streamed or ""
     else:
         try:
             async with httpx.AsyncClient(
@@ -548,9 +614,12 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
                               error=(_vision_error(err) if vision_target else err),
                               latency_ms=int((time.monotonic() - start) * 1000))
         # Extract ONLY the final content — never the reasoning/thinking blocks.
-        msg = data["choices"][0]["message"]
-        content = msg.get("content") or ""
-        usage = data.get("usage", {})
+        extracted, usage, bad = _extract_completion(data)
+        if bad is not None:
+            return ToolResult(status="error", result=None,
+                              error=(_vision_error(bad) if vision_target else bad),
+                              latency_ms=int((time.monotonic() - start) * 1000))
+        content = extracted or ""
 
     cached = 0
     ptd = usage.get("prompt_tokens_details")

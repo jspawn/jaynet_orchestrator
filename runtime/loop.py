@@ -332,9 +332,11 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
                          if confirm_provider is not None else None)
         child_ask = (_NestedAsk(ask_provider, _nested_emit, run_id)
                      if ask_provider is not None else None)
+        invocation_id = uuid.uuid4().hex[:12]
         await _emit("subagent_start", {"name": name or "sub-agent", "depth": 1,
                                        "model": model or runtime.model,
-                                       "tools": tools, "task": task[:500]})
+                                       "tools": tools, "task": task[:500],
+                                       "invocation_id": invocation_id})
         # Same confinement rule as the loop's spawn: a per-child workspace
         # override must stay inside the caller's roots.
         child_wr = work_root
@@ -396,7 +398,8 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
         await _emit("subagent_finish", {"name": name or "sub-agent", "depth": 1,
                                         "status": child.get("status"),
                                         "sub_run_id": child.get("run_id"),
-                                        "budget": child.get("budget", {})})
+                                        "budget": child.get("budget", {}),
+                                        "invocation_id": invocation_id})
         return child
 
     return spawn

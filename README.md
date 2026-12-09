@@ -11,7 +11,7 @@ taint tracking, and everything lives in one Python service + web console.
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.63.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.63.1** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)

@@ -116,6 +116,7 @@ def build(run: dict, rows, limit: int) -> dict:
                    run["status"] or "unknown")]
     todo_nodes: dict[str, dict] = {}
     active_children: dict[str, list[dict]] = defaultdict(list)
+    active_by_invocation: dict[str, dict] = {}
     attempts = 0
     failed_attempts = 0
 
@@ -128,20 +129,33 @@ def build(run: dict, rows, limit: int) -> dict:
             _apply_todos(nodes, todo_nodes, payload.get("items"), event_id, root_id)
         elif kind == "subagent_start":
             name = str(payload.get("name") or "sub-agent")
+            inv_id = str(payload.get("invocation_id") or "").strip()
             child = _node("intent", f"subagent:{event_id}",
                           payload.get("task") or name, "running",
                           event_id=event_id, parent_id=root_id,
                           source="subagent", name=name,
                           model=payload.get("model") or "")
             active_children[name].append(child)
+            if inv_id:
+                active_by_invocation[inv_id] = child
             nodes.append(child)
         elif kind == "subagent_finish":
             name = str(payload.get("name") or "sub-agent")
+            inv_id = str(payload.get("invocation_id") or "").strip()
+            matched: dict | None = (
+                active_by_invocation.pop(inv_id, None) if inv_id else None
+            )
             pending = active_children.get(name) or []
-            if pending:
-                child = pending.pop(0)
-                child["status"] = str(payload.get("status") or "unknown")
-                child["sub_run_id"] = payload.get("sub_run_id")
+            if matched is not None:
+                try:
+                    pending.remove(matched)
+                except ValueError:
+                    pass
+            elif pending:
+                matched = pending.pop(0)
+            if matched is not None:
+                matched["status"] = str(payload.get("status") or "unknown")
+                matched["sub_run_id"] = payload.get("sub_run_id")
         elif kind == "tool_result":
             tool = str(payload.get("tool") or "")
             if not tool or tool in _BOOKKEEPING:
@@ -181,6 +195,11 @@ def build(run: dict, rows, limit: int) -> dict:
         "verified_findings": sum(n["status"] == "verified" for n in findings),
     }
     # Keep the goal plus the newest nodes; counters still describe the whole run.
-    selected = nodes if len(nodes) <= limit + 1 else [nodes[0], *nodes[-limit:]]
+    if limit < 1:
+        selected = [nodes[0]]
+    elif len(nodes) <= limit + 1:
+        selected = nodes
+    else:
+        selected = [nodes[0], *nodes[-limit:]]
     return {"view": "exploration", "run_id": run_id, "summary": summary,
             "count": len(selected) - 1, "nodes": selected}

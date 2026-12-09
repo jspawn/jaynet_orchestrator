@@ -60,6 +60,18 @@ def _ago(ts) -> str | None:
     return f"{int(d)}s ago"
 
 
+def _bounded_int(args: dict, key: str, default: int, lo: int,
+                 hi: int) -> tuple[int | None, str | None]:
+    if key not in args:
+        return default, None
+    raw = args[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None, f"{key} must be an integer between {lo} and {hi}"
+    if raw < lo or raw > hi:
+        return None, f"{key} must be an integer between {lo} and {hi}"
+    return raw, None
+
+
 class TraceQuery(Tool):
     name = "trace.query"
     description = (
@@ -115,8 +127,14 @@ class TraceQuery(Tool):
                               error=f"cannot open trace DB read-only: {e}")
 
         view = args.get("view", "runs")
-        limit = int(args.get("limit", 20))
-        clip = int(args.get("max_payload_chars", 600))
+        limit, limit_err = _bounded_int(args, "limit", 20, 1, 100)
+        if limit_err is not None or limit is None:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=limit_err)
+        clip, clip_err = _bounded_int(args, "max_payload_chars", 600, 80, 4000)
+        if clip_err is not None or clip is None:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=clip_err)
         all_owners = bool(args.get("all_owners"))
         try:
             if view == "runs":

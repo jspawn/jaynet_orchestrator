@@ -10,13 +10,39 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any
 
-from fastapi import HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from runtime import user_library as ulib
+from runtime.preset_store import internal_preset_alias
+
+log = logging.getLogger(__name__)
+
+
+class _OpenAIError(Exception):
+    """Structured OpenAI-shaped HTTP error serialized with top-level `error`."""
+
+    def __init__(self, status_code: int, message: str, *,
+                 err_type: str = "invalid_request_error",
+                 code: str = "invalid_request") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.err_type = err_type
+        self.code = code
+
+
+def _openai_error_response(status_code: int, message: str, *,
+                           err_type: str = "invalid_request_error",
+                           code: str = "invalid_request") -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"message": message, "type": err_type, "code": code}},
+    )
 
 
 def _msg_text(content: Any) -> str:
@@ -45,9 +71,9 @@ def _split_openai_messages(messages: list[dict[str, Any]]) -> tuple[str, list[di
         elif role in ("user", "assistant"):
             convo.append({"role": role, "content": text})
     if not convo:
-        raise HTTPException(status_code=400, detail="messages must include a user message")
+        raise _OpenAIError(400, "messages must include a user message")
     if convo[-1]["role"] != "user":
-        raise HTTPException(status_code=400, detail="last non-system message must have role='user'")
+        raise _OpenAIError(400, "last non-system message must have role='user'")
     last_msg = convo[-1]["content"]
     history = convo[:-1]
     extra_sys = "\n\n".join(sys_parts) if sys_parts else None
@@ -69,18 +95,16 @@ def _resolve_v1_target(model_name: str, owner: str | None, runtime) -> dict[str,
     if raw.startswith("persona:"):
         pname = raw[len("persona:"):].strip()
         if ulib.get_persona(owner, pname) is None:
-            raise HTTPException(
-                status_code=404,
-                detail={"error": {"message": f"unknown persona '{pname}'",
-                                  "type": "invalid_request_error",
-                                  "code": "model_not_found"}})
+            raise _OpenAIError(
+                404, f"unknown persona '{pname}'",
+                err_type="invalid_request_error", code="model_not_found")
         out["persona_name"] = pname
         return out
     presets = (runtime.config.get("models") or {}).get("presets") or {}
     if raw in presets:
         alias = str(presets[raw].get("alias") or "").strip()
         if alias:
-            out["model_override"] = alias
+            out["model_override"] = internal_preset_alias(raw)
             return out
     known_local_aliases = {
         str(p.get("alias") or "").strip() for p in presets.values()
@@ -91,11 +115,9 @@ def _resolve_v1_target(model_name: str, owner: str | None, runtime) -> dict[str,
     if raw in known_local_aliases:
         out["model_override"] = raw
         return out
-    raise HTTPException(
-        status_code=404,
-        detail={"error": {"message": f"model '{raw}' not found",
-                          "type": "invalid_request_error",
-                          "code": "model_not_found"}})
+    raise _OpenAIError(
+        404, f"model '{raw}' not found",
+        err_type="invalid_request_error", code="model_not_found")
 
 
 def _error_sse(message: str, code: str = "server_error") -> str:
@@ -115,23 +137,22 @@ def _chunk_sse(cid: str, created: int, model: str, delta: dict,
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-async def _sync_openai_completion(task, cid: str, created: int, model_name: str) -> dict:
+async def _sync_openai_completion(task, run_id: str, cid: str, created: int,
+                                  model_name: str) -> dict | JSONResponse:
     """Await a non-streaming run and return an OpenAI completion or HTTP error."""
     try:
         result = await task
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={"error": {"message": f"{type(e).__name__}: {e}",
-                              "type": "server_error", "code": "run_failed"}}) from None
+    except Exception:
+        log.exception("OpenAI /v1 sync run %s failed unexpectedly", run_id)
+        return _openai_error_response(
+            500, f"agent run failed (run_id: {run_id})",
+            err_type="server_error", code="run_failed")
     status = str((result or {}).get("status") or "ok")
     if status != "ok":
         err_msg = str((result or {}).get("error") or f"run ended with status '{status}'")
         http_code = 429 if "budget" in status else 500
-        raise HTTPException(
-            status_code=http_code,
-            detail={"error": {"message": err_msg,
-                              "type": "server_error", "code": status}})
+        return _openai_error_response(
+            http_code, err_msg, err_type="server_error", code=status)
     answer = str((result or {}).get("answer") or "")
     tk = (result or {}).get("tokens") or {}
     ptok = int(tk.get("prompt") or 0)
@@ -154,13 +175,15 @@ async def _sync_openai_completion(task, cid: str, created: int, model_name: str)
     }
 
 
-def _done_task_outcome(task) -> tuple[str | None, tuple[str, str] | None]:
+def _done_task_outcome(task, run_id: str) -> tuple[str | None, tuple[str, str] | None]:
     """Return (answer, failed_err) for an already-completed asyncio.Task."""
     if task.cancelled():
         return None, ("run cancelled", "cancelled")
     exc = task.exception()
     if exc is not None:
-        return None, (f"{type(exc).__name__}: {exc}", "run_failed")
+        log.error("OpenAI /v1 streamed run %s failed unexpectedly", run_id,
+                  exc_info=(type(exc), exc, exc.__traceback__))
+        return None, (f"agent run failed (run_id: {run_id})", "run_failed")
     res = task.result()
     st = str((res or {}).get("status") or "ok")
     if st != "ok":
@@ -176,7 +199,7 @@ async def _stream_openai_sse(bus, run_id: str, task, cid: str, created: int, mod
         yield _chunk_sse(cid, created, model_name, {"role": "assistant"})
         while True:
             if task.done() and q.empty():
-                ans, failed_err = _done_task_outcome(task)
+                ans, failed_err = _done_task_outcome(task, run_id)
                 if failed_err is None and not sent_any and ans:
                     sent_any = True
                     yield _chunk_sse(cid, created, model_name, {"content": ans})
@@ -242,10 +265,14 @@ def register(app, s) -> None:
         body = req or {}
         msgs = body.get("messages")
         if not isinstance(msgs, list) or not msgs:
-            raise HTTPException(status_code=400, detail="messages array is required")
-        user_msg, history, extra_sys = _split_openai_messages(msgs)
-        model_name = str(body.get("model") or "jaynet").strip() or "jaynet"
-        target = _resolve_v1_target(model_name, _owner(request), runtime)
+            return _openai_error_response(400, "messages array is required")
+        try:
+            user_msg, history, extra_sys = _split_openai_messages(msgs)
+            model_name = str(body.get("model") or "jaynet").strip() or "jaynet"
+            target = _resolve_v1_target(model_name, _owner(request), runtime)
+        except _OpenAIError as exc:
+            return _openai_error_response(
+                exc.status_code, exc.message, err_type=exc.err_type, code=exc.code)
         sampling: dict[str, Any] = {
             k: body[k] for k in ("temperature", "top_p", "seed")
             if body.get(k) is not None
@@ -264,7 +291,7 @@ def register(app, s) -> None:
         )
         cid = f"chatcmpl-{run_id[:24]}"
         if not stream:
-            return await _sync_openai_completion(task, cid, created, model_name)
+            return await _sync_openai_completion(task, run_id, cid, created, model_name)
         return StreamingResponse(
             _stream_openai_sse(bus, run_id, task, cid, created, model_name),
             media_type="text/event-stream")

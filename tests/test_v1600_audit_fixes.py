@@ -347,13 +347,14 @@ async def test_b2_b3_openai_unknown_model_and_error_propagation(audit_app, monke
     app, _ = audit_app
 
     async with _login(app, "alice", "alicepass123") as alice:
-        # B2: unknown model returns 404 model_not_found
+        # B2: unknown model returns 404 model_not_found with top-level OpenAI error
         r404 = await alice.post("/v1/chat/completions", json={
             "model": "totally-nonexistent-model-xyz",
             "messages": [{"role": "user", "content": "hi"}],
         })
         assert r404.status_code == 404
-        assert r404.json()["detail"]["error"]["code"] == "model_not_found"
+        assert "detail" not in r404.json()
+        assert r404.json()["error"]["code"] == "model_not_found"
 
         # B3 sync: failed run returns HTTP 500 (or 429 for budget_exceeded)
         async def fail_run(*_a, **_kw):
@@ -365,7 +366,8 @@ async def test_b2_b3_openai_unknown_model_and_error_propagation(audit_app, monke
             "messages": [{"role": "user", "content": "hi"}],
         })
         assert r500.status_code == 500
-        assert "exploded" in r500.json()["detail"]["error"]["message"]
+        assert "detail" not in r500.json()
+        assert "exploded" in r500.json()["error"]["message"]
 
         async def budget_run(*_a, **_kw):
             return {"status": "budget_exceeded", "error": "token cap hit", "answer": ""}
@@ -376,6 +378,8 @@ async def test_b2_b3_openai_unknown_model_and_error_propagation(audit_app, monke
             "messages": [{"role": "user", "content": "hi"}],
         })
         assert r429.status_code == 429
+        assert "detail" not in r429.json()
+        assert r429.json()["error"]["code"] == "budget_exceeded"
 
         # B3 SSE: failed stream emits error JSON and NEVER finish_reason=stop or [DONE]
         r_sse = await alice.post("/v1/chat/completions", json={
