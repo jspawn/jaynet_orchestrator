@@ -80,10 +80,14 @@ Things to play with when you try it:
   scheduler knows what fits: each preset carries its measured per-GPU
   footprint (`model.measure` writes it), so models co-load on a card whenever
   the real numbers allow — eviction is the fallback, not the default. For me
-  it's Saber TP2 specialists (Qwen3.8 Flash-Next and Kolibri-1 78B-A3.5B) for
-  `specialist.delegate` plus single-GPU llama.cpp specialists for security,
-  OSINT, bugtrace and creative writing, while a CPU Qwen3-VL helper covers
-  everyday vision without evicting a GPU resident.
+  it's Saber TP2 brains and specialists (`Qwen4-35B-A3B` W4A8+PLE+DFlash2 with
+  native vision, `Occamy 1.0` W4A8+MTP, `Looped Qwen3.8 Flash-Next` and
+  `Kolibri-1 78B-A3.5B` — with prebuilt Qwen4 and Occamy packs published under
+  [`jaynet-orch`](https://huggingface.co/jaynet-orch) on Hugging Face),
+  a dedicated local swarm pool (`Voltron 1.1 Mini`), single-GPU llama.cpp
+  specialists for security, OSINT, bugtrace and creative writing, plus
+  dedicated vision specialists routed by image type (`vision`,
+  `screenshot-vision`, `ocr-vision`, `photo-vision`).
 - **The brain is swappable, too.** Pick any live local preset or configured
   cloud model from the **Brain** selector in the left sidebar, or run
   `/imp <model>` (`/impstop` returns to the default brain). Cloud switches
@@ -106,8 +110,10 @@ Things to play with when you try it:
   flip set that actually distinguishes brains, where the reigning 35B MoE
   held ~18/30, and it solves `graph-orientation` *without* delegating, a
   case the MoE never passed. Two builds tied within noise; the abliterated
-  MiniPlus quant is the reference preset, the official-weights Q4_K_M the
-  alternate.
+  MiniPlus quant is the reference GGUF preset, the official-weights Q4_K_M the
+  alternate, and both Occamy 1.0 and Qwen4-35B-A3B now run natively on Saber
+  TP2 (prebuilt MXFP4 W4A8 packs on Hugging Face under
+  [`jaynet-orch`](https://huggingface.co/jaynet-orch)).
 - **You can watch it think.** Multi-step runs plan from a visible todo list,
   tool calls render inline while it works, a delegated specialist narrates
   its progress live under the `◇ coder` row (route, model swap, tool steps),
@@ -281,7 +287,7 @@ asking before anything that costs disk or sudo.
 |---|---|---|
 | **Minimal** | x86_64 Linux, 8 GB RAM, 10 GB disk, no GPU | Full agent chat with the default brain (Qwen3-1.7B), CPU inference |
 | **Full setup** | 16 GB RAM, 100 GB disk, GPU sized to your brain (8 GB VRAM for 4–8B … 24–32 GB for 30B-class MoE) | GPU brain, RAG, model switcher |
-| **My Homelab setup** | 64 GB RAM, 2× 32 GB GPU | Occamy 1.0 Saber TP2 brain + on-demand Saber/llama.cpp specialists ([example](docs/my-setup.md)) |
+| **My Homelab setup** | 64 GB RAM, 2× 32 GB GPU | Qwen4-35B-A3B / Occamy 1.0 Saber TP2 brain + on-demand Saber/llama.cpp specialists ([example](docs/my-setup.md)) |
 
 Permanent install with the guided installer:
 **[docs/setup_installation.md](docs/setup_installation.md)** — everything by
@@ -312,7 +318,7 @@ Apache-2.0/MIT).
    `JAYNET_ADMIN_USER` / `JAYNET_ADMIN_PASSWORD` before first boot to choose
    your own). Create your own user in Admin → Users afterwards.
 
-   ![Login page](screenshots/login.png)
+   ![Login page with the JayNet Orchestrator logo](screenshots/login.png)
 
 2. **Chat.** Ask anything — the brain shows its tool calls inline while it
    works, streams the answer, and remembers the conversation. Multi-step
@@ -380,7 +386,8 @@ For the technically curious, the whole surface at a glance:
   (`budget: iteration N/M`) is appended before each model turn, keeping later
   prompts append-only for prefix caches while making the limit visible.
 - **Goals & loops** — `/goal` pursues an objective across runs until its
-  done-criterion holds; `/loop` is the fresh-context sibling (the "Ralph"
+  done-criterion holds (auto-pausing via `goal.quiet_after` when consecutive
+  turns stop advancing); `/loop` is the fresh-context sibling (the "Ralph"
   pattern): every iteration starts with an *empty* context window, STATE.md
   in the workspace carries the memory, and an optional `| check:` command
   gates completion deterministically instead of a model judge. New here?
@@ -419,7 +426,10 @@ For the technically curious, the whole surface at a glance:
   using distinctiveness-ranked terms, Porter-stemmed tiered `AND`→`OR` FTS5
   with tag boost, a multi-term overlap quorum on unsolicited `auto_memory`,
   and an optional Layer 3a local reranker gate (plus optional collection-scoped
-  RAG evidence); KG aliases keep entity names canonical. Salience-weighted compaction, RAG collections,
+  RAG evidence); KG aliases keep entity names canonical and `kg.upsert_entity` /
+  `kg.add_relation` verify claims against cited run/user evidence so
+  `kg.neighbors` / `kg.query` surface `evidence_status`. Salience-weighted compaction,
+  `trace.query` exploration ledgers (`view="exploration"`), RAG collections,
   an LLM-maintained wiki (`/llmwiki`), and a `/charter` interview that seeds
   a new project's wiki cover the longer-lived surfaces. Graphify turns wiki
   pages into project-graph nodes, `graph.seed_kg` seeds a project graph into

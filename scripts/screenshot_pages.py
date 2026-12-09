@@ -76,7 +76,7 @@ ADMIN_SHOTS = [
     ("eval", "eval", "admin-eval.png", []),
     ("eval", "results", "admin-eval-results.png",
      # Results judge notes are model-generated free text — blur them.
-     ["#evResultRows td:nth-child(5)"]),
+     ["#evResultRows td:nth-child(7)"]),
     ("eval", "details", "admin-eval-result-details.png",
      # Tool telemetry can name custom connector tools.
      [("text", "#evTvOut", "erp_demo|tocco")]),

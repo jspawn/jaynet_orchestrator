@@ -143,8 +143,11 @@ assign a preset:
   `--mmproj` (the shipped dummy preset: Qwen2.5-VL-3B-Instruct Q8 on
   :8098). Assigning it renders the `local-vision` LiteLLM alias, and
   `llm.call images=[...]` routes there by default — image understanding
-  without a cloud call. The `image` skill documents the route with
-  tesseract OCR as fallback.
+  without a cloud call. The `image` skill documents the triage route: start
+  with general vision (`vision`), optionally crop/zoom dense regions, and
+  delegate to specialist GPU vision strengths (`screenshot-vision`,
+  `ocr-vision`, `photo-vision`) when configured, with tesseract OCR as
+  fallback.
 - **stt** — a whisper.cpp `whisper-server` (dummy preset: large-v3-turbo
   on :8099). The preset sets `WHISPER=on`, which makes the launcher skip
   every llama flag and start the whisper binary from the preset's binary
@@ -271,7 +274,8 @@ loopback by default.
 | Family | `SABER_MODEL` | Unified launcher | Notes |
 |---|---|---|---|
 | Qwen3.8 27B | unset/`27b` | `tools/serve_27b_native.sh` | TP1 and TP2 pack layouts are separate |
-| Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, trunk8 pack, no separate DFlash2 |
+| Qwen4 35B-A3B | `qwen4` | `tools/serve_qwen4_native.sh` | TP2 MXFP4 W4A8 + PLE + native BF16 vision + DFlash2, 262K ctx |
+| Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, trunk8 pack, optional `--fn-loop-adapter` (`T=2` recurrent depth) |
 | Inkling 2 Mini | `inkling` | `tools/serve_inkling_native.sh` | TP2, text-only with reasoning/tool parsers; 256K/one sequence |
 | DaisyRose | `daisyrose` | `tools/serve_daisyrose_native.sh` | TP2 MACaQ W4A8 + DFlash2, 262K context |
 | Ripple-65B | `ripple` | `tools/ripple_serve_native.sh` | TP2 with its FP8 DFlash2 pack |
@@ -324,6 +328,19 @@ context, and a strict leading-system template (~252–260 tok/s greedy code,
 ~199 tok/s sampled chat, 3,396 tok/s prefill on dual R9700s). The older
 `brain-occamy-fp8-saber-tp2.conf` (official FP8 routed experts + BF16
 dense/shared packs) remains as a compatibility reference.
+
+Qwen4-35B-A3B uses `brain-qwen4-35b-a3b-w4a8-saber-tp2.conf` (`SABER_MODEL=qwen4`):
+an MXFP4 W4A8 TP2 pack with per-layer embeddings (PLE), native BF16 vision, and
+a bundled DFlash2 drafter at 262K context. Looped Flash-Next
+(`specialist-qwen38-flashnext-loop-saber-tp2.conf`) passes `--fn-loop-adapter`
+on top of the Flash-Next trunk8 pack for `T=2` recurrent-depth execution.
+
+Prebuilt, self-contained Apache-2.0 Saber packs for dual-R9700 hosts (target +
+bundled drafter) are published on Hugging Face under
+[`jaynet-orch`](https://huggingface.co/jaynet-orch):
+[`jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER)
+and
+[`jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER).
 
 ## External embed / rerank endpoints
 

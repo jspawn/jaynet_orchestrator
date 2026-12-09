@@ -69,7 +69,9 @@ server builds presets launch from (path, device env such as
 per-binary **help** showing its `--help`); the launcher's implicit fallback
 (`$LLAMA_BIN` → `$JAYNET_HOME/bin/llama-server`) shows as a read-only row
 with a missing-pill when the file isn't there. The **GPUs** editor holds
-the card inventory placement rules refer to.
+the card inventory placement rules refer to. Below the managed process cards,
+the **Swarm Workers** panel shows the live parallel swarm pool (preset,
+concurrency slots, running/standby state) used by `agent.fanout`.
 → [llama-ops.md](llama-ops.md)
 
 ### Presets
@@ -453,8 +455,11 @@ pass-rate/score graph. The results ledger follows below them — newest first,
 with pass/fail, score and cost per run, filterable per case with its pass-rate
 trend. Results record the brain alias, so a regression can be spotted per model.
 The default view counts live runs only — benchmark reps are flagged and never
-move these numbers; the brain dropdown scopes every statistic (and the per-case
-trend drilldown under Result Details) to one variant label.
+move these numbers; the top filter bar's window selector (`7 days` / `30 days`
+/ `90 days` / `all time`) and multi-brain picker scope every statistic (and the
+per-case trend drilldown under Result Details) to any chosen subset of brain
+labels, flagging mixed-judge ranges when multiple judge models contributed to
+the window.
 
 ![Admin → Eval → Results: KPI cards and overall trend above the results ledger](../screenshots/admin-eval-results.png)
 

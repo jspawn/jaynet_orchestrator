@@ -233,12 +233,19 @@ with an alias, and each of the user's personal personas as `persona:<name>`.
 
 - **Targets:** `jaynet` (default brain), `jaynet-chat`, any configured local
   preset name/alias, or `persona:<name>` (applies that persona's instructions,
-  model, skills, and tool subset). Unrecognized model IDs return `404`
-  (`model_not_found`) rather than falling back silently.
+  model, skills, and tool subset). Named local presets route to their exact
+  `local-preset-<name>` deployment (never silently falling back to whichever
+  preset currently occupies a shared alias such as `local-orchestrator` or
+  `local-specialist`), while explicit shared aliases continue to route to the
+  shared slot. Unrecognized model IDs return `404` (`model_not_found`) rather
+  than falling back silently.
 - **Sync mode (`stream: false`):** Returns an OpenAI `"chat.completion"` JSON
-  object with `choices[0].message.content` and `usage`. Non-`ok` runs return
-  HTTP `500` (or `429` on budget exhaustion) with an OpenAI-shaped `error`
-  payload.
+  object with `choices[0].message.content` and `usage`. All error responses
+  (`400`, `404`, `429`, `500`) return a top-level
+  `{"error": {"message", "type", "code"}}` envelope (never nested under
+  FastAPI's `detail` wrapper). Unexpected server exceptions are logged with
+  their `run_id` and returned generically without exposing internal paths or
+  tracebacks.
 - **Streaming mode (`stream: true`):** Emits OpenAI `"chat.completion.chunk"`
   SSE frames ending with `finish_reason: "stop"` and `data: [DONE]`. If a run
   fails mid-stream, emits `data: {"error": ...}` and closes without claiming

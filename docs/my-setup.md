@@ -25,34 +25,51 @@ One workstation doing everything:
 
 | slot | preset | engine | where | ctx | notes |
 |---|---|---|---|---|---|
-| brain | `brain-occamy-w4a8-saber-tp2` (Occamy 1.0, Qwen3.6-35B-A3B MXFP4 W4A8 + W4A8-MTP draft) | Saber native | GPUs 0+1 (TP2), :8090 | 262k | ~18 GiB pack (~9.8 GiB/GPU at 8K), HIP Graph, ~252–260 tok/s greedy code / 3,396 tok/s prefill |
+| brain | `brain-qwen4-35b-a3b-w4a8-saber-tp2` *(or `brain-occamy-w4a8-saber-tp2`)* | Saber native | GPUs 0+1 (TP2), :8090 | 262k | Qwen4-35B-A3B MXFP4 W4A8 + PLE + native BF16 vision + DFlash2 (`jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER`); Occamy 1.0 MXFP4 W4A8 + W4A8-MTP (`jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER`) is the ultra-fast alternate (~252–260 tok/s) |
 | specialist | *(empty at boot — on-demand swap-in)* | — | — | — | `specialist.delegate` evicts the TP2 brain when a TP2 specialist is needed, probes readiness, runs the child, and restores the brain afterwards |
+| swarm | `swarm-voltron-1-1-mini` *(standby pool)* | llama.cpp ROCm | GPU 1, :8091 | 32k | Parallel fan-out worker pool (`agent.fanout(strength="swarm")`, 4 concurrent slots when VRAM allows) |
 | embed | `embed` (Qwen3-Embedding-8B Q8_0) | llama.cpp CPU | :8095 | — | RAG embeddings |
 | rerank | `rerank` (Qwen3-Reranker-0.6B Q8_0) | llama.cpp CPU | :8096 | — | RAG + `memory.search` Layer 3a reranker gate |
 | stt | `whisper` (Whisper large-v3-turbo) | whisper.cpp CPU | :8099 | — | speech-to-text |
-| vision | `vision-qwen3-vl-8b` (Q4_K_M + F16 mmproj) | llama.cpp CPU | :8098 | 8k | everyday vision without evicting a GPU resident |
+| vision | `vision-qwen3-vl-8b` (Q4_K_M + F16 mmproj) | llama.cpp CPU | :8098 | 8k | general-purpose vision triage without evicting a GPU resident; harder images delegate to specialist GPU vision presets |
 
-Vision deliberately runs on CPU: an 8k-ctx helper answers image questions
-without evicting a GPU resident. `specialist`, `specialist2`, and `specialist3`
-boot slots are left unassigned so the TP2 brain owns both cards at idle and
-on-demand swaps bring in whichever specialist a task needs.
+General vision deliberately runs on CPU (and Qwen4 carries a native BF16 vision
+tower directly on GPU): an 8k-ctx CPU helper answers quick image questions
+without evicting a GPU resident, while specialist vision strengths
+(`screenshot-vision`, `ocr-vision`, `photo-vision`) swap in a dedicated vision
+model on demand. `specialist`, `specialist2`, and `specialist3` boot slots are
+left unassigned so the TP2 brain owns both cards at idle and on-demand swaps
+bring in whichever specialist a task needs.
 
 ## Swap-in presets (on demand)
 
 **Saber TP2 (GPUs 0+1):**
 
+- **`brain-qwen4-35b-a3b-w4a8-saber-tp2`** — Qwen4-35B-A3B MXFP4 W4A8 + PLE +
+  native BF16 vision + DFlash2 (262k ctx, :8090; published on Hugging Face as
+  [`jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER))
+- **`brain-occamy-w4a8-saber-tp2`** — Occamy 1.0 (Qwen3.6-35B-A3B) MXFP4 W4A8 +
+  W4A8-MTP drafter (HIP Graph, 262k ctx, :8090; published on Hugging Face as
+  [`jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER))
 - **`brain-daisyrose-27b-saber-w4a8-tp2`** — DaisyRose 27B dense brain
   alternate (MACaQ W4A8 + DFlash2, 262k ctx, :8090). Strengths: `reasoning`,
   `orchestration`
-- **`specialist-qwen38-flashnext-saber-tp2`** — Qwen3.8 Flash-Next coding
-  allrounder (TP2, :8080). Strengths: `allround`, `coding`, `multi-step`,
-  `research`, `uncensored`
+- **`specialist-qwen38-flashnext-saber-tp2`** & **`specialist-qwen38-flashnext-loop-saber-tp2`** —
+  Qwen3.8 Flash-Next coding allrounder (standard trunk8 pack and `T=2`
+  recurrent-depth `--fn-loop-adapter` variant; TP2, :8080). Strengths:
+  `allround`, `coding`, `multi-step`, `research`, `uncensored`
 - **`specialist-kolibri-1-saber-tp2`** — Kolibri-1 78B-A3.5B MoE MXFP4
   specialist (TP2, 262k ctx, :8080). Strengths: `allround`, `coding`,
   `multi-step`, `research`
 
 **llama.cpp ROCm (GPU 1, :8080 unless noted):**
 
+- **`vision-ui-venus-1-5-30b-a3b`** — UI / screenshot / web layout specialist
+  (30B-A3B + mmproj). Strengths: `screenshot-vision`, `visual-web`
+- **`vision-pixtral-12b-captioner`** — natural-photo description and visual
+  scene captioning specialist. Strength: `photo-vision`
+- **`vision-granite-5-0-4b`** — dense document OCR and table/form reading
+  specialist. Strengths: `ocr-vision`, `ocr`
 - **`bugtrace-26b`** — Gemma-4 26B-A4B MoE bug hunter (+ F16 mmproj).
   Strength: `bugtrace`
 - **`redcell-26b-osint`** — Gemma-4 26B-A4B MoE OSINT/CTI (+ BF16 mmproj).
@@ -71,11 +88,15 @@ on-demand swaps bring in whichever specialist a task needs.
 Registered tags (shown in the brain's system prompt, routed on by
 `specialist.delegate` / `agent.spawn`): **coding** (synthesis, debugging,
 refactors, test fixing), **research**, **reasoning**, **security**,
-**vision**, **multi-step**, **creative**, **osint** (source grading,
-attribution, geolocation, passive recon), **bugtrace** (stack traces,
-log forensics, crash triage), **visual-web** (UI/layout inspection), and
-**dom-analysis** (HTML/DOM structure inspection). `allround` is the built-in
-catch-all.
+**vision** (general-purpose image understanding and triage),
+**screenshot-vision** (UI screenshots, app windows, diagrams),
+**ocr-vision** / **ocr** (dense document/table/receipt OCR),
+**photo-vision** (photographs and real-world scenes), **swarm** (parallel
+fan-out subtasks via `agent.fanout`), **multi-step**, **creative**, **osint**
+(source grading, attribution, geolocation, passive recon), **bugtrace**
+(stack traces, log forensics, crash triage), **visual-web** (UI/layout
+inspection), and **dom-analysis** (HTML/DOM structure inspection). `allround`
+is the built-in catch-all.
 
 ## Numbers worth knowing
 
