@@ -315,3 +315,24 @@ def test_normal_long_page_without_markers_no_hint(monkeypatch):
     r = _run("https://example.com/article2")
     assert r.status == "ok"
     assert "hint" not in r.result
+
+
+def test_html_to_text_preserves_pre_indentation_and_newlines():
+    html = (
+        "<html><body><p>Intro   text\nwith   spaces.</p>"
+        "<pre><code>line 1\n    indented line 2\n        deep line 3</code></pre>"
+        "<p>Outro   text.</p></body></html>"
+    )
+    out = M.html_to_text(html)
+    assert "Intro text with spaces." in out
+    assert "Outro text." in out
+    assert "line 1\n    indented line 2\n        deep line 3" in out
+
+
+def test_binary_response_error_names_pdf_reading_tools(monkeypatch):
+    resp = _Resp([b"%PDF-1.7\n", b"\x00\x01binary"])
+    resp.headers = {"content-type": "application/pdf"}
+    _stub_transport(monkeypatch, resp)
+    r = _run("https://example.com/paper.pdf")
+    assert r.status == "error"
+    assert "doc.read" in r.error and "browser.pdf" in r.error

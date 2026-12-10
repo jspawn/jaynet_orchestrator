@@ -504,3 +504,32 @@ def test_verify_prose_requirement_points_to_requirements_clear():
     assert res["status"] == "error"
     assert "todos(requirements=[...])" in res["error"]
     assert "| check: <cmd>" in res["error"]
+
+
+def test_update_items_seeds_when_empty_and_applies_status():
+    """Small models send action='update' with items=[...] before ever calling
+    'set' — seed the list and apply each item's status/note cleanly."""
+    tl = TodoList()
+    res = tl.apply({
+        "action": "update",
+        "items": [{"title": "Locate changelog entry", "status": "done", "note": "found"}],
+    })
+    assert res["status"] == "ok"
+    assert len(tl.items) == 1
+    assert tl.items[0]["title"] == "Locate changelog entry"
+    assert tl.items[0]["status"] == "done"
+    assert tl.items[0]["info"] == ["found"]
+
+
+def test_update_requirements_with_note_succeeds_without_todo_items():
+    """Clearing requirements via action='update' + note when no todo items
+    exist must succeed instead of failing with 'no todos yet'."""
+    tl = TodoList()
+    tl.apply({"requirements": ["[must] spell numbers in plain text"]})
+    res = tl.apply({
+        "action": "update",
+        "requirements": [],
+        "note": "Verified book title and plain-text numbers.",
+    })
+    assert res["status"] == "ok"
+    assert tl.requirements == []

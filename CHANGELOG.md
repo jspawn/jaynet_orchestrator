@@ -5,6 +5,32 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.63.2 — 2026-12-10
+
+- **Smaller-model harness optimizations & Saber MACaQ presets (`tools/agent/spawn.py`,
+  `runtime/todos.py`, `tools/web/search_fetch.py`, `presets/`, `docs/catalog.md`):**
+  - **Disambiguated `agent.spawn` vs `specialist.delegate`:** Removed the
+    contradictory `"a contained code change"` / `'coding'` hints from
+    `AgentSpawn.description` and `strength` schema so smaller local brains route
+    coding and specialist-swap work to `specialist.delegate` instead of spawning
+    inside their own restricted tool ceiling.
+  - **Smaller-model `todos` update tolerance:** `todos(action="update",
+    items=[...])` now seeds an empty list and applies per-item `status`/`note`
+    updates instead of rejecting with `"no todos yet"`; clearing requirements
+    via `todos(action="update", requirements=[], note=...)` without item targets
+    now succeeds cleanly.
+  - **`web.fetch` `<pre>` indentation preservation & PDF guidance:** Updated
+    `html_to_text()` to preserve newlines and leading indentation inside
+    `<pre>...</pre>` blocks (stripping inner tags while keeping prose whitespace
+    collapsing intact outside `<pre>`), and expanded the `binary_response` error
+    hint to point PDFs directly at `doc.read` / `browser.pdf`.
+  - **MACaQ W4A8-iu8 Saber presets & refreshed console docs (`a260305`,
+    `e823bda`, `6b60054`):** Added `brain-qwen4-35b-a3b-macaq-saber-tp2`
+    (Qwen4-35B-A3B MACaQ W4A8-iu8 with W8 output projections and BF16 `lm_head`,
+    `saber-jaynet-dev v0.14.0`), migrated Flash-Next and Looped Flash-Next
+    presets to the MACaQ trunk8 pack, and refreshed the v1.63 console
+    screenshots and documentation.
+
 ## 1.63.1 — 2026-12-09
 
 - **Release-readiness audit fixes & login screen polish (`tools/llm/cloud_models.py`,

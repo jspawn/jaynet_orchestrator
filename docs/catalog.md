@@ -34,7 +34,7 @@ into that namespace's tools, Tab completes.
 | Tool | Description | Flags |
 |---|---|---|
 | `agent.fanout` | Map/merge: run SEVERAL independent subtasks as parallel sub-agents and get all their distilled results back together (each child's… | private |
-| `agent.spawn` | Delegate a self-contained subtask to a nested sub-agent and get back only its final result (its intermediate steps stay out of you… | private |
+| `agent.spawn` | Spawn a nested sub-agent for a self-contained subtask and get back only its final result (its intermediate steps stay out of your… | private |
 
 ### architect
 

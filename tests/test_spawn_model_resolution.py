@@ -164,3 +164,9 @@ def test_spawn_strength_unknown_tag_lists_known(monkeypatch):
     assert "no preset tagged 'telepathy'" in r.error
     assert "coding" in r.error                       # known tags hinted
     assert not spawned
+
+
+def test_spawn_description_directs_coding_to_specialist_delegate():
+    desc = AgentSpawn.description
+    assert "specialist.delegate" in desc
+    assert "contained code change" not in desc

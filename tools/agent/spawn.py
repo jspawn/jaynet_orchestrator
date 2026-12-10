@@ -52,22 +52,24 @@ def _resolve_spawn_model(model: str, ctx: ToolContext) -> str | None:
 class AgentSpawn(Tool):
     name = "agent.spawn"
     description = (
-        "Delegate a self-contained subtask to a nested sub-agent and get back only "
+        "Spawn a nested sub-agent for a self-contained subtask and get back only "
         "its final result (its intermediate steps stay out of your context). Give a "
         "complete, standalone `task` — the child sees none of this conversation. "
-        "Optionally restrict it to a `tools` subset (e.g. ['web.search','web.fetch'] "
-        "for a research child; can only narrow, never exceed, your own tools), run it "
-        "on a different `model` or by capability `strength` (the harness picks the "
-        "live model carrying the tag), or cap its `budget`. Best for a single "
-        "multi-step subtask (research-then-summarise, a contained code change) "
-        "where the working detail shouldn't clutter the main thread. Overkill for "
-        "a single tool call — just make that call yourself. For running SEVERAL "
-        "independent subtasks in parallel and merging their results, use "
-        "`agent.fanout` instead — agent.spawn is for one child at a time. If you "
-        "must spawn multiple children, note that children on the default local "
-        "model share one GPU and run one at a time, so parallel speedup needs "
-        "different models (specialist/cloud); a brain child alongside a "
-        "specialist child does overlap (two cards)."
+        "For coding or specialist-model work (anything needing code.run/code.patch "
+        "or swapping in a stopped tagged specialist), use `specialist.delegate` "
+        "instead — agent.spawn runs within YOUR own tool ceiling on an already-live "
+        "model. Optionally restrict it to a `tools` subset (e.g. "
+        "['web.search','web.fetch'] for a research child; can only narrow, never "
+        "exceed, your own tools), run it on a different live `model` or capability "
+        "`strength`, or cap its `budget`. Best for a single multi-step subtask "
+        "(e.g. research-then-summarise) where the working detail shouldn't clutter "
+        "the main thread. Overkill for a single tool call — just make that call "
+        "yourself. For running SEVERAL independent subtasks in parallel and "
+        "merging their results, use `agent.fanout` instead — agent.spawn is for "
+        "one child at a time. If you must spawn multiple children, note that "
+        "children on the default local model share one GPU and run one at a time, "
+        "so parallel speedup needs different models (specialist/cloud); a brain "
+        "child alongside a specialist child does overlap (two cards)."
     )
     private = True
 
@@ -111,12 +113,12 @@ class AgentSpawn(Tool):
             "strength": {
                 "type": "string",
                 "description": "Route the child by CAPABILITY TAG instead of an "
-                               "explicit model ('coding', 'security', … — the "
-                               "strength tags from your system prompt): the harness "
-                               "picks the live specialist whose preset carries the "
-                               "tag. Use this when you know WHAT is needed, not "
-                               "which model is currently loaded for it. Ignored "
-                               "when `model` is set.",
+                               "explicit model ('research', 'writing', 'swarm', … "
+                               "— the strength tags from your system prompt): the "
+                               "harness picks an already-live preset carrying the "
+                               "tag (does NOT swap in stopped specialists — for "
+                               "coding or specialist swaps, use specialist.delegate). "
+                               "Ignored when `model` is set.",
             },
             "budget": {
                 "type": "object",

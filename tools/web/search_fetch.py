@@ -148,7 +148,8 @@ _BINARY_MIME_TYPES = frozenset({
 _BINARY_MIME_PREFIXES = ("image/", "audio/", "video/")
 _BINARY_RESPONSE_ERROR = (
     "binary_response: binary content cannot be decoded as text — "
-    "use web.request(save_path=...) to download it"
+    "use web.request(save_path=...) to download it "
+    "(for PDFs, download with save_path and read with doc.read, or use browser.pdf)"
 )
 
 
@@ -296,16 +297,32 @@ def _tavily_key() -> str | None:
     return key or None
 
 
+_PRE_BLOCK_RE = re.compile(r"<pre\b[^>]*>(.*?)</pre>", re.DOTALL | re.IGNORECASE)
+
+
 def html_to_text(body: str) -> str:
-    """Strip <script>/<style> and tags from HTML, returning collapsed plain text.
+    """Strip <script>/<style> and tags from HTML, returning collapsed plain text
+    while preserving newlines and leading indentation inside <pre> blocks.
     Shared by web.fetch (direct GET) and web.render (post-JS DOM)."""
     body = re.sub(r"<script\b[^>]*>.*?</script>", " ", body,
                   flags=re.DOTALL | re.IGNORECASE)
     body = re.sub(r"<style\b[^>]*>.*?</style>", " ", body,
                   flags=re.DOTALL | re.IGNORECASE)
+    saved: list[str] = []
+
+    def _stash_pre(m: re.Match[str]) -> str:
+        inner = re.sub(r"<[^>]+>", "", m.group(1))
+        inner = html_lib.unescape(inner).replace("\r\n", "\n").replace("\r", "\n")
+        saved.append(inner.strip("\n"))
+        return f" \x00PRE{len(saved) - 1}\x00 "
+
+    body = _PRE_BLOCK_RE.sub(_stash_pre, body)
     text = re.sub(r"<[^>]+>", " ", body)
     text = html_lib.unescape(text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    for idx, block in enumerate(saved):
+        text = text.replace(f"\x00PRE{idx}\x00", f"\n{block}\n")
+    return text.strip()
 
 
 def _parse_ddg_html(body: str, n: int) -> list[dict]:

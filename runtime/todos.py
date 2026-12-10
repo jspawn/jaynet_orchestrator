@@ -233,10 +233,15 @@ class TodoList:
         # Batch set-shape: small models re-send the WHOLE list under "update"
         # ({items: [{title, status…}, …]}) — merge each entry by id or exact
         # title instead of erroring on the missing top-level id (live:
-        # code-bugfix looped on this for turns on end).
+        # code-bugfix looped on this for turns on end). When no items exist yet,
+        # seed the list first and apply any initial status/note fields.
         entries = payload.get("items")
         if isinstance(entries, list) and entries \
                 and all(isinstance(e, dict) for e in entries):
+            if not self.items:
+                seed_err = self._set({"items": entries})
+                if seed_err and seed_err.get("status") == "error":
+                    return seed_err
             errs = [m for e in entries
                     if (m := self._update_one(e)) is not None]
             if errs:
@@ -245,7 +250,7 @@ class TodoList:
             return None
         if "requirements" in payload and not any(
                 payload.get(k) is not None
-                for k in ("id", "title", "items", "status", "note", "desc", "check")):
+                for k in ("id", "title", "items", "status", "desc", "check")):
             return None
         msg = self._update_one(payload)
         return _err(msg) if msg else None
