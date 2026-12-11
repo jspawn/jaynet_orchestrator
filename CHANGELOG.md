@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.63.3 — 2026-12-11
+
+- **Qwen4-35B-A3B Saber TP2 presets (`presets/brain-qwen4-35b-a3b-macaq-saber-tp2.conf`,
+  `presets/brain-qwen4-35b-a3b-w4a8-saber-tp2.conf`):**
+  - Enabled test-time MoE active-expert scaling (`--moe-topk 16 --moe-eq4`,
+    EMNLP 2026 Equation 4 token-alpha router normalization) on both Qwen4 Saber
+    TP2 presets, paired with `saber-jaynet v0.14.2`–`v0.14.3` big-chunk
+    `moe_macfn9` prefill (`MAX_ROWS=2048`) and on-the-fly Hadamard-32 W8A8
+    `lm_head` + W8A8 DFlash2 + 98K draft vocabulary.
+
 ## 1.63.2 — 2026-12-10
 
 - **Smaller-model harness optimizations & Saber MACaQ presets (`tools/agent/spawn.py`,
