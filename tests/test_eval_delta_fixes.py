@@ -140,12 +140,13 @@ async def test_skill_load_accepts_skill_alias_and_explains_missing_name(tmp_path
     assert "missing 'name'" in missing.error
 
 
-def test_todos_verify_prose_requirement_points_to_empty_requirements_clear():
+def test_todos_verify_prose_requirement_clears_cleanly():
     tl = TodoList()
     tl.ensure_requirement("[must] Output format (comma separated)")
     res = tl.apply({"action": "verify", "requirement": "Output format"})
-    assert res["status"] == "error"
-    assert "todos(requirements=[])" in res["error"]
+    assert res["status"] == "ok"
+    assert res["requirements"] == []
+    assert tl.requirements == []
 
 
 @pytest.mark.asyncio

@@ -497,13 +497,37 @@ def test_replace_validates_and_preserves():
     assert tl.items == []                                 # non-list tolerated
 
 
-def test_verify_prose_requirement_points_to_requirements_clear():
+def test_verify_prose_requirement_clears_without_shell_check():
     tl = TodoList()
     tl.ensure_requirement("[must] Output format (comma separated): check privately")
     res = tl.apply({"action": "verify", "requirement": "Output format"})
-    assert res["status"] == "error"
-    assert "todos(requirements=[...])" in res["error"]
-    assert "| check: <cmd>" in res["error"]
+    assert res["status"] == "ok"
+    assert res["requirements"] == []
+    assert tl.requirements == []
+
+
+def test_todos_verify_and_update_requirements_tolerated_and_atomic():
+    # action='verify' with requirements=[] clears cleanly
+    tl = TodoList()
+    tl.ensure_requirement("[must] Keep format exact")
+    res = tl.apply({"action": "verify", "requirements": []})
+    assert res["status"] == "ok"
+    assert tl.requirements == []
+
+    # action='update' with id=1 and requirements=[] on empty todo list clears cleanly
+    tl2 = TodoList()
+    tl2.ensure_requirement("[must] Keep format exact")
+    res2 = tl2.apply({"action": "update", "id": 1, "requirements": []})
+    assert res2["status"] == "ok"
+    assert tl2.requirements == []
+
+    # Genuine error on a non-empty list rolls back requirements atomically
+    tl3 = TodoList()
+    tl3.apply({"action": "set", "items": [{"title": "Step 1"}]})
+    tl3.ensure_requirement("[must] Keep format exact")
+    err = tl3.apply({"action": "update", "id": 99, "requirements": []})
+    assert err["status"] == "error"
+    assert tl3.requirements == ["[must] Keep format exact"]
 
 
 def test_update_items_seeds_when_empty_and_applies_status():

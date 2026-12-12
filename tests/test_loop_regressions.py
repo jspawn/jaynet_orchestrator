@@ -3078,8 +3078,8 @@ def test_output_spec_gate_seeds_requirement_and_bounces_premature_answer():
 
 
 def test_output_spec_detection_and_disable_flag():
-    from runtime.run_setup import detect_output_spec
-    from runtime.todos import TodoList
+    from runtime.run_setup import detect_output_spec, format_output_spec_requirement
+    from runtime.todos import MAX_REQ, TodoList
 
     assert detect_output_spec("How many thousand hours would it take?") is not None
     assert detect_output_spec("Give the setting exactly as it appears in the heading.") is not None
@@ -3088,6 +3088,16 @@ def test_output_spec_detection_and_disable_flag():
     assert detect_output_spec("Output as valid JSON.") is not None
     assert detect_output_spec("What is the capital of France?") is None
     assert detect_output_spec("Fix the bug in parser.py") is None
+
+    scale_req = format_output_spec_requirement("How many thousand hours would it take?")
+    assert scale_req is not None
+    assert "OK: 42" in scale_req and "NOT: 42000" in scale_req
+    assert len(scale_req) <= MAX_REQ
+
+    words_req = format_output_spec_requirement("Write numbers in plain text, comma-separated.")
+    assert words_req is not None
+    assert "OK: Twenty-Five, NOT: 25" in words_req
+    assert len(words_req) <= MAX_REQ
 
     # MAX_REQ allows a [must] with synthetic OK/NOT examples without clipping
     tl = TodoList()

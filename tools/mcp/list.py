@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.tool_base import Tool, ToolContext, ToolResult, empty_lookup_is_private
 
 from . import client
 
@@ -12,6 +12,11 @@ class McpList(Tool):
     admin_only = True
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="servers")
     description = (
         "List configured MCP (Model Context Protocol) servers — external tool "
         "providers bridged into this runtime. Without arguments returns the "

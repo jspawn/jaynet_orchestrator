@@ -108,6 +108,8 @@ class TodoList:
         """
         payload = payload or {}
         before = {it["id"]: it["status"] for it in self.items}
+        prev_reqs = list(self.requirements)
+        prev_checks = {k: dict(v) for k, v in self.req_checks.items()}
         if "requirements" in payload:
             err = self._set_requirements(payload.get("requirements"))
             if err:
@@ -123,6 +125,7 @@ class TodoList:
         if action == "verify":
             due, err = self._verify_target(payload)
             if err:
+                self.requirements, self.req_checks = prev_reqs, prev_checks
                 return err
             res = None
         else:
@@ -130,6 +133,7 @@ class TodoList:
                        "add": self._add, "remove": self._remove,
                        "clear": self._clear}.get(action)
             if handler is None:
+                self.requirements, self.req_checks = prev_reqs, prev_checks
                 return _err(f"unknown action {action!r} — use set, update, "
                             "add, remove, clear or verify")
             res = handler(payload)
@@ -142,6 +146,8 @@ class TodoList:
             return out
         if res.get("status") == "ok":        # capped-plan note path
             res["requirements"] = list(self.requirements)
+            return res
+        self.requirements, self.req_checks = prev_reqs, prev_checks
         return res                           # an _err() dict
 
     def _set_requirements(self, raw) -> dict | None:
@@ -248,9 +254,11 @@ class TodoList:
                 return _err("; ".join(errs[:3])
                             + (" …" if len(errs) > 3 else ""))
             return None
-        if "requirements" in payload and not any(
-                payload.get(k) is not None
-                for k in ("id", "title", "items", "status", "desc", "check")):
+        if "requirements" in payload and (
+                not self.items
+                or not any(
+                    payload.get(k) is not None
+                    for k in ("id", "title", "items", "status", "desc", "check"))):
             return None
         msg = self._update_one(payload)
         return _err(msg) if msg else None
@@ -372,14 +380,18 @@ class TodoList:
                     + "; ".join(r[:40] for r in self.requirements))
             rc = self.req_checks.get(text)
             if not rc or not rc.get("check"):
-                return [], _err(
-                    f"requirement {text[:60]!r} has no shell check — "
-                    "if you verified this prose/format requirement yourself, "
-                    "clear it via todos(requirements=[]) (with no action) or "
-                    "todos(requirements=[...]) omitting it "
-                    "(or attach a shell check with '| check: <cmd>')")
+                # Prose-only requirement (no declared shell check): verifying
+                # it confirms and clears it instead of rejecting with a syntax
+                # error (models naturally call verify on auto-seeded format
+                # requirements).
+                self.requirements = [r for r in self.requirements if r != text]
+                self.req_checks.pop(text, None)
+                return [], None
             return [{"kind": "requirement", "text": text,
                      "check": rc["check"]}], None
+        if "requirements" in payload and not any(
+                payload.get(k) is not None for k in ("id", "title")):
+            return [], None
         it = self._find(payload) or self._find_by_title(payload)
         if it is None:
             return [], _err("verify needs the id or exact title of an item, "

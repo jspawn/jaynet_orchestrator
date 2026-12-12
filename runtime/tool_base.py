@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from runtime.budget import Budget
 
 # ----------------------------------------------------------------------------
@@ -495,3 +497,31 @@ def _closest_name(target: str, candidates: list[str]) -> str | None:
             return c
     m = difflib.get_close_matches(target, candidates, n=1, cutoff=0.8)
     return m[0] if m else None
+
+
+def empty_lookup_is_private(
+    tool: Tool, result: ToolResult, args: dict[str, Any],
+    context: ToolContext, *, list_key: str,
+    extra_leak_check: Callable[[dict[str, Any]], bool] | None = None,
+) -> bool:
+    """Fail-closed `result_is_private` helper for read-only list/search tools.
+
+    Returns False ONLY when the lookup returned an empty list with no images,
+    no explicit `result.private` flag, no `privacy.private_tool_namespaces`
+    override for the tool's namespace, and no extra side-channel payload
+    reported by `extra_leak_check`. Any non-empty result still taints.
+    """
+    if not Tool.result_is_private(tool, result, args, context):
+        return False
+    if result.private or result.images:
+        return True
+    ns = (tool.name or "").split(".", 1)[0]
+    extra_priv = set(((context.config or {}).get("privacy") or {})
+                     .get("private_tool_namespaces") or ())
+    if ns and ns in extra_priv:
+        return True
+    payload = result.result
+    if isinstance(payload, dict) and payload.get(list_key) == []:
+        if extra_leak_check is None or not extra_leak_check(payload):
+            return False
+    return True

@@ -74,44 +74,89 @@ _DEFAULT_EXACTNESS_KWS = ("needs to be exact", "don't guess", "dont guess",
 # the model to instantiate 2 synthetic OK/NOT examples against its candidate
 # answer before finalizing (catches St. vs Saint, 17000 vs 17, full heading vs
 # setting, dropped modifiers, etc. without adding an upfront LLM turn).
-_OUTPUT_SPEC_PATTERNS = (
-    re.compile(r"\b(?:without|no)\s+abbreviations?\b", re.I),
-    re.compile(r"\bexpand\s+abbreviations?\b", re.I),
-    re.compile(r"\bhow\s+many\s+(?:hundred|thousand|million|billion)s?\b", re.I),
-    re.compile(r"\bround(?:ed)?\s+to\s+the\s+nearest\b", re.I),
-    re.compile(r"\bto\s+\d+\s+decimal\s+places?\b", re.I),
-    re.compile(r"\bexact(?:ly)?\s+as\s+it\s+appears?\b", re.I),
-    re.compile(r"\bcomplete\s+title\b", re.I),
-    re.compile(r"\bexact\s+(?:string|format|wording|name|heading|match)\b", re.I),
-    re.compile(r"\b(?:verbatim|word[- ]for[- ]word)\b", re.I),
-    re.compile(r"\b(?:write\s+(?:the\s+)?)?numbers?\s+in\s+(?:words?|plain\s+text)\b", re.I),
-    re.compile(r"\bspell(?:ed)?\s+out\b", re.I),
-    re.compile(r"\bcomma[- ]separated\b", re.I),
-    re.compile(r"\b(?:in\s+)?alphabetical(?:ly)?\s+order(?:ed)?\b", re.I),
-    re.compile(r"\b(?:just|only)\s+(?:give|return|output|reply\s+with|write)\s+(?:me\s+)?(?:the|a)\b", re.I),
-    re.compile(r"\b(?:output|return)\s+only\b", re.I),
-    re.compile(r"\breply\s+(?:with\s+)?only\b", re.I),
-    re.compile(r"\b(?:output|return|reply|format)\s+(?:as|in|with)\s+(?:valid\s+)?(?:json|csv|tsv|yaml)\b", re.I),
+_OUTPUT_SPEC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:without|no)\s+abbreviations?\b", re.I),
+     "OK: Saint Louis, NOT: St. Louis"),
+    (re.compile(r"\bexpand\s+abbreviations?\b", re.I),
+     "OK: Saint Louis, NOT: St. Louis"),
+    (re.compile(r"\bhow\s+many\s+(?:hundred|thousand|million|billion)s?\b", re.I),
+     "for 42,100 -> OK: 42 (count of units), NOT: 42000"),
+    (re.compile(r"\bround(?:ed)?\s+to\s+the\s+nearest\b", re.I),
+     "e.g. 14.6 -> OK: 15, NOT: 14.6"),
+    (re.compile(r"\bto\s+\d+\s+decimal\s+places?\b", re.I),
+     "e.g. 2 decimals: OK: 3.10, NOT: 3.1"),
+    (re.compile(r"\bexact(?:ly)?\s+as\s+it\s+appears?\b", re.I),
+     "copy exact wording verbatim, no paraphrase"),
+    (re.compile(r"\bcomplete\s+title\b", re.I),
+     "include full verbatim title, no truncation"),
+    (re.compile(r"\bexact\s+(?:string|format|wording|name|heading|match)\b", re.I),
+     "match requested wording/format verbatim"),
+    (re.compile(r"\b(?:verbatim|word[- ]for[- ]word)\b", re.I),
+     "copy verbatim without rewording"),
+    (re.compile(r"\b(?:write\s+(?:the\s+)?)?numbers?\s+in\s+(?:words?|plain\s+text)\b", re.I),
+     "OK: Twenty-Five, NOT: 25"),
+    (re.compile(r"\bspell(?:ed)?\s+out\b", re.I),
+     "OK: Twenty-Five, NOT: 25"),
+    (re.compile(r"\bcomma[- ]separated\b", re.I),
+     "OK: alpha, beta, gamma, NOT: bulleted list"),
+    (re.compile(r"\b(?:in\s+)?alphabetical(?:ly)?\s+order(?:ed)?\b", re.I),
+     "OK: apple, banana, cherry, NOT: cherry, apple, banana"),
+    (re.compile(r"\b(?:just|only)\s+(?:give|return|output|reply\s+with|write)\s+(?:me\s+)?(?:the|a)\b", re.I),
+     "return only the requested value, no extra prose"),
+    (re.compile(r"\b(?:output|return)\s+only\b", re.I),
+     "return only the requested value, no extra prose"),
+    (re.compile(r"\breply\s+(?:with\s+)?only\b", re.I),
+     "return only the requested value, no extra prose"),
+    (re.compile(r"\b(?:output|return|reply|format)\s+(?:as|in|with)\s+(?:valid\s+)?(?:json|csv|tsv|yaml)\b", re.I),
+     "emit only valid machine-parseable syntax"),
 )
+
+
+def _match_output_specs(user_message: str) -> list[tuple[str, str]]:
+    if not isinstance(user_message, str) or not user_message.strip():
+        return []
+    text = strip_harness_framing(user_message)
+    if not text.strip():
+        return []
+    hits: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for pat, example in _OUTPUT_SPEC_PATTERNS:
+        m = pat.search(text)
+        if m:
+            phrase = " ".join(m.group(0).split())
+            low = phrase.lower()
+            if low not in seen:
+                seen.add(low)
+                hits.append((phrase, example))
+            if len(hits) >= 2:
+                break
+    return hits
 
 
 def detect_output_spec(user_message: str) -> str | None:
     """Return up to two matched explicit output-format constraints, or None."""
-    if not isinstance(user_message, str) or not user_message.strip():
+    hits = _match_output_specs(user_message)
+    return "; ".join(p for p, _ in hits) if hits else None
+
+
+def format_output_spec_requirement(user_message: str) -> str | None:
+    """Build the Turn-0 [must] output-format requirement with concrete
+    domain-neutral synthetic OK/NOT examples for each matched pattern."""
+    hits = _match_output_specs(user_message)
+    if not hits:
         return None
-    text = strip_harness_framing(user_message)
-    if not text.strip():
-        return None
-    hits: list[str] = []
-    for pat in _OUTPUT_SPEC_PATTERNS:
-        m = pat.search(text)
-        if m:
-            phrase = " ".join(m.group(0).split())
-            if phrase.lower() not in {h.lower() for h in hits}:
-                hits.append(phrase)
-            if len(hits) >= 2:
-                break
-    return "; ".join(hits) if hits else None
+    spec_hit = "; ".join(p for p, _ in hits)
+    examples: list[str] = []
+    for _, ex in hits:
+        if ex and ex not in examples:
+            examples.append(ex)
+    ex_clause = f" ({'; '.join(examples)})" if examples else ""
+    return (
+        f"[must] Output format ({spec_hit}): before finalizing, check your "
+        f"candidate answer privately against synthetic OK/NOT examples"
+        f"{ex_clause} (do not print examples in the final reply), then clear "
+        "via todos(requirements=[...])"
+    )
 
 # Self-managed state file (agent.state_file, an adaptation of the CLM paper —
 # Context Language Models, arxiv 2609.37725): the agent maintains state.md in

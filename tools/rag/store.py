@@ -40,6 +40,7 @@ from runtime.tool_base import (
     Tool,
     ToolContext,
     ToolResult,
+    empty_lookup_is_private,
     resolve_in_roots,
     work_roots,
 )
@@ -378,6 +379,15 @@ class RagSearch(Tool):
     private = True
     read_only = True
 
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="matches",
+            extra_leak_check=lambda p: (
+                bool(p.get("graph_excerpt"))
+                or "Available collections:" in str(p.get("note") or "")
+            ))
+
     def needs_confirmation(self, args: dict, context: ToolContext) -> bool:
         # all_owners lifts the owner filter (audit finding 3).
         return bool(args.get("all_owners"))
@@ -521,6 +531,15 @@ class RagCollections(Tool):
                   "lists every user's collections.")
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="matches",
+            extra_leak_check=lambda p: (
+                bool(p.get("graph_excerpt"))
+                or "Available collections:" in str(p.get("note") or "")
+            ))
 
     def needs_confirmation(self, args: dict, context: ToolContext) -> bool:
         # all_owners lifts the owner filter (audit finding 3).

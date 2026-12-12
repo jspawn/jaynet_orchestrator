@@ -76,7 +76,7 @@ from .registry import ToolRegistry
 from .run_setup import (
     _DEFAULT_STATE_FILE_INSTRUCTIONS as _DEFAULT_STATE_FILE_INSTRUCTIONS,  # noqa: F401  (re-exported for tests)
 )
-from .run_setup import detect_output_spec, parse_run_settings
+from .run_setup import format_output_spec_requirement, parse_run_settings
 from .run_state import RunState
 from .selector import ToolSelector
 from .skills import discover_skills_layered, render_catalog
@@ -2406,14 +2406,11 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     f"via todos(requirements=[...])")
                 seeded = True
             if st.output_spec_gate:
-                spec_hit = detect_output_spec(user_message)
-                if spec_hit:
-                    rs.todo_list.ensure_requirement(
-                        f"[must] Output format ({spec_hit}): before finalizing, "
-                        "check your candidate answer privately against 2 "
-                        "synthetic OK/NOT placeholder examples (do not print "
-                        "examples in the final reply), then clear via "
-                        "todos(requirements=[...])")
+                spec_req = format_output_spec_requirement(user_message)
+                if spec_req:
+                    # Concrete domain-neutral OK/NOT examples stay inline on
+                    # the Turn-0 [must] requirement (length < MAX_REQ = 400).
+                    rs.todo_list.ensure_requirement(spec_req)
                     seeded = True
             if seeded:
                 rs._last_reqs_emit[0] = list(rs.todo_list.requirements)

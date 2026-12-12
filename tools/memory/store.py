@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 
 from runtime.owner_scope import legacy_owner, owner_clause, scoped_owner
-from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.tool_base import Tool, ToolContext, ToolResult, empty_lookup_is_private
 
 log = logging.getLogger(__name__)
 
@@ -404,6 +404,11 @@ class MemorySearch(Tool):
     private = True
     read_only = True
 
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="matches")
+
     def needs_confirmation(self, args: dict, context: ToolContext) -> bool:
         # all_owners lifts the owner filter — a cross-user read of another
         # account's notes (audit finding 3; mirrors trace.query's gate).
@@ -608,6 +613,11 @@ class MemoryList(Tool):
                   "escape hatch that lists every user's memory.")
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="entries")
 
     def needs_confirmation(self, args: dict, context: ToolContext) -> bool:
         # all_owners lifts the owner filter (audit finding 3).

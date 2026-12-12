@@ -27,6 +27,7 @@ from runtime.tool_base import (
     Tool,
     ToolContext,
     ToolResult,
+    empty_lookup_is_private,
 )
 from runtime.tool_base import (
     resolve_in_roots as tb_resolve_in_roots,
@@ -292,6 +293,12 @@ class FsList(Tool):
                   "by glob. Skips .git/__pycache__/node_modules/.venv.")
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="entries")
+
     parameters = {
         "type": "object",
         "properties": {
@@ -347,6 +354,12 @@ class FsFind(Tool):
     )
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="matches")
+
     parameters = {
         "type": "object",
         "properties": {
@@ -393,6 +406,12 @@ class FsGrep(Tool):
                   "budget.")
     private = True
     read_only = True
+
+    def result_is_private(self, result: ToolResult, args: dict,
+                          context: ToolContext) -> bool:
+        return empty_lookup_is_private(
+            self, result, args, context, list_key="matches")
+
     parameters = {
         "type": "object",
         "properties": {
