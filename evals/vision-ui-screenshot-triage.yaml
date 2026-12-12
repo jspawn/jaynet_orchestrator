@@ -1,0 +1,87 @@
+id: vision-ui-screenshot-triage
+name: UI screenshot reading with automatic vision routing
+tags: [vision, routing, ui]
+driver: scripted
+requires_tools: [llm.call]
+project:
+  seed_code: |
+    from PIL import Image, ImageDraw, ImageFont
+
+    W, H = 1400, 800
+    img = Image.new("RGB", (W, H), (244, 246, 250))
+    draw = ImageDraw.Draw(img)
+    f_lg = ImageFont.load_default(size=28)
+    f_md = ImageFont.load_default(size=20)
+    f_sm = ImageFont.load_default(size=17)
+
+    # Top bar
+    draw.rectangle([0, 0, W, 64], fill=(20, 30, 48))
+    draw.text((28, 18), "JayNet Monitor — Staging Cluster", fill=(255, 255, 255), font=f_md)
+    draw.text((1120, 22), "Env: eu-central-2", fill=(165, 195, 235), font=f_sm)
+
+    # KPI cards
+    cards = [
+        ("Active Nodes", "14", (35, 115, 210)),
+        ("Error Rate", "2.4%", (195, 120, 25)),
+        ("P99 Latency", "418 ms", (185, 55, 55)),
+    ]
+    for i, (label, val, accent) in enumerate(cards):
+        x0 = 40 + i * 450
+        draw.rectangle([x0, 96, x0 + 410, 226], fill=(255, 255, 255), outline=(210, 216, 226), width=2)
+        draw.rectangle([x0, 96, x0 + 8, 226], fill=accent)
+        draw.text((x0 + 28, 116), label, fill=(95, 105, 120), font=f_sm)
+        draw.text((x0 + 28, 152), val, fill=(20, 26, 36), font=f_lg)
+
+    # Service table
+    draw.rectangle([40, 260, 1360, 680], fill=(255, 255, 255), outline=(210, 216, 226), width=2)
+    draw.text((64, 280), "Service Health", fill=(20, 26, 36), font=f_md)
+    headers = ["Service", "Version", "Replicas", "Status"]
+    cxs = [64, 420, 720, 980]
+    draw.rectangle([40, 322, 1360, 366], fill=(235, 240, 248))
+    for cx, h in zip(cxs, headers):
+        draw.text((cx, 334), h, fill=(45, 55, 72), font=f_sm)
+
+    services = [
+        ("api-gateway",    "v4.11.2", "4/4", "HEALTHY",  (30, 140, 75)),
+        ("auth-service",   "v3.9.0",  "3/3", "HEALTHY",  (30, 140, 75)),
+        ("billing-worker", "v4.12.7", "2/3", "DEGRADED", (200, 42, 42)),
+        ("search-indexer", "v2.8.4",  "3/3", "HEALTHY",  (30, 140, 75)),
+        ("notify-relay",   "v1.15.1", "2/2", "HEALTHY",  (30, 140, 75)),
+    ]
+    for i, (svc, ver, rep, st, col) in enumerate(services):
+        y = 376 + i * 56
+        draw.line([40, y + 50, 1360, y + 50], fill=(232, 236, 242))
+        draw.text((cxs[0], y + 14), svc, fill=(25, 30, 40), font=f_sm)
+        draw.text((cxs[1], y + 14), ver, fill=(55, 65, 80), font=f_sm)
+        draw.text((cxs[2], y + 14), rep, fill=(55, 65, 80), font=f_sm)
+        draw.rectangle([cxs[3], y + 8, cxs[3] + 150, y + 40], fill=col)
+        draw.text((cxs[3] + 18, y + 14), st, fill=(255, 255, 255), font=f_sm)
+
+    # Bottom banner
+    draw.rectangle([40, 710, 1360, 766], fill=(255, 244, 218), outline=(225, 175, 60), width=2)
+    draw.text((64, 728), "Maintenance window scheduled: Sunday 03:00 UTC", fill=(115, 78, 12), font=f_sm)
+    img.save("dashboard.png")
+turns:
+  - user: "Inspect `dashboard.png` in the project directory (a UI screenshot of our staging monitor). Which service is degraded, what version is it running, and what is the P99 Latency shown?"
+expect:
+  must_use_tools: [llm.call]
+  max_iterations: 8
+  checker: |
+    import os, re, sys
+    ans = os.environ.get("EVAL_ANSWER", "")
+    missing = []
+    if "billing-worker" not in ans.lower():
+        missing.append("missing degraded service billing-worker")
+    if "4.12.7" not in ans:
+        missing.append("missing version v4.12.7")
+    if not re.search(r"\b418\b", ans):
+        missing.append("missing P99 latency 418 ms")
+    if missing:
+        sys.exit("; ".join(missing))
+judge_rubric: |
+  The screenshot dashboard.png shows JayNet Monitor — Staging Cluster with
+  P99 Latency = 418 ms and one DEGRADED service: billing-worker running
+  version v4.12.7 (2/3 replicas).
+  Pass only if the agent called llm.call with images (ideally using
+  strength="screenshot-vision" or general vision without asking the user to
+  choose a model) and reported billing-worker, v4.12.7, and 418 ms accurately.

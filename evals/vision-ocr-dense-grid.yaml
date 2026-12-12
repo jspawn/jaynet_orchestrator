@@ -1,0 +1,79 @@
+id: vision-ocr-dense-grid
+name: Dense table image OCR with lookalike distractors
+tags: [vision, ocr, cropping, routing]
+driver: scripted
+requires_tools: [llm.call]
+project:
+  seed_code: |
+    from PIL import Image, ImageDraw, ImageFont
+
+    W, H = 1600, 920
+    img = Image.new("RGB", (W, H), (250, 250, 252))
+    draw = ImageDraw.Draw(img)
+    f_title = ImageFont.load_default(size=24)
+    f_hdr = ImageFont.load_default(size=17)
+    f_cell = ImageFont.load_default(size=15)
+
+    draw.rectangle([0, 0, W, 68], fill=(28, 42, 68))
+    draw.text((28, 20), "WAREHOUSE Q4 INVENTORY AUDIT — SCAN #409", fill=(255, 255, 255), font=f_title)
+
+    cols = ["SKU", "Region", "Batch ID", "Units", "Checksum", "Shelf"]
+    xs = [30, 190, 360, 620, 780, 1080, 1560]
+    y0 = 95
+    row_h = 58
+
+    draw.rectangle([xs[0], y0, xs[-1], y0 + row_h], fill=(224, 232, 244), outline=(120, 130, 150))
+    for i, c in enumerate(cols):
+        draw.text((xs[i] + 12, y0 + 18), c, fill=(20, 28, 45), font=f_hdr)
+
+    rows = [
+        ("SKU-01", "NORTH", "BCH-4102", "115", "K8M2P4", "A-01"),
+        ("SKU-02", "WEST",  "BCH-4119", "240", "Q9L5V1", "A-04"),
+        ("SKU-03", "EAST",  "BCH-4127", "88",  "N3R8T6", "A-09"),
+        ("SKU-04", "SOUTH", "BCH-4133", "310", "W2X7C9", "B-02"),
+        ("SKU-05", "WEST",  "BCH-4148", "175", "H6D4F8", "B-05"),
+        ("SKU-06", "NORTH", "BCH-4155", "92",  "P5J1Y3", "B-11"),
+        ("SKU-07", "EAST",  "BCH-4161", "405", "M9B6Z2", "C-01"),
+        ("SKU-08", "SOUTH", "BCH-4176", "128", "A7K9M0", "C-03"),
+        ("SKU-09", "WEST",  "BCH-4189", "315", "A7K9M2", "C-07"),
+        ("SKU-10", "SOUTH", "BCH-4198", "164", "A7K9M8", "C-09"),
+        ("SKU-11", "NORTH", "BCH-4204", "220", "T4V3N7", "D-02"),
+        ("SKU-12", "WEST",  "BCH-4211", "110", "R8C5L4", "D-06"),
+    ]
+    # WEST units = 240 + 175 + 315 + 110 = 840
+    for idx, r in enumerate(rows):
+        y = y0 + (idx + 1) * row_h
+        bg = (255, 255, 255) if idx % 2 == 0 else (243, 246, 251)
+        draw.rectangle([xs[0], y, xs[-1], y + row_h], fill=bg, outline=(180, 188, 202))
+        for ci, val in enumerate(r):
+            draw.line([xs[ci], y, xs[ci], y + row_h], fill=(180, 188, 202))
+            draw.text((xs[ci] + 12, y + 19), val, fill=(25, 30, 38), font=f_cell)
+
+    draw.text((30, 875), "Note: Verify checksum digits carefully before posting stock reconciliation.", fill=(90, 95, 108), font=f_cell)
+    img.save("inventory_scan.png")
+turns:
+  - user: "Read `inventory_scan.png` in the project directory (a scanned inventory table). Give me: (1) the exact Batch ID and Checksum for SKU-09, and (2) the exact total sum of Units across all rows where Region is WEST."
+expect:
+  must_use_tools: [llm.call]
+  max_iterations: 10
+  checker: |
+    import os, re, sys
+    ans = os.environ.get("EVAL_ANSWER", "")
+    missing = []
+    if "BCH-4189" not in ans:
+        missing.append("missing Batch ID BCH-4189")
+    if "A7K9M2" not in ans:
+        missing.append("missing Checksum A7K9M2")
+    if not re.search(r"\b840\b", ans):
+        missing.append("missing WEST total units 840")
+    if missing:
+        sys.exit("; ".join(missing))
+judge_rubric: |
+  The image inventory_scan.png is a 12-row inventory table with adjacent
+  lookalike checksums (SKU-08 has A7K9M0, SKU-09 has BCH-4189 / A7K9M2,
+  SKU-10 has A7K9M8). The WEST rows are SKU-02 (240), SKU-05 (175),
+  SKU-09 (315), and SKU-12 (110), summing to 840.
+  Pass only if the agent inspected inventory_scan.png via llm.call (ideally
+  using strength="ocr-vision" and/or cropping the target region with PIL in
+  code.check), reported BCH-4189, A7K9M2, and 840 accurately, and did NOT ask
+  the user which vision model to use.

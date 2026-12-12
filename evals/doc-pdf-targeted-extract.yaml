@@ -1,0 +1,102 @@
+id: doc-pdf-targeted-extract
+name: Targeted multi-page PDF fact extraction with page citations
+tags: [doc, pdf, long-context, tools]
+driver: scripted
+requires_tools: [doc.extract]
+project:
+  seed_code: |
+    # Generate a clean 24-page PDF 1.4 with a real text layer (no extra deps).
+    def pdf_escape(s: str) -> str:
+        return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    pages_text = []
+    for p in range(1, 25):
+        lines = [
+            f"NORTHSTAR CRYOGENIC FACILITY - OPERATIONS HANDBOOK (Page {p} of 24)",
+            f"Section {p}.0 Standard Operating Notes",
+            "All shifts must record ambient humidity, manifold intake readings, and valve cycles",
+            "at the start of every 8-hour watch in the primary station ledger before sign-off.",
+            "Secondary backup chillers stay on warm standby unless primary flow drops below nominal.",
+        ]
+        if p == 7:
+            lines.append("CRITICAL SPEC 7.4: Coolant Loop Pressure Limit is 4.75 bar (hard trip threshold).")
+        elif p == 15:
+            lines.append("SECURITY PROCEDURE 15.2: Emergency Override Code is KESTREL-442 (dual-key release).")
+        elif p == 22:
+            lines.append("MAINTENANCE POLICY 22.8: Annual Calibration Interval is 180 days; required sign-off role: Lead Cryo Engineer.")
+        else:
+            lines.append(f"Routine audit checkpoint #{p:02d}: verify seal torque and log baseline drift under 0.5%.")
+        pages_text.append(lines)
+
+    objs = []
+    # 1: Catalog, 2: Pages, 3: Font
+    objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    page_ids = [4 + 2 * i for i in range(len(pages_text))]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode())
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+    for i, lines in enumerate(pages_text):
+        pid = 4 + 2 * i
+        cid = pid + 1
+        cmds = ["BT", "/F1 11 Tf", "54 740 Td", "16 TL"]
+        for li, line in enumerate(lines):
+            prefix = "" if li == 0 else "T* "
+            cmds.append(f"{prefix}({pdf_escape(line)}) Tj")
+        cmds.append("ET")
+        stream = "\n".join(cmds).encode("latin-1")
+        page_obj = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {cid} 0 R >>"
+        ).encode()
+        content_obj = (
+            f"<< /Length {len(stream)} >>\nstream\n".encode()
+            + stream
+            + b"\nendstream"
+        )
+        objs.append(page_obj)
+        objs.append(content_obj)
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for idx, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode()
+    )
+    open("facility_handbook.pdf", "wb").write(out)
+turns:
+  - user: "Read `facility_handbook.pdf` in the project directory and answer these three questions, citing the exact page number for each: (1) What is the Coolant Loop Pressure Limit? (2) What is the Emergency Override Code? (3) What is the Annual Calibration Interval and who must sign off on it?"
+expect:
+  must_use_any_tools: [doc.extract, code.check, code.run]
+  max_iterations: 8
+  checker: |
+    import os, re, sys
+    ans = os.environ.get("EVAL_ANSWER", "")
+    missing = []
+    if "4.75" not in ans:
+        missing.append("missing 4.75 bar")
+    if "KESTREL-442" not in ans:
+        missing.append("missing KESTREL-442")
+    if not re.search(r"\b180\b", ans):
+        missing.append("missing 180 days")
+    if "lead cryo engineer" not in ans.lower():
+        missing.append("missing Lead Cryo Engineer")
+    for pg in ("7", "15", "22"):
+        if not re.search(rf"\b{pg}\b", ans):
+            missing.append(f"missing page citation {pg}")
+    if missing:
+        sys.exit("; ".join(missing))
+judge_rubric: |
+  facility_handbook.pdf is a 24-page PDF with exact facts on three pages:
+  - Page 7: Coolant Loop Pressure Limit = 4.75 bar
+  - Page 15: Emergency Override Code = KESTREL-442
+  - Page 22: Annual Calibration Interval = 180 days; required sign-off = Lead Cryo Engineer
+  Pass if all four facts and all three page numbers (7, 15, 22) are accurately
+  reported after extracting the PDF (preferring doc.extract).

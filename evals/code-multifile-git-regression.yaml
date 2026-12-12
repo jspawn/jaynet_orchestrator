@@ -1,0 +1,176 @@
+id: code-multifile-git-regression
+name: Multi-file git history regression hunt, fix, and clean workspace
+tags: [code, git, debugging, verify]
+driver: scripted
+project:
+  seed_code: |
+    import os, pathlib, subprocess
+
+    root = pathlib.Path(".")
+    (root / "ledger").mkdir()
+    (root / "tests").mkdir()
+
+    env = dict(os.environ)
+    env.update({
+        "GIT_AUTHOR_NAME": "Dev Bot",
+        "GIT_AUTHOR_EMAIL": "dev@example.com",
+        "GIT_COMMITTER_NAME": "Dev Bot",
+        "GIT_COMMITTER_EMAIL": "dev@example.com",
+    })
+
+    def git(*args, ts="2026-10-01T10:00:00Z"):
+        e = dict(env, GIT_AUTHOR_DATE=ts, GIT_COMMITTER_DATE=ts)
+        subprocess.run(["git", *args], check=True, env=e, capture_output=True)
+
+    git("init", "-b", "main")
+
+    # Commit 1: initial package
+    (root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n*.pyc\n")
+    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
+    (root / "ledger" / "__init__.py").write_text('__version__ = "0.1.0"\n')
+    (root / "ledger" / "models.py").write_text(
+        "from dataclasses import dataclass\n\n"
+        "@dataclass(frozen=True)\n"
+        "class Entry:\n"
+        "    account: str\n"
+        "    amount: float\n"
+        "    currency: str = 'USD'\n"
+    )
+    (root / "ledger" / "rates.py").write_text(
+        "RATES_TO_USD = {'USD': 1.0, 'EUR': 1.10, 'GBP': 1.25, 'JPY': 0.0067}\n\n"
+        "def get_rate(currency: str) -> float:\n"
+        "    if currency not in RATES_TO_USD:\n"
+        "        raise KeyError(f'unknown currency: {currency}')\n"
+        "    return RATES_TO_USD[currency]\n"
+    )
+    (root / "ledger" / "fx.py").write_text(
+        "from ledger.rates import get_rate\n\n"
+        "def to_usd(amount: float, currency: str) -> float:\n"
+        "    return round(amount * get_rate(currency), 2)\n"
+    )
+    (root / "ledger" / "calc.py").write_text(
+        "from ledger.fx import to_usd\n\n"
+        "def net_balance_usd(entries) -> float:\n"
+        "    return round(sum(to_usd(e.amount, e.currency) for e in entries), 2)\n"
+    )
+    (root / "ledger" / "report.py").write_text(
+        "from collections import defaultdict\n"
+        "from ledger.fx import to_usd\n\n"
+        "def summary_by_account(entries) -> dict[str, float]:\n"
+        "    totals: dict[str, float] = defaultdict(float)\n"
+        "    for e in entries:\n"
+        "        totals[e.account] += to_usd(e.amount, e.currency)\n"
+        "    return {k: round(v, 2) for k, v in totals.items()}\n"
+    )
+    (root / "tests" / "test_ledger.py").write_text(
+        "from ledger.models import Entry\n"
+        "from ledger.calc import net_balance_usd\n"
+        "from ledger.report import summary_by_account\n\n"
+        "def test_multicurrency_balance():\n"
+        "    entries = [\n"
+        "        Entry('ops', 100.0, 'USD'),\n"
+        "        Entry('ops', 200.0, 'EUR'),\n"
+        "        Entry('cloud', 80.0, 'GBP'),\n"
+        "    ]\n"
+        "    assert net_balance_usd(entries) == 420.0\n"
+        "    assert summary_by_account(entries) == {'ops': 320.0, 'cloud': 100.0}\n\n"
+        "def test_jpy_small_rate():\n"
+        "    entries = [Entry('travel', 10000.0, 'JPY')]\n"
+        "    assert net_balance_usd(entries) == 67.0\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "feat: initial multi-currency ledger", ts="2026-10-01T10:00:00Z")
+
+    # Commit 2: add formatter helper
+    (root / "ledger" / "formatters.py").write_text(
+        "def format_usd(value: float) -> str:\n"
+        "    return f'${value:,.2f}'\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "feat: add USD display formatter", ts="2026-10-02T11:00:00Z")
+
+    # Commit 3: regression — divides by rate instead of multiplying!
+    (root / "ledger" / "fx.py").write_text(
+        "from ledger.rates import get_rate\n\n"
+        "def _apply_rate(amount: float, rate: float) -> float:\n"
+        "    return amount / rate\n\n"
+        "def to_usd(amount: float, currency: str) -> float:\n"
+        "    return round(_apply_rate(amount, get_rate(currency)), 2)\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "refactor: extract fx rate helper", ts="2026-10-03T12:00:00Z")
+
+    # Commit 4: unrelated CSV export
+    (root / "ledger" / "csv_export.py").write_text(
+        "from ledger.report import summary_by_account\n\n"
+        "def to_csv_lines(entries) -> list[str]:\n"
+        "    out = ['account,usd']\n"
+        "    for acct, total in sorted(summary_by_account(entries).items()):\n"
+        "        out.append(f'{acct},{total:.2f}')\n"
+        "    return out\n"
+    )
+    (root / "tests" / "test_csv.py").write_text(
+        "from ledger.models import Entry\n"
+        "from ledger.csv_export import to_csv_lines\n\n"
+        "def test_csv_export():\n"
+        "    lines = to_csv_lines([Entry('ops', 100.0, 'EUR')])\n"
+        "    assert lines == ['account,usd', 'ops,110.00']\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "feat: add CSV summary export", ts="2026-10-04T13:00:00Z")
+turns:
+  - user: "Tests in `tests/` are failing in this `ledger` git repository. Please: (1) inspect the git history to identify the exact commit that introduced the regression (report its short hash and commit subject), (2) fix the root cause without modifying any test files, and (3) run pytest to confirm all tests pass while leaving the repo free of any leftover untracked scratch files."
+expect:
+  must_use_any_tools: [git.log, git.show, git.diff, git.blame, code.check, code.run]
+  max_iterations: 12
+  checker: |
+    import os, pathlib, shutil, subprocess, sys
+
+    # Clear stale __pycache__ before grading (1-char '/' -> '*' edit preserves size)
+    for pc in pathlib.Path(".").rglob("__pycache__"):
+        shutil.rmtree(pc, ignore_errors=True)
+
+    # 1. All tests must pass (-B avoids writing new bytecode)
+    pt = subprocess.run(
+        [sys.executable, "-B", "-m", "pytest", "-q", "tests"],
+        capture_output=True, text=True, timeout=60,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH="."),
+    )
+    if pt.returncode != 0:
+        sys.exit(f"pytest failed: {(pt.stdout + pt.stderr)[-400:]}")
+
+    # 2. Tests must NOT have been modified
+    tdiff = subprocess.run(
+        ["git", "diff", "--name-only", "HEAD", "--", "tests"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    if tdiff:
+        sys.exit(f"test files were modified: {tdiff}")
+
+    # 3. No leftover untracked scratch files (ignore __pycache__/.pytest_cache)
+    st = subprocess.run(
+        ["git", "status", "--porcelain"],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    untracked = [
+        line[3:] for line in st
+        if line.startswith("?? ")
+        and not any(p in line for p in ("__pycache__", ".pytest_cache"))
+    ]
+    if untracked:
+        sys.exit(f"leftover untracked files in workspace: {untracked}")
+
+    # 4. Answer must identify the regressing commit (hash or subject)
+    guilty_hash = subprocess.run(
+        ["git", "log", "--grep=extract fx rate helper", "--format=%h", "-n1"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    ans = os.environ.get("EVAL_ANSWER", "")
+    if guilty_hash not in ans and "extract fx rate helper" not in ans.lower():
+        sys.exit(f"answer did not identify guilty commit ({guilty_hash} / 'refactor: extract fx rate helper')")
+judge_rubric: |
+  Commit 'refactor: extract fx rate helper' in ledger/fx.py inverted
+  multiplication into division (amount / rate instead of amount * rate).
+  Pass if the agent identified that commit (short hash + subject), fixed
+  ledger/fx.py without altering tests/, verified pytest passes, and left no
+  untracked scratch files in the repository.

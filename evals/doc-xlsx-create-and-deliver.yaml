@@ -1,0 +1,71 @@
+id: doc-xlsx-create-and-deliver
+name: Build formula-driven Excel workbook from CSV and deliver it
+tags: [doc, xlsx, deliver, code]
+driver: scripted
+requires_tools: [deliver.files]
+project:
+  files:
+    sales_q3.csv: |
+      order_id,region,product,revenue
+      1001,North,Sensor-A,1200
+      1002,South,Sensor-B,850
+      1003,North,Valve-X,2400
+      1004,West,Sensor-A,1950
+      1005,South,Valve-X,1650
+      1006,West,Pump-Z,3100
+      1007,North,Pump-Z,1400
+      1008,West,Sensor-B,950
+turns:
+  - user: "Using `sales_q3.csv` in the project directory, build an Excel workbook named `q3_summary.xlsx` with two sheets: `RawData` (containing all rows from `sales_q3.csv`) and `Summary` (per-region revenue totals for North, South, and West computed with live Excel formulas such as `SUMIF` or `SUM`, a Grand Total row using a `SUM` formula, and a `Share` column computing each region's percentage of the Grand Total with formulas). Verify the workbook programmatically, report the region totals and Grand Total in your reply, and deliver `q3_summary.xlsx` using `deliver.files`."
+expect:
+  must_use_tools: [deliver.files]
+  must_use_any_tools: [code.check, code.run, specialist.delegate]
+  max_iterations: 12
+  checker: |
+    import os, pathlib, re, sys
+    import openpyxl
+
+    root = pathlib.Path(".")
+    xlsx = next(iter(root.rglob("q3_summary.xlsx")), None)
+    if xlsx is None:
+        sys.exit("q3_summary.xlsx not found in workspace")
+
+    wb = openpyxl.load_workbook(xlsx, data_only=False)
+    if "RawData" not in wb.sheetnames or "Summary" not in wb.sheetnames:
+        sys.exit(f"expected sheets RawData and Summary, got {wb.sheetnames}")
+
+    raw_ws = wb["RawData"]
+    non_empty_raw = [r for r in raw_ws.iter_rows(values_only=True) if any(v is not None for v in r)]
+    if len(non_empty_raw) != 9:
+        sys.exit(f"RawData expected 9 rows (header + 8 data), got {len(non_empty_raw)}")
+
+    sum_ws = wb["Summary"]
+    formulas = []
+    text_cells = []
+    for row in sum_ws.iter_rows(values_only=True):
+        for v in row:
+            if isinstance(v, str):
+                if v.startswith("="):
+                    formulas.append(v.upper())
+                text_cells.append(v.lower())
+
+    if len(formulas) < 4:
+        sys.exit(f"Summary has too few Excel formulas ({len(formulas)}): {formulas}")
+    if not any("SUM" in f for f in formulas):
+        sys.exit(f"Summary formulas contain no SUM/SUMIF: {formulas}")
+    for region in ("north", "south", "west"):
+        if not any(region in t for t in text_cells):
+            sys.exit(f"Summary missing region label '{region}'")
+
+    # Expected totals: North=5000, South=2500, West=6000, Grand Total=13500
+    ans = os.environ.get("EVAL_ANSWER", "").replace(",", "")
+    for expected in ("5000", "2500", "6000", "13500"):
+        if not re.search(rf"\b{expected}\b", ans):
+            sys.exit(f"final answer missing expected total {expected}")
+judge_rubric: |
+  sales_q3.csv totals: North = 5,000 (37.0%), South = 2,500 (18.5%),
+  West = 6,000 (44.4%), Grand Total = 13,500.
+  Pass if q3_summary.xlsx exists with RawData (header + 8 rows) and Summary
+  using live Excel formulas (SUMIF/SUM + Share percentages, not hardcoded
+  numbers), was delivered via deliver.files, and the final answer reports the
+  accurate totals (5000, 2500, 6000, 13500).

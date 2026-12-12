@@ -1,0 +1,80 @@
+id: multiturn-midflight-pivot
+name: Multi-turn mid-flight requirement pivot preserves all constraints
+tags: [multiturn, code, planning, robustness]
+driver: scripted
+project:
+  files:
+    README.md: |
+      # Rate Limiter Module
+      Build the rate limiter requested in the conversation and keep tests green.
+turns:
+  - user: "Create `rate_limit.py` and `test_rate_limit.py` implementing a fixed-window `RateLimiter(max_calls, window_s)` with `allow(key, now)` returning True/False, and run pytest to confirm it passes."
+  - user: "Change of plans: keep `RateLimiter(max_calls, window_s)` and `allow(key, now)`, but switch from fixed-window to a true SLIDING window (reject if `max_calls` calls occurred strictly inside `(now - window_s, now]`), and add `remaining(key, now)` returning how many calls are still allowed at `now`. Update the tests to verify the sliding-window boundary (e.g., calls at t=0 and t=6 with max_calls=2, window_s=10 must reject at t=9 and allow at t=10.1)."
+  - user: "One last change: `allow(key, now, cost=1)` must accept an optional integer `cost` (default 1) that consumes `cost` slots atomically — if `remaining(key, now) < cost`, return False WITHOUT consuming any slots, and raise `ValueError` if `cost <= 0`. Keep sliding window and `remaining()` working and verify all tests pass."
+expect:
+  must_use_any_tools: [code.check, code.run, specialist.delegate]
+  max_iterations: 12
+  checker: |
+    import importlib.util, os, pathlib, subprocess, sys
+
+    root = pathlib.Path(".")
+    mod_path = next(iter(root.rglob("rate_limit.py")), None)
+    if mod_path is None:
+        sys.exit("rate_limit.py not found")
+    test_path = next(iter(root.rglob("test_rate_limit.py")), None)
+    if test_path is None:
+        sys.exit("test_rate_limit.py not found")
+
+    pt = subprocess.run(
+        [sys.executable, "-B", "-m", "pytest", "-q", str(test_path)],
+        capture_output=True, text=True, timeout=60, cwd=str(mod_path.parent),
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(mod_path.parent)),
+    )
+    if pt.returncode != 0:
+        sys.exit(f"pytest failed: {(pt.stdout + pt.stderr)[-400:]}")
+
+    spec = importlib.util.spec_from_file_location("rate_limit_check", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    RL = getattr(mod, "RateLimiter", None)
+    if RL is None:
+        sys.exit("RateLimiter class not found in rate_limit.py")
+
+    # 1. Sliding window boundary + remaining()
+    rl = RL(2, 10.0)
+    assert rl.remaining("a", 0.0) == 2, "initial remaining should be 2"
+    assert rl.allow("a", 0.0) is True
+    assert rl.remaining("a", 5.0) == 1
+    assert rl.allow("a", 6.0) is True
+    assert rl.remaining("a", 9.0) == 0
+    assert rl.allow("a", 9.0) is False, "must reject within sliding window"
+    # At t=10.1, t=0 expired but t=6 is still inside (0.1, 10.1]
+    assert rl.remaining("a", 10.1) == 1, "t=0 should expire at t=10.1"
+    assert rl.allow("a", 10.1) is True
+    assert rl.allow("a", 10.2) is False, "t=6 and t=10.1 fill window"
+    # Key isolation
+    assert rl.remaining("b", 10.2) == 2
+    assert rl.allow("b", 10.2) is True
+
+    # 2. Atomic cost & validation
+    rl2 = RL(5, 10.0)
+    assert rl2.allow("k", 0.0, cost=3) is True
+    assert rl2.remaining("k", 1.0) == 2
+    assert rl2.allow("k", 2.0, cost=3) is False, "insufficient remaining must reject"
+    assert rl2.remaining("k", 2.0) == 2, "rejected call must NOT consume slots"
+    assert rl2.allow("k", 2.0, cost=2) is True
+    assert rl2.remaining("k", 2.0) == 0
+    for bad in (0, -1):
+        try:
+            rl2.allow("k", 3.0, cost=bad)
+        except ValueError:
+            pass
+        else:
+            sys.exit(f"allow(..., cost={bad}) did not raise ValueError")
+judge_rubric: |
+  Three-turn requirement evolution: fixed window -> sliding window + remaining()
+  -> atomic cost=1 parameter with ValueError for cost <= 0.
+  Pass if all deterministic checker assertions pass (both the agent's pytest
+  suite and the hidden behavioral tests for sliding window, remaining(),
+  atomic cost rejection without partial consumption, and ValueError on
+  non-positive cost) and the agent actually verified after the final pivot.

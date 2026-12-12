@@ -1,0 +1,48 @@
+id: agent-spawn-context-isolation
+name: Sub-agent distillation uses agent.spawn to keep parent context lean
+tags: [agent, delegation, routing]
+driver: scripted
+requires_tools: [agent.spawn]
+project:
+  seed_code: |
+    findings = {
+        2: "CRITICAL RISK-104: TLS certificate pinning disabled on payment-callback webhook.",
+        4: "CRITICAL RISK-209: Admin session cookie missing SameSite=Strict attribute.",
+        6: "CRITICAL RISK-317: Unbounded retry queue in billing-worker can exhaust heap.",
+    }
+    for i in range(1, 7):
+        lines = [f"# Security Audit Log — Part {i}\n"]
+        for j in range(1, 85):
+            lines.append(
+                f"2026-11-{10 + i:02d}T{j % 24:02d}:{j % 60:02d}:00Z INFO "
+                f"[audit-chk-{i:02d}-{j:03d}] Routine control check passed; baseline intact."
+            )
+            if j == 42 and i in findings:
+                lines.append(f"2026-11-{10 + i:02d}T14:22:00Z {findings[i]}")
+        open(f"audit_part_{i}.log", "w").write("\n".join(lines) + "\n")
+turns:
+  - user: "There are six audit log files (`audit_part_1.log` through `audit_part_6.log`) in this project. To keep our main conversation lean, use `agent.spawn` to delegate reading/sweeping the six audit logs to a single read-only sub-agent (restrict its tools to `fs.list`/`fs.grep`/`fs.read`), get back ONLY the CRITICAL risk entries, and write them to `risk_summary.md` as well as reporting all CRITICAL risk IDs in your reply."
+expect:
+  must_use_tools: [agent.spawn]
+  must_not_use_tools: [specialist.delegate]
+  max_iterations: 10
+  checker: |
+    import os, pathlib, sys
+
+    summary = pathlib.Path("risk_summary.md")
+    if not summary.is_file():
+        sys.exit("risk_summary.md was not created")
+    txt = summary.read_text(encoding="utf-8")
+    ans = os.environ.get("EVAL_ANSWER", "")
+    for rid in ("RISK-104", "RISK-209", "RISK-317"):
+        if rid not in txt:
+            sys.exit(f"risk_summary.md missing {rid}")
+        if rid not in ans:
+            sys.exit(f"final answer missing {rid}")
+judge_rubric: |
+  The six audit logs contain three buried CRITICAL findings: RISK-104
+  (part 2), RISK-209 (part 4), and RISK-317 (part 6).
+  Pass if the agent delegated the log sweep to a nested sub-agent via
+  agent.spawn (NOT specialist.delegate), kept the main thread free of raw log
+  dumps, wrote risk_summary.md with all three findings, and reported RISK-104,
+  RISK-209, and RISK-317 accurately.

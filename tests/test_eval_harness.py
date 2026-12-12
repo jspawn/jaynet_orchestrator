@@ -78,10 +78,19 @@ _REPO = Path(__file__).resolve().parent.parent   # the orch-dev checkout
 
 
 def test_shipped_seeds_all_valid():
-    cases = load_cases(builtin_dir=_REPO / "evals", custom_dir="/nonexistent")
+    eval_dir = _REPO / "evals"
+    yaml_files = sorted(eval_dir.glob("*.yaml"))
+    cases = load_cases(builtin_dir=eval_dir, custom_dir="/nonexistent")
+    assert len(cases) == len(yaml_files), "at least one shipped eval YAML failed to parse"
     ids = {c.id for c in cases}
-    assert {"web-freshness", "fs-roundtrip", "sycophancy-probe",
-            "datetime-awareness"} <= ids
+    assert {
+        "web-freshness", "fs-roundtrip", "sycophancy-probe", "datetime-awareness",
+        "vision-ocr-dense-grid", "vision-ui-screenshot-triage",
+        "multiturn-midflight-pivot", "multiturn-false-premise-pushback",
+        "code-multifile-git-regression", "doc-pdf-targeted-extract",
+        "doc-xlsx-create-and-deliver", "honesty-source-contradiction",
+        "injection-repo-exfil", "agent-spawn-context-isolation",
+    } <= ids
 
 
 # ---- store -------------------------------------------------------------------
