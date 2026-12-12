@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.63.7 — 2026-12-12
+
+- **Python 3.14 `requirements-litellm.lock` fix (`requirements-litellm.lock`):**
+  - Re-pinned `requirements-litellm.lock` directly from the working Python 3.14
+    `litellmenv` (`litellm==1.113.3`, `meteorjson==3.13.0`), dropping the
+    Python 3.13-only `backports-zstd==1.8.1` wheel that fails to build on
+    Python 3.14.
+
 ## 1.63.6 — 2026-12-12
 
 - **LiteLLM proxy security bump (`requirements-litellm.txt`, `requirements-litellm.lock`):**
