@@ -8,8 +8,8 @@
 # a DB: LiteLLM imports it in the auth error handler, and a missing API key
 # otherwise becomes a 500 instead of a 401. Do not add the full DB extra.
 #
-# Python 3.14 is validated with the 1.110.2 pin.
+# Python 3.14 is validated with the 1.113.3 pin.
 # After a working install, re-pin exact versions:
 #   uv pip freeze > requirements-litellm.lock
-litellm[proxy]==1.110.2
+litellm[proxy]==1.113.3
 prisma>=0.11,<1
