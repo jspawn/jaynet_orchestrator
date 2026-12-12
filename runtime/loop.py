@@ -1871,11 +1871,11 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             break
                     plans.append(plan)
 
-                # Execute approved calls — concurrently if enabled and >1 pending.
+                # Execute approved calls — concurrently if enabled and >1 pending,
+                # except when any call mutates live GPU/model-server state.
                 pending = [p for p in plans if p["result"] is None]
-                _pt = eff_parallel
-                parallel = bool(_pt.get("enabled")) if isinstance(_pt, dict) else bool(_pt)
-                if parallel and len(pending) > 1:
+                parallel = _can_run_parallel(eff_parallel, pending)
+                if parallel:
                     gathered = await asyncio.gather(
                         *[self._execute_tool(p["name"], p["args"], ctx) for p in pending],
                         return_exceptions=True)
@@ -3565,3 +3565,22 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if not a or not b:
             return 0.0
         return len(a & b) / len(a | b)
+
+
+# Tools that mutate live GPU / model-server state (evict brain, swap models,
+# start/stop model or TTS/image servers). Running them concurrently with sibling
+# calls in the same turn can evict the brain out from under a parallel
+# agent.fanout/chain.run or OOM an incoming swap with a concurrent GPU load.
+_GPU_EXCLUSIVE_TOOLS = frozenset({
+    "specialist.delegate", "code.delegate",
+    "model.use", "serve.start", "serve.stop",
+    "image.generate", "audio.speak",
+})
+
+
+def _can_run_parallel(eff_parallel: object, pending: list[dict]) -> bool:
+    enabled = (bool(eff_parallel.get("enabled"))
+               if isinstance(eff_parallel, dict) else bool(eff_parallel))
+    if not enabled or len(pending) <= 1:
+        return False
+    return not any(p.get("name") in _GPU_EXCLUSIVE_TOOLS for p in pending)

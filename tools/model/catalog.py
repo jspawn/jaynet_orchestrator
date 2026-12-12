@@ -1001,6 +1001,11 @@ async def plan_eviction(ctx: ToolContext, p: dict,
     return records
 
 
+async def _maybe_release_gpu_daemons(swap: object, cards: list[str]) -> None:
+    if swap and cards:
+        await S.release_gpu_daemons()
+
+
 async def evict_records(ctx: ToolContext, records: list[dict]) -> tuple[list[dict], list[str]]:
     """Execute an eviction plan. Returns (stopped_records, failure_notes) —
     on any failure the caller must NOT proceed to load (a half-freed card
@@ -1385,6 +1390,7 @@ class ModelUse(Tool):
         gpu = p.get("gpu")
         gpu = str(cfg.get("default_gpu", "1")) if gpu is None else str(gpu)
         cards = [g for g in str(gpu).split(",") if g]
+        await _maybe_release_gpu_daemons(args.get("swap"), cards)
         # Measured truth beats the hand estimate (preset-measured
         # scheduling): total need comes from need_shares when available.
         shares = need_shares(ctx, p)

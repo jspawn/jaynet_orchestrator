@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shlex
@@ -21,6 +22,7 @@ import signal
 import socket
 import subprocess
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,6 +30,8 @@ import httpx
 
 from runtime.env import env as _env
 from runtime.tool_base import scrub_env
+
+log = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
@@ -482,3 +486,29 @@ async def litellm_deregister(admin_base: str, key: str, model_id: str) -> bool:
             return r.status_code < 300
         except httpx.HTTPError:
             return False
+
+
+# ----------------------------- lazy GPU sidecars ------------------------------
+
+_GPU_RELEASERS: dict[str, Callable[[], Awaitable[bool | None]]] = {}
+
+
+def register_gpu_releaser(
+    name: str, fn: Callable[[], Awaitable[bool | None]],
+) -> None:
+    """Register an async callback that tears down a lazy warm GPU sidecar
+    (e.g. omnivoice tts-server) before a model swap claims the GPUs."""
+    _GPU_RELEASERS[str(name)] = fn
+
+
+async def release_gpu_daemons() -> list[str]:
+    """Best-effort: stop every registered warm GPU sidecar so tight full-card
+    swaps (e.g. 397B Saber TP2) never OOM on an idle sidecar's VRAM."""
+    released: list[str] = []
+    for name, fn in list(_GPU_RELEASERS.items()):
+        try:
+            if await fn():
+                released.append(name)
+        except Exception:
+            log.debug("gpu releaser %s failed", name, exc_info=True)
+    return released

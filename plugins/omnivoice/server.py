@@ -300,5 +300,20 @@ class TtsServer:
             log.info("keep-warm expired — tts-server down")
             await self.down()
 
+    async def release(self) -> bool:
+        """Stop an idle warm tts-server so GPU model swaps get full VRAM."""
+        async with self._lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self.proc = None
+                return False
+            log.info("releasing warm tts-server for GPU swap")
+            await self.down()
+            return True
+
 
 SERVER = TtsServer()
+try:
+    from runtime import serving as _serving
+    _serving.register_gpu_releaser("omnivoice", SERVER.release)
+except Exception:
+    log.debug("gpu releaser registration skipped", exc_info=True)
