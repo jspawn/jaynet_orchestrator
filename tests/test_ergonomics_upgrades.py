@@ -56,19 +56,23 @@ def test_workspace_edit_auto_approval_confines_strictly_to_work_root(tmp_path):
     assert matches_auto_approval("llm.call", {"model": "claude"}, ctx, cfg) is None
 
 
-def test_command_prefix_auto_approval_rejects_metacharacters():
+def test_command_prefix_auto_approval_rejects_metacharacters(tmp_path, monkeypatch):
     cfg = {
         "confirmation": {
             "enabled": True,
             "allow_command_prefixes": ["pytest", "ruff check", "git diff"],
         }
     }
-    ctx = ToolContext(request_id="r2", config=cfg, budget=None)
+    ctx = ToolContext(request_id="r2", config=cfg, budget=None, work_root=str(tmp_path))
+    monkeypatch.setattr("tools.code.run.sandbox_missing", lambda prefix: None)
 
     # Clean single commands match token-for-token
     assert matches_auto_approval("code.run", {"command": "pytest tests/ -q"}, ctx, cfg) == "command_prefix:pytest"
     assert matches_auto_approval("ops.run", {"command": "ruff check runtime"}, ctx, cfg) == "command_prefix:ruff check"
-    assert matches_auto_approval("test.run", {"command": "git diff --stat"}, ctx, cfg) == "command_prefix:git diff"
+    assert matches_auto_approval("test.run", {"command": "git diff --stat"}, ctx, cfg) is None
+    for field in ({"env": {"LANG": "C"}}, {"network": True}, {"cwd": str(tmp_path.parent)}):
+        assert matches_auto_approval("code.run", {"command": "pytest", **field}, ctx) is None
+    assert matches_auto_approval("ops.run", {"command": "git diff $FILE"}, ctx) is None
 
     # Prefix boundary: "pytest-evil" must NOT match "pytest"
     assert matches_auto_approval("code.run", {"command": "pytest-evil"}, ctx, cfg) is None
@@ -84,6 +88,9 @@ def test_command_prefix_auto_approval_rejects_metacharacters():
         "pytest &",
     ):
         assert matches_auto_approval("code.run", {"command": bad}, ctx, cfg) is None, bad
+
+    cfg["tools"] = {"code": {"run": {"sandbox_prefix": []}}}
+    assert matches_auto_approval("code.run", {"command": "pytest"}, ctx) is None
 
     # Non-shell code.run (language=python) is never matched by shell prefixes
     assert matches_auto_approval("code.run", {"command": "pytest", "language": "python"}, ctx, cfg) is None
@@ -196,3 +203,28 @@ def test_deliver_finished_jobs_injects_notification_and_pops_watched(tmp_path):
     assert rs.messages[0]["role"] == "system"
     assert "build succeeded" in rs.messages[0]["content"]
     assert 0 in rs.private_taint
+
+
+def test_patch_approval_uses_effective_paths(tmp_path):
+    ws = tmp_path / "project"
+    ws.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (ws / "linked").symlink_to(other, target_is_directory=True)
+    ctx = ToolContext(request_id="patch", budget=None, work_root=str(ws),
+                      extra_roots=[str(other)],
+                      config={"confirmation": {"auto_approve_workspace_edits": True}})
+
+    def approval(diff, strip=1):
+        return matches_auto_approval("code.patch", {"diff": diff, "strip": strip}, ctx)
+
+    assert approval("--- note\n+++ note\n@@ -1 +1 @@\n-a\n+b\n", 0)
+    assert approval("--- a/src/note\n+++ b/src/note\n", 2)
+    assert not approval("--- a/src/linked/item\n+++ b/src/linked/item\n", 2)
+    assert not approval("--- linked/item\n+++ linked/item\n", 0)
+    for kind in ("rename", "copy"):
+        assert not approval(f"{kind} from note\n{kind} to linked/item\n")
+        assert approval(f"{kind} from note\n{kind} to new-note\n")
+    assert not approval("new file mode 120000\n--- /dev/null\n+++ b/note\n")
+    assert not approval("--- a/note\n+++ b/note\n", -1)
+    assert approval("--- a/note\n+++ b/note\n@@ -1 +1 @@\n--- old text\n+++ new text\n")

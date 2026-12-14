@@ -5,7 +5,7 @@ Reduces interactive approval fatigue without weakening privacy or host safety:
   `fs.edit`, and `code.patch` ONLY when every touched path resolves strictly
   inside the run's `ctx.work_root` (no `..` or symlink escape).
 - `confirmation.allow_command_prefixes`: auto-approves simple, single-command
-  shell calls (`code.run`, `test.run`, `ops.run`) whose leading `shlex` tokens
+  shell calls (sandboxed `code.run`, `ops.run`) whose leading `shlex` tokens
   match an allowlisted prefix (e.g. `"pytest"`, `"ruff check"`, `"git diff"`),
   ONLY when the command contains zero shell metacharacters, chaining, pipes,
   redirections, or command substitutions.
@@ -21,11 +21,10 @@ from pathlib import Path
 from typing import Any
 
 _WORKSPACE_EDIT_TOOLS = frozenset({"fs.write", "fs.edit", "code.patch"})
-_COMMAND_TOOLS = frozenset({"code.run", "test.run", "ops.run"})
+_COMMAND_TOOLS = frozenset({"code.run", "ops.run"})
 # Any shell chaining, piping, redirection, subshell, or multiline construct
 # disqualifies a command from prefix auto-approval (fail-closed).
-_SHELL_META_RE = re.compile(r"[;&|`><\n\r]|\$\(")
-_DIFF_HEADER_RE = re.compile(r"^(?:---|\+\+\+)\s+(.+)$")
+_SHELL_META_RE = re.compile(r"[;&|`><\n\r$]")
 
 
 def _within_root(root: Path, candidate: str) -> bool:
@@ -42,29 +41,42 @@ def _within_root(root: Path, candidate: str) -> bool:
 
 
 def _patch_paths_within_root(root: Path, args: dict[str, Any]) -> bool:
-    base_raw = str(args.get("base_dir") or ".").strip() or "."
-    if not _within_root(root, base_raw):
-        return False
-    base = (root / base_raw).resolve() if not Path(base_raw).is_absolute() else Path(base_raw).resolve()
-    diff = args.get("diff")
-    if not isinstance(diff, str) or not diff.strip():
-        return False
-    touched: list[str] = []
-    for line in diff.splitlines():
-        m = _DIFF_HEADER_RE.match(line)
-        if not m:
-            continue
-        target = m.group(1).split("\t", 1)[0].strip()
-        if target == "/dev/null":
-            continue
-        if target.startswith(("a/", "b/")):
-            target = target[2:]
-        if not target or ".." in Path(target).parts:
+    from tools.code.patch import patch_inputs
+
+    try:
+        base = (root / Path(args.get("base_dir") or ".").expanduser()).resolve(strict=True)
+        if not base.is_dir() or not base.is_relative_to(root):
             return False
-        touched.append(target)
-    if not touched:
+        _, _, targets = patch_inputs(args)
+        for target in targets:
+            if ".." in Path(target).parts:
+                return False
+            current = base
+            for part in Path(target).parts:
+                current = current / part
+                if not current.resolve().is_relative_to(root):
+                    return False
+            if current.resolve() == root:
+                return False
+        return bool(targets)
+    except (TypeError, ValueError, RuntimeError, OSError):
         return False
-    return all(_within_root(root, str(base / t)) for t in touched)
+
+
+def _eligible_shell(args: dict, ctx: Any) -> bool:
+    """A command prefix cannot waive a host fallback confirmation."""
+    from tools.code.run import CodeRun, _resolve_cwd
+
+    if args.get("env") or args.get("network") or not getattr(ctx, "work_root", None):
+        return False
+    if (args.get("language") or "bash") not in ("bash", "sh"):
+        return False
+    try:
+        root = Path(ctx.work_root).expanduser().resolve(strict=True)
+        return (_resolve_cwd(ctx, args.get("cwd")).is_relative_to(root)
+                and not CodeRun().needs_confirmation(args, ctx))
+    except (TypeError, ValueError, RuntimeError, OSError):
+        return False
 
 
 def _match_command_prefix(command: str, prefixes: list[str]) -> str | None:
@@ -116,10 +128,8 @@ def matches_auto_approval(
 
     prefixes = conf.get("allow_command_prefixes") or []
     if tool_name in _COMMAND_TOOLS and isinstance(prefixes, list) and prefixes:
-        if tool_name == "code.run":
-            lang = str(args.get("language") or "bash").strip().lower()
-            if lang not in ("bash", "sh"):
-                return None
+        if tool_name == "code.run" and not _eligible_shell(args, ctx):
+            return None
         cmd = args.get("command")
         if isinstance(cmd, str):
             matched = _match_command_prefix(cmd, prefixes)

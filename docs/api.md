@@ -250,6 +250,11 @@ with an alias, and each of the user's personal personas as `persona:<name>`.
   SSE frames ending with `finish_reason: "stop"` and `data: [DONE]`. If a run
   fails mid-stream, emits `data: {"error": ...}` and closes without claiming
   `finish_reason: "stop"` or `[DONE]`.
+- **Unverified answers.** A retained, nonempty answer with run status
+  `unverified` is a completion. The top-level extension `jaynet_status`
+  is set to `"unverified"` on the sync response or the final stop chunk.
+  Treat this as a caution about verification. An empty unverified result
+  still uses the error path.
 - Optional sampling overrides: `temperature`, `top_p`, `seed`. Per-user budgets,
   custom instructions, privacy taint, and tool policies apply identically to
   web runs.

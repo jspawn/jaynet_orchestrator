@@ -539,7 +539,7 @@ class TaskStateGuard(PreTurnGuard):
             return None
         task.last_snapshot = task.observed
         task.snapshots += 1
-        note = task.summary(rs)
+        note = task.summary(rs, has_advice=bool(advice))
         task.pending = ""
         if advice:
             note += "\n" + advice

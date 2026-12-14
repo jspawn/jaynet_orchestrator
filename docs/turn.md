@@ -79,7 +79,8 @@ With `agent.output_spec_gate` and `agent.output_validation` enabled, the runtime
 keeps explicit output constraints separately from editable todos. It checks
 a narrow set of direct instructions for JSON syntax, spelling numbers out
 and decimal places on a single numeric answer. For the latter two checks,
-a separate `FINAL ANSWER` line scopes validation to the value. Explanations
+a separate `FINAL ANSWER` line, including Markdown headings and emphasis,
+scopes validation to the value. Explanations
 may still contain figures. Scale requests remain reminders because a bare
 number gives no reliable evidence of its units.
 
@@ -88,7 +89,8 @@ budget. If the returned answer still fails at normal completion, the runtime
 keeps the answer, sets status to `unverified`, and reports the reason.
 The `output_validation` event carries `issue` and `retry`. Existing tool
 verification results remain separate. This check cannot establish factual
-correctness or determine whether a title is complete.
+correctness or determine whether a title is complete. An automatic architect
+response bypasses the parent correction loop and its terminal format check.
 
 ### Progress snapshots
 

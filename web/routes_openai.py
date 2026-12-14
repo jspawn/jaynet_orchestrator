@@ -126,15 +126,24 @@ def _error_sse(message: str, code: str = "server_error") -> str:
 
 
 def _chunk_sse(cid: str, created: int, model: str, delta: dict,
-               finish_reason: str | None = None) -> str:
+               finish_reason: str | None = None, *, unverified: bool = False) -> str:
     payload = {
         "id": cid,
         "object": "chat.completion.chunk",
+        **({"jaynet_status": "unverified"} if unverified else {}),
         "created": created,
         "model": model,
         "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
     }
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _completion_answer(result: dict) -> tuple[str, str, bool]:
+    """Keep usable unverified text and distinguish it from failed runs."""
+    status = str(result.get("status") or "ok")
+    answer = str(result.get("answer") or "")
+    usable = status == "ok" or (status == "unverified" and bool(answer.strip()))
+    return status, answer, usable
 
 
 async def _sync_openai_completion(task, run_id: str, cid: str, created: int,
@@ -147,19 +156,19 @@ async def _sync_openai_completion(task, run_id: str, cid: str, created: int,
         return _openai_error_response(
             500, f"agent run failed (run_id: {run_id})",
             err_type="server_error", code="run_failed")
-    status = str((result or {}).get("status") or "ok")
-    if status != "ok":
+    status, answer, usable = _completion_answer(result or {})
+    if not usable:
         err_msg = str((result or {}).get("error") or f"run ended with status '{status}'")
         http_code = 429 if "budget" in status else 500
         return _openai_error_response(
             http_code, err_msg, err_type="server_error", code=status)
-    answer = str((result or {}).get("answer") or "")
     tk = (result or {}).get("tokens") or {}
     ptok = int(tk.get("prompt") or 0)
     ctok = int(tk.get("completion") or 0)
     return {
         "id": cid,
         "object": "chat.completion",
+        **({"jaynet_status": status} if status == "unverified" else {}),
         "created": created,
         "model": model_name,
         "choices": [{
@@ -175,34 +184,26 @@ async def _sync_openai_completion(task, run_id: str, cid: str, created: int,
     }
 
 
-def _done_task_outcome(task, run_id: str) -> tuple[str | None, tuple[str, str] | None]:
-    """Return (answer, failed_err) for an already-completed asyncio.Task."""
+def _done_task_result(task, run_id: str) -> dict:
+    """Use the same terminal payload path if the stream missed run_finish."""
     if task.cancelled():
-        return None, ("run cancelled", "cancelled")
+        return {"status": "cancelled", "error": "run cancelled"}
     exc = task.exception()
     if exc is not None:
         log.error("OpenAI /v1 streamed run %s failed unexpectedly", run_id,
                   exc_info=(type(exc), exc, exc.__traceback__))
-        return None, (f"agent run failed (run_id: {run_id})", "run_failed")
-    res = task.result()
-    st = str((res or {}).get("status") or "ok")
-    if st != "ok":
-        return None, (str((res or {}).get("error") or f"run ended with status '{st}'"), st)
-    return str((res or {}).get("answer") or ""), None
+        return {"status": "run_failed", "error": f"agent run failed (run_id: {run_id})"}
+    return task.result() or {}
 
 
 async def _stream_openai_sse(bus, run_id: str, task, cid: str, created: int, model_name: str):
     q = bus.subscribe(run_id)
     sent_any = False
-    failed_err: tuple[str, str] | None = None
     try:
         yield _chunk_sse(cid, created, model_name, {"role": "assistant"})
         while True:
             if task.done() and q.empty():
-                ans, failed_err = _done_task_outcome(task, run_id)
-                if failed_err is None and not sent_any and ans:
-                    sent_any = True
-                    yield _chunk_sse(cid, created, model_name, {"content": ans})
+                terminal = _done_task_result(task, run_id)
                 break
             try:
                 ev = await asyncio.wait_for(q.get(), timeout=0.5)
@@ -216,20 +217,16 @@ async def _stream_openai_sse(bus, run_id: str, task, cid: str, created: int, mod
                     sent_any = True
                     yield _chunk_sse(cid, created, model_name, {"content": txt})
             elif etype == "run_finish":
-                st = str(data.get("status") or "ok")
-                if st != "ok":
-                    failed_err = (
-                        str(data.get("error") or f"run ended with status '{st}'"), st)
-                elif not sent_any:
-                    ans = str(data.get("answer") or "")
-                    if ans:
-                        sent_any = True
-                        yield _chunk_sse(cid, created, model_name, {"content": ans})
+                terminal = data
                 break
-        if failed_err is not None:
-            yield _error_sse(failed_err[0], failed_err[1])
+        status, answer, usable = _completion_answer(terminal)
+        if not usable:
+            yield _error_sse(str(terminal.get("error") or f"run ended with status '{status}'"), status)
         else:
-            yield _chunk_sse(cid, created, model_name, {}, finish_reason="stop")
+            if not sent_any and answer:
+                yield _chunk_sse(cid, created, model_name, {"content": answer})
+            yield _chunk_sse(cid, created, model_name, {}, finish_reason="stop",
+                             unverified=status == "unverified")
             yield "data: [DONE]\n\n"
     finally:
         bus.unsubscribe(run_id, q)

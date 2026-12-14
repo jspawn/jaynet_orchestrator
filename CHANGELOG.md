@@ -5,6 +5,24 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.65.1 — 2026-12-14
+
+- **Confirmation policy.** Command prefixes no longer waive confirmation for
+  `test.run` or an unsandboxed `code.run` fallback. Shell environment overrides,
+  network requests, expansion and out-of-workspace working directories require
+  the normal approval path. Patch approval and execution now share the same
+  normalized target list, including strip levels, rename and copy targets.
+- **Output rules.** Preserve decimal literals in instructions, recognize
+  Markdown final-answer labels and wrapped numbers, and skip ambiguous
+  subject clauses and conditional formatting requests. Architect-owned
+  answers skip parent validation when no correction turn is available.
+- **OpenAI API.** A nonempty unverified completion keeps its text and carries
+  `jaynet_status` set to `unverified`. Streams finish normally with the marker
+  on the stop chunk. Failures and empty unverified responses remain errors.
+- **Progress feedback.** Record nonzero check exits, preserve periodic
+  reminders when stall advice is disabled, and show task snapshots and
+  output validation reasons in the chat timeline.
+
 ## 1.65.0 — 2026-12-14
 
 - **Final answer validation.** The agent retains explicit output constraints

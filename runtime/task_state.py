@@ -17,6 +17,31 @@ def _reject_constant(value: str) -> None:
     raise ValueError(value)
 
 
+_DECIMAL_RULE = re.compile(
+    r"(?:round|give|report|format|return|answer)"
+    r"(?: (?:it|(?:the |your )?(?:final )?(?:answer|result|value|number|measurement)"
+    r"|[+-]?\d+(?:\.\d+)?))?(?: rounded)? to (\d{1,2}) decimal places?\b")
+_QUALIFIER = re.compile(r"\b(?:if|when|unless|except|otherwise|where|that|which)\b")
+_TITLE_PRESENCE = re.compile(r" if (?:present|there are (?:some|any)) in the title$")
+_FINAL_LABEL = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?"
+    r"(?:(?P<mark>\*{1,2}|_{1,2}|`)[ \t]*final answer[ \t]*"
+    r"(?::[ \t]*(?P=mark)|(?P=mark)[ \t]*:)|final answer[ \t]*:)")
+
+
+def _answer_value(answer: str) -> str:
+    """Scope checks to the last labelled value and unwrap balanced Markdown."""
+    start = 0
+    for label in _FINAL_LABEL.finditer(answer):
+        start = label.end()
+    value = answer[start:].strip()
+    if "\n" not in value:
+        for mark in ("**", "__", "*", "_", "`"):
+            if len(value) > 2 * len(mark) and value.startswith(mark) and value.endswith(mark):
+                value = value[len(mark):-len(mark)].strip()
+    return value
+
+
 @dataclass(frozen=True)
 class OutputSpec:
     words: bool = False
@@ -26,25 +51,27 @@ class OutputSpec:
 
     @classmethod
     def parse(cls, request: str) -> OutputSpec:
+        if not isinstance(request, str) or not request.strip():
+            return cls()
         text = strip_harness_framing(request).lower()
         # Only direct instructions. A conditional formatting clause or a
         # description of what a program should return isn't an answer contract.
         instructions = [
             " ".join(part.split()).removeprefix("please ")
-            for part in re.split(r"[.!?;\n]+", text)
+            for part in re.split(r"[.!?]+(?=\s|$)|[;\n]+", text)
         ]
         words = any(re.match(
             r"(?:(?:write|express|give|spell|render) (?:all |the )?"
             r"(?:numbers?|digits?) in (?:words|plain text)|"
             r"spell out (?:all |the )?(?:numbers?|digits?))\b", line)
-                    for line in instructions)
+                    for line in instructions
+                    if not _QUALIFIER.search(_TITLE_PRESENCE.sub("", line)))
         structured = any(re.fullmatch(
             r"(?:output|respond|reply|return|answer) (?:only )?"
             r"(?:(?:as|in|with) )?(?:valid )?json(?: only)?", line)
                          for line in instructions)
-        places = next((m for line in instructions if (m := re.match(
-            r"(?:round|give|report|format|return|answer)\b.*?\bto (\d{1,2}) decimal places?\b",
-            line))), None)
+        places = next((m for line in instructions
+                       if not _QUALIFIER.search(line) and (m := _DECIMAL_RULE.match(line))), None)
         scale = re.search(r"\bhow many (hundred|thousand|million|billion)s?\b", text)
         return cls(words, structured, int(places[1]) if places else None,
                    scale[1] if scale else "")
@@ -69,7 +96,7 @@ class OutputSpec:
                 return "Return a single valid JSON value without fences or prose."
             return ""
         # Evaluate an explicitly labelled answer apart from its explanation.
-        value = re.split(r"(?im)^\s*final answer\s*:\s*", answer)[-1].strip()
+        value = _answer_value(answer)
         if not value:
             return "Supply the requested final value after the answer label."
         if self.words and re.search(r"\d", value):
@@ -87,6 +114,11 @@ def _digest(value: str) -> bytes:
     return hashlib.blake2s(normalized.encode(errors="replace"), digest_size=12).digest()
 
 
+def _check_failed(name: str, data) -> bool:
+    return (name == "code.check" and isinstance(data, dict)
+            and (data.get("ok") is False or data.get("exit_code") not in (None, 0)))
+
+
 def _signals(name: str, result) -> list[str] | None:
     """None means no observation. An empty list means no usable evidence."""
     data = result.result
@@ -96,8 +128,6 @@ def _signals(name: str, result) -> list[str] | None:
     if not isinstance(data, dict):
         return None
     if name == "code.check":
-        if data.get("ok") is False or data.get("exit_code") not in (None, 0):
-            return None  # failure guards own failed commands
         return [str(data.get(k) or "") for k in ("stdout", "stderr")]
     if name in ("web.fetch", "web.request"):
         if data.get("thin") or (isinstance(data.get("status_code"), int)
@@ -145,7 +175,7 @@ class TaskState:
             name = plan["name"]
             if plan.get("blocked"):
                 continue
-            if result.status != "ok":
+            if result.status != "ok" or _check_failed(name, result.result):
                 if name in ("web.search", "web.fetch", "web.request", "code.check"):
                     self.last_failure = name, turn
                 continue
@@ -156,6 +186,8 @@ class TaskState:
             signals = _signals(name, result)
             if signals is None:
                 continue
+            if self.last_failure and self.last_failure[0] == name:
+                self.last_failure = None
             observed = True
             for value in signals:
                 if not value.strip():
@@ -177,7 +209,7 @@ class TaskState:
             self.stagnant += 1
         self.pending = _ADVICE.get(self.stagnant, "")
 
-    def summary(self, rs) -> str:
+    def summary(self, rs, *, has_advice: bool = False) -> str:
         parts = ["[Task snapshot]", f"Evidence turns {self.observed}, "
                  f"consecutive without new results {self.stagnant}."]
         if self.recent:
@@ -198,6 +230,6 @@ class TaskState:
                      f"files touched {len(rs.files_touched)}.")
         if labels := self.spec.labels():
             parts.append("Output — " + ", ".join(labels) + ".")
-        if not self.pending and self.observed >= 8:
+        if not has_advice and self.observed >= 8:
             parts.append("Check what remains unresolved against the request before collecting more.")
         return "\n".join(parts)

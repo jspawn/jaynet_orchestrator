@@ -182,3 +182,13 @@ def test_real_loop_direct_mode_stays_direct_but_not_for_risk():
     out = asyncio.run(rt.run("deploy to production now"))
     assert out["answer"] == "planned and verified" and not seen
     assert risky_architect.args[0]["execute"] is False
+
+
+def test_architect_owned_answer_skips_parent_output_validation():
+    architect = _ArchitectTool()
+    rt, seen = _runtime(_Registry(["fs.write"], real={"architect": architect}), [])
+    rt.config["architect"] = {"mode": "auto", "threshold": 4}
+    rt.skills = {}
+    out = asyncio.run(rt.run("Design and implement a new feature. Return as valid JSON."))
+    assert out["status"] == "ok" and out["answer"] == "planned and verified"
+    assert architect.args and not seen

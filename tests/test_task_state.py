@@ -104,3 +104,61 @@ def test_snapshot_tracks_live_plan_without_echoing_titles():
     text = t.summary(SimpleNamespace(todo_list=todo, files_touched=set()))
     assert "Plan 1/2 closed. Remaining IDs 2." in text
     assert "sensitive note" not in text
+
+
+@pytest.mark.parametrize("text,n", [
+    ("Round 7.2 to 2 decimal places.", 2),
+    ("Format 3.14159 to 2 decimal places.", 2),
+    ("Give 0.5 to 3 decimal places.", 3),
+    ("Round the final result to 0 decimal places.", 0),
+    ("Report the answer rounded to 3 decimal places.", 3),
+])
+def test_direct_precision(text, n):
+    assert OutputSpec.parse(text).decimals == n
+
+
+@pytest.mark.parametrize("label", ["**FINAL ANSWER:**", "## Final answer:",
+                                   "__Final answer__:", "### *Final Answer:*"])
+def test_markdown_final_value(label):
+    assert not OutputSpec(words=True).violation(f"Found 12.\n{label} Forty-two")
+    for mark in ("**", "_", "`"):
+        assert OutputSpec(decimals=2).violation(f"3 rows.\n{label} {mark}7.2{mark}")
+        assert not OutputSpec(decimals=2).violation(f"{label} {mark}7.20{mark}")
+
+
+@pytest.mark.parametrize("prompt", [
+    None, 42, [], " ", "Give the count of columns rounded to 2 decimal places.",
+    "Return the line number where prices are rounded to 2 decimal places.",
+    "Round to 2 decimal places if fractional, otherwise return an integer.",
+    "Write numbers in words if the count is under 10.",
+    "Write numbers in words except for years.",
+])
+def test_no_direct_contract(prompt):
+    assert OutputSpec.parse(prompt) == OutputSpec()
+
+
+def test_preserve_title_instruction():
+    spec = OutputSpec.parse("Write the numbers in plain text if there are some in the title.")
+    assert spec.violation("500 Skies")
+
+
+@pytest.mark.parametrize("data", [{"exit_code": 1}, {"ok": False}])
+def test_check_failure_and_recovery(data):
+    task = TaskState(enabled=True)
+    task.observe([plan("code.check", data)], 2)
+    assert task.last_failure == ("code.check", 2) and not task.observed
+    task.observe([plan("code.check", {"exit_code": 0})], 3)
+    assert task.last_failure is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled,after", [(False, 2), (True, 0)])
+async def test_disabled_stall_preserves_periodic_summary(enabled, after):
+    task = TaskState(enabled=True)
+    rs = SimpleNamespace(task=task, wrap_up=False, todo_list=TodoList(), files_touched=set())
+    guard = TaskStateGuard(SimpleNamespace(stall_enabled=enabled, stall_after=after))
+    for i in range(8):
+        task.observe([plan("web.fetch", {"thin": True})], i)
+    action = await guard.check(rs)
+    assert "Check what remains unresolved" in action.message
+    assert not action.events[0][1]["advice"]

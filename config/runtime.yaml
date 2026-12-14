@@ -968,7 +968,8 @@ confirmation:
   # (never bypasses privacy gates or paths outside work_root).
   auto_approve_workspace_edits: false
   # Prefix-matched auto-approval for single, metacharacter-free shell commands
-  # on code.run / test.run / ops.run (e.g. ["pytest", "ruff check", "git diff"]).
+  # on ops.run and sandboxed code.run. Never waives a host fallback prompt
+  # or applies to test.run. Example prefixes include "ruff check" and "git diff".
   # Any chaining, pipes, redirections, or $(...) substitutions are rejected.
   allow_command_prefixes: []
 

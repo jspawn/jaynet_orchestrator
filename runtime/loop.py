@@ -1698,6 +1698,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 ctx=ctx, rs=rs, emit=emit,
                 confirmation_gate=next(
                     (g for g in dispatch_gates if g.name == "confirmation"), None))
+            # An architect-owned answer bypasses the parent's correction loop.
+            rs.task.validate &= not auto_handled
             await prefetch_recall(
                 self, rs, ctx,
                 query=raw_recall_query(_ro.get("recall_query"), user_message),
@@ -2389,7 +2391,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if _is_chat_mode(st.run_overrides):
             return
         rs.task.enabled = depth == 0 and bool(st.agent_cfg.get("task_state", True))
-        if depth == 0 and st.output_spec_gate:
+        if depth == 0 and st.output_spec_gate and isinstance(user_message, str):
             rs.task.spec = OutputSpec.parse(user_message)
         _goal_criterion = (st.run_overrides.get("goal") or {}).get("criterion")
         if _goal_criterion:

@@ -129,6 +129,21 @@ async def _git_apply(base: Path, diff_path: Path, *flags: str) -> tuple[int, str
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+def patch_inputs(args: dict) -> tuple[str, int, list[str]]:
+    """Share the normalized diff and effective target paths with confirmation."""
+    diff = args.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        raise ValueError("empty diff")
+    if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 0*12[0-7]{4}[ \t]*\r?$", diff):
+        raise ValueError("symlink modes are not allowed in patches")
+    raw = args.get("strip", 1)
+    if not isinstance(raw, (int, str)) or not str(raw).isascii() or not str(raw).isdigit():
+        raise ValueError("strip must be a non-negative integer")
+    strip = int(raw)
+    diff = _normalize_blank_context(diff)
+    return diff, strip, _targets(diff, strip)
+
+
 class CodePatch(Tool):
     name = "code.patch"
     description = (
@@ -172,20 +187,9 @@ class CodePatch(Tool):
         except (PermissionError, FileNotFoundError) as e:
             return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
 
-        diff = args["diff"]
-        if not diff.strip():
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error="empty diff")
-        if re.search(r"(?m)^(?:new file|deleted file|old|new) mode 0*12[0-7]{4}[ \t]*\r?$", diff):
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error="symlink modes are not allowed in patches")
-        diff = _normalize_blank_context(diff)
-        strip = int(args.get("strip", 1))
-
-        # Bounds-check every target path against the allowed roots first.
         roots = _allowed_roots(ctx)
         try:
-            targets = _targets(diff, strip)
+            diff, strip, targets = patch_inputs(args)
         except ValueError as e:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=str(e))

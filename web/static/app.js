@@ -1534,6 +1534,16 @@ function applyEvent(c, ev){
       warnRow(c, "<span class='cn warn'>markup leak</span> <span class='meta'>"+
                  "answer was leaked tool-call markup — restating in plain text</span>");
       break;
+    case "output_validation":
+      warnRow(c, "<span class='cn warn'>"+(d.retry?"format retry":"unverified format")+
+                 "</span> <span class='meta'>"+esc_html(d.issue||"")+"</span>");
+      break;
+    case "task_state":
+      warnRow(c, "<span class='cn'>task snapshot</span> <span class='meta'>"+
+                 esc_html(String(d.observed))+" evidence turns, "+
+                 esc_html(String(d.stagnant))+" without new results"+
+                 (d.advice?" · strategy reminder":"")+"</span>");
+      break;
     case "requirements_gate":
       warnRow(c, "<span class='cn warn'>requirements</span> <span class='meta'>"+
                  "final answer bounced: "+esc_html((d.open||[]).join("; "))+"</span>");
@@ -2222,7 +2232,7 @@ function openStream(runId){
     applyEvent(cur, ev);
   };
   ["run_start","tool_selection","model_start","model_turn","tool_result","confirmation","token","cost","output","budget_warning","progress",
-   "subagent_start","subagent_finish","compaction","context_warning","verify","verify_giveup","fresh_retry","markup_leak","requirements_gate","todos","badge","guard_fired"]
+   "subagent_start","subagent_finish","compaction","context_warning","verify","verify_giveup","fresh_retry","markup_leak","requirements_gate","output_validation","task_state","todos","badge","guard_fired"]
     .forEach(t=>es.addEventListener(t, onEv(handle)));
   es.addEventListener("confirmation_request", onEv(ev=>renderConfirm(ev.data)));
   es.addEventListener("questions_request", onEv(ev=>renderQuestions(ev.data)));
