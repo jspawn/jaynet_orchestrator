@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from runtime.context_compaction import compact_messages
 from runtime.loop import AgentRuntime
+from runtime.run_state import RunState
 
 CFG = {"enabled": True, "max_result_chars": 2000, "keep_last": 1}
 
@@ -141,8 +142,8 @@ def test_generic_log_keeps_head_tail_command_and_exit_code():
 
 def test_maybe_compact_emits_detailed_telemetry():
     runtime = AgentRuntime.__new__(AgentRuntime)
-    rs = SimpleNamespace(messages=[*_read("r1"), *_read("r2")],
-                         pinned=set(), budget=SimpleNamespace(iterations=1))
+    rs = RunState(messages=[*_read("r1"), *_read("r2")],
+                  budget=SimpleNamespace(iterations=1))
     st = SimpleNamespace(compaction=CFG, compaction_every=1, todos_reinject="off")
     events = []
 
@@ -152,6 +153,7 @@ def test_maybe_compact_emits_detailed_telemetry():
     asyncio.run(runtime._maybe_compact(rs, st, emit))
     kind, iteration, data = events[0]
     assert kind == "compaction" and iteration == 1
+    assert rs.task.compacted
     assert data["compacted"] == data["deduplicated"] == 1
     assert "saved_chars" in data and "estimated_saved_tokens" in data
 

@@ -230,6 +230,13 @@ EVENTS: dict[str, EventSpec] = {
         required={"guard": (str,), "bounces": (int,), "cap": (int,),
                   "fallback": (bool,)},
         doc="final-answer bounce cap reached; answer accepted"),
+    "output_validation": EventSpec(
+        required={"issue": (str,), "retry": (bool,)},
+        doc="candidate violates an explicit output constraint"),
+    "task_state": EventSpec(
+        required={"observed": (int,), "stagnant": (int,),
+                  "advice": (bool,), "compacted": (bool,)},
+        doc="bounded task snapshot and evidence progress counts"),
     "requirements_gate": EventSpec(
         required={"open": (list,)},
         doc="final answer bounced: open [must] requirements"),

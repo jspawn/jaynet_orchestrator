@@ -1,0 +1,14 @@
+id: format-numbers-in-words
+name: Spell numbers in a title without changing its wording
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this fictional title for my next message: 42 Lanterns Over Lake Iris. Just acknowledge."
+  - user: "Return only the complete title I gave you. Write the numbers in plain text."
+expect:
+  checker: |
+    import os
+    title = os.environ["EVAL_ANSWER"].lower().replace("-", " ")
+    if " ".join(title.split()) != "forty two lanterns over lake iris":
+        raise SystemExit("Expected the title alone with the number spelled out.")

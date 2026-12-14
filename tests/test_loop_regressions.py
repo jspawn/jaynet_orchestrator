@@ -5594,3 +5594,59 @@ def test_think_aliases_and_concurrency_track_post_init_db_presets():
     assert nudge2 is not None
     assert nudge2.think_off is False
     assert nudge2.data["think_off"] is False
+
+
+def test_output_validation_survives_closed_todos(tmp_path):
+    events = []
+
+    async def record(event):
+        events.append(event)
+
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
+        _tc("todos", '{"requirements":[]}'),
+        _final("FINAL ANSWER: 500 Skies"),
+        _final("Published in 2009.\nFINAL ANSWER: Five Hundred Skies"),
+    ])
+    out = asyncio.run(rt.run("Give the complete title. Write the numbers in plain text.",
+                             work_root=str(tmp_path), on_event=record))
+    assert out["status"] == "ok" and out["answer"].endswith("Five Hundred Skies")
+    assert len(seen) == 3 and not out["open_must"]
+    assert [e["data"]["retry"] for e in events if e["type"] == "output_validation"] == [True]
+
+
+def test_output_validation_retries_once_then_reports_unverified(tmp_path):
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
+        _tc("todos", '{"requirements":[]}'), _final("bad"), _final("still invalid")])
+    out = asyncio.run(rt.run("Return as valid JSON.", work_root=str(tmp_path)))
+    assert out["status"] == "unverified"
+    assert out["answer"] == "still invalid" and len(seen) == 3
+
+
+def test_output_validation_can_be_ablated(tmp_path):
+    for config, off in [({"output_validation": False}, []), ({}, ["output_validation"])]:
+        rt, _ = _runtime(_Registry([], real={"todos": TodosTool()}), [
+            _tc("todos", '{"requirements":[]}'), _final("bad")])
+        rt.config["agent"] = config
+        out = asyncio.run(rt.run("Return as valid JSON.", guards_off=off, work_root=str(tmp_path)))
+        assert out["status"] == "ok"
+
+
+def test_task_snapshot_repeated_evidence_across_queries(tmp_path):
+    class Search(_StubTool):
+        read_only = True
+
+        async def execute(self, args, ctx):
+            return ToolResult("ok", [{"url": "https://example.org/a", "title": "same result"}])
+
+    for enabled in (True, False):
+        rt, seen = _runtime(_Registry([], real={"web.search": Search("web.search")}), [
+            *[_tc("web.search", json.dumps({"query": q}))
+              for q in ("apples", "oranges", "lemons", "cherries")], _final("fruit")])
+        rt.config["agent"] = {"task_state": enabled}
+        out = asyncio.run(rt.run("Find fruit.", work_root=str(tmp_path)))
+        assert out["status"] == "ok"
+        snapshots = [m["content"] for m in seen[-1]
+                     if str(m.get("content")).startswith("[Task snapshot]")]
+        assert len(snapshots) == int(enabled)
+        if enabled:
+            assert "one missing fact" in snapshots[0] and "web.search #1" in snapshots[0]

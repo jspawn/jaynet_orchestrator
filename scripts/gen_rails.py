@@ -43,6 +43,7 @@ META: dict[str, tuple[str, str]] = {
     "wrap_up": ("loop_guard.max_rejections", "6"),
     "diagnosing_skill": ("agent.skill_autoload.enabled (+ loop_guard.failure_nudge_after)",
                          "true (+ 3)"),
+    "task_state": ("agent.task_state", "true"),
     # post-tool (POST_TOOL_GUARDS)
     "failure_streak": ("loop_guard.failure_nudge_after", "3"),
     "host_give_up": ("loop_guard.host_give_up_after", "4"),
@@ -61,6 +62,7 @@ META: dict[str, tuple[str, str]] = {
     "deliverable": ("agent.deliverable_check.enabled", "true"),
     "verify_delegate": ("agent.verify_delegate_check", "true"),
     "just_reply": ("agent.just_reply_check", "true"),
+    "output_validation": ("agent.output_validation (+ agent.output_spec_gate)", "true"),
     "procedure": ("agent.procedure_selector.enabled", "true"),
 }
 

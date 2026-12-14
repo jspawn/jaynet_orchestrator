@@ -24,6 +24,7 @@ is unchanged:
  7. verify_delegate delegated implementation, no check tool after it
  8. just_reply      compute/fresh-data request, zero tool calls in the run
  9. procedure       auto-loaded procedure checkpoints unconfirmed
+10. output_validation explicit output constraints on the final candidate
 
 This is already roughly value-ordered for the bounce cap (audit item 7:
 "order the guards by value — the current order is already roughly that;
@@ -463,6 +464,18 @@ class ProcedureGuard(FinalAnswerGuard):
             "answer."))
 
 
+class OutputValidationGuard(FinalAnswerGuard):
+    """Retry a mechanically invalid answer once, even after todos were cleared."""
+    name = "output_validation"
+
+    async def _check(self, rs: RunState, answer: str) -> Nudge | None:
+        if not rs.task.validate or not (issue := rs.task.spec.violation(answer)):
+            return None
+        return Nudge(self.name, {"issue": issue, "retry": True},
+                     f"Correct the format of your previous answer. {issue} "
+                     "Keep the supported facts and return the corrected answer.")
+
+
 #: The final-answer guard chain, in firing order — see the module docstring.
 #: ORDER IS LOAD-BEARING; append new guards, never reorder silently.
 FINAL_ANSWER_GUARDS: list[type[FinalAnswerGuard]] = [
@@ -475,6 +488,7 @@ FINAL_ANSWER_GUARDS: list[type[FinalAnswerGuard]] = [
     VerifyDelegateGuard,
     JustReplyGuard,
     ProcedureGuard,
+    OutputValidationGuard,
 ]
 
 #: Guards about the answer's FORM (cut-off, truncated, empty, markup leak) —

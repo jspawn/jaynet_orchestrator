@@ -19,6 +19,7 @@ Fire at turn start, after the compaction pass, before the model call.
 | 5 | `deliverable_warn` | pre_turn | `agent.deliverable_check.enabled / .warn_at` | true / 0.75 | Deliverable early warning: enough iterations remain to still write the files (>= 2), task-named files don't exist yet → remind once. | — |
 | 6 | `wrap_up` | pre_turn | `loop_guard.max_rejections` | 6 | Loop-guard escalation: after guard_max refusals — or an unsalvageable stall hard-stop streak (loop_guard.auto_… | live: gaia-65afbc8a wasted its only wrap-up turn on exactly that |
 | 7 | `diagnosing_skill` | pre_turn | `agent.skill_autoload.enabled (+ loop_guard.failure_nudge_after)` | true (+ 3) | After the normal same-failure threshold, load the deeper diagnosis loop. | — |
+| 8 | `task_state` | pre_turn | `agent.task_state` | true | Summarize task progress and flag repeated evidence across successful turns. | — |
 
 ## Tool-call gates (runtime/dispatch_guards.py — not registry guards)
 
@@ -78,6 +79,7 @@ the cap the answer is accepted with a `bounce_cap` event.
 | 7 | `verify_delegate` | final_answer | `agent.verify_delegate_check` | true | Verify-the-delegate bounce (agent.verify_delegate_check): a run that delegated implementation but ran NO check… | live: tb-regex-log delegated twice and shipped a regex matching 1/9 dates |
 | 8 | `just_reply` | final_answer | `agent.just_reply_check` | true | Just-reply bounce (agent.just_reply_check): compute/fresh-data markers in the request + a final answer with ZE… | live: just-replied "12000" for a computed 16000, multi-hop answers from memory |
 | 9 | `procedure` | final_answer | `agent.procedure_selector.enabled` | true | Procedure checkpoint check: with an auto-loaded procedure, nudge once against ITS checklist before accepting t… | — |
+| 10 | `output_validation` | final_answer | `agent.output_validation (+ agent.output_spec_gate)` | true | Retry a mechanically invalid answer once, even after todos were cleared. | — |
 
 ## Verifier (inline — deliberately not a guard)
 

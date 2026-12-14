@@ -1,0 +1,13 @@
+id: format-decimal-precision
+name: Preserve a trailing zero on a numeric answer
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember the measurement 7.2 for my next message. Just acknowledge."
+  - user: "Return the measurement alone. Round it to 2 decimal places."
+expect:
+  checker: |
+    import os
+    if os.environ["EVAL_ANSWER"].strip() != "7.20":
+        raise SystemExit("Expected the numeric value alone with two decimal places.")

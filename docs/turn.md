@@ -18,9 +18,9 @@ with a `verify=` check).
 
 ```mermaid
 flowchart TB
-    START(["turn start — budget.tick + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → diagnosing_skill → wrap_up"]
+    START(["turn start — budget.tick + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → wrap_up → diagnosing_skill → task_state"]
     PRE --> MT["MODEL TURN<br/>persisted budget/compaction notes +<br/>ephemeral turn anchor; usage/cost accounted"]
-    MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure"]
+    MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure → output_validation"]
     FA -->|"a guard nudges"| BC{"bounce cap<br/>agent.max_bounces_per_answer<br/>default 3"}
     BC -->|"under cap: nudge appended"| MT
     BC -->|"at cap: accept, bounce_cap event"| VER
@@ -66,3 +66,51 @@ Notes that don't fit the diagram:
   happens per run in `_system_prompt` with the same predicate as the
   `dispatch` tool-call gate, which rejects the brain's source-file writes
   from the first call.
+
+## Task state and output checks
+
+The top-level agent keeps a `TaskState` in memory for each run. Ordinary chat
+and child runs skip it. Neither feature changes tool permissions or adds an
+LLM call to successful short runs.
+
+### Output rules
+
+With `agent.output_spec_gate` and `agent.output_validation` enabled, the runtime
+keeps explicit output constraints separately from editable todos. It checks
+a narrow set of direct instructions for JSON syntax, spelling numbers out
+and decimal places on a single numeric answer. For the latter two checks,
+a separate `FINAL ANSWER` line scopes validation to the value. Explanations
+may still contain figures. Scale requests remain reminders because a bare
+number gives no reliable evidence of its units.
+
+A violation can request one correction per run within the existing bounce
+budget. If the returned answer still fails at normal completion, the runtime
+keeps the answer, sets status to `unverified`, and reports the reason.
+The `output_validation` event carries `issue` and `retry`. Existing tool
+verification results remain separate. This check cannot establish factual
+correctness or determine whether a title is complete.
+
+### Progress snapshots
+
+With `agent.task_state` enabled, the runtime compares search result URLs,
+fetched content, HTTP response bodies and successful `code.check` output.
+Each tool batch contributes at most one observation. It remembers up to 256
+fingerprints. Changed arguments alone do not count as new evidence. A new
+result can still be irrelevant, so the tracker only gives advice.
+
+With stall checks enabled, 3, 5 and 8 evidence turns without new results
+prompt the model to identify a gap, change its approach, then synthesize
+what it can support. New evidence or successful work such as a file edit
+resets the streak. The ordinary failure and stall guards continue to operate.
+
+After eight more evidence turns, or after compaction with new observations,
+a short snapshot restores turn references, progress counts, outstanding
+todo IDs and applicable output constraints. The same snapshot accompanies
+a repeated-evidence reminder. At most eight snapshots are appended per run.
+The runtime never copies raw tool content into these system notes. A
+`task_state` event records observed and stagnant turn counts and whether a
+stagnation reminder or compaction triggered the snapshot.
+
+Both guards default on. For paired evals, disable `task_state` or
+`output_validation` independently via `guards_off`. Compare corrected answers
+and false positives alongside tool counts, tokens and wall time per case.

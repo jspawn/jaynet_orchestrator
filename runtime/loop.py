@@ -88,6 +88,7 @@ from .spawn_service import (  # noqa: F401  (re-exported for tests/slash path)
     _NestedConfirm,
 )
 from .stub_tool import RecordingStubTool
+from .task_state import OutputSpec
 from .tool_base import PARTIAL_SYNTHESIS_MARKER, ToolContext, ToolResult
 from .trace import Trace
 from .turn_guards import (  # noqa: F401  (_exec_failure re-exported for tests)
@@ -1899,6 +1900,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
+                rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
                 # generation made progress (reset); a turn of ONLY ACTIVE
                 # job polls is waiting on work (neutral); anything else —
@@ -2115,6 +2117,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             return
         stats = _compact_messages_detailed(rs.messages, st.compaction, rs.pinned)
         if stats["compacted"]:
+            rs.task.compacted = True
             await emit("compaction", rs.budget.iterations, stats)
             if (st.todos_reinject == "compaction"
                     and (rs.todo_list.items or rs.todo_list.requirements)):
@@ -2190,6 +2193,13 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         """Terminal bookkeeping + the result dict — runs on EVERY exit path
         (ok / error / cancelled / budget), after the except clauses have set
         rs.status/final_answer."""
+        if rs.status == "ok" and rs.task.validate:
+            issue = rs.task.spec.violation(rs.final_answer or "")
+            if issue:
+                rs.status = "unverified"
+                rs.error_msg = issue
+                await emit("output_validation", rs.budget.iterations,
+                           {"issue": issue, "retry": False})
         summary = rs.budget.summary()
         traj_str = _format_trajectory(rs.trajectory)
         # Open [must] items at the finish (requirements list + todos) — the
@@ -2378,6 +2388,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         from runtime.chat_mode import is_chat_mode as _is_chat_mode
         if _is_chat_mode(st.run_overrides):
             return
+        rs.task.enabled = depth == 0 and bool(st.agent_cfg.get("task_state", True))
+        if depth == 0 and st.output_spec_gate:
+            rs.task.spec = OutputSpec.parse(user_message)
         _goal_criterion = (st.run_overrides.get("goal") or {}).get("criterion")
         if _goal_criterion:
             rs.ledger_goal = str(_goal_criterion)
@@ -2452,6 +2465,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             eff_model=eff_model)
         _guards_off = guards_off
         jspace_badge_gate_on = st.jspace_badge_gate_on
+        rs.task.validate = ("output_validation" not in _guards_off
+                            and bool(st.agent_cfg.get("output_validation", True)))
+        rs.task.enabled = rs.task.enabled and "task_state" not in _guards_off
         if "jspace_badge_gate" in _guards_off:
             jspace_badge_gate_on = False
         fa_guards = [g(gctx) for g in FINAL_ANSWER_GUARDS]

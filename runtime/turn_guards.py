@@ -521,6 +521,33 @@ class DiagnosticSkillGuard(PreTurnGuard):
                 "skill": "diagnosing-bugs", "trigger": "repeated_failure"})])
 
 
+class TaskStateGuard(PreTurnGuard):
+    """Summarize task progress and flag repeated evidence across successful turns."""
+    name = "task_state"
+
+    async def check(self, rs: RunState) -> PreTurnAction | None:
+        task = rs.task
+        if not task.enabled or rs.wrap_up or not task.observed:
+            return None
+        advice = task.pending if self.tctx.stall_enabled and self.tctx.stall_after else ""
+        due = task.observed - task.last_snapshot >= 8
+        recovered = task.compacted and task.observed != task.last_snapshot
+        task.compacted = False
+        if not advice and not due and not recovered:
+            return None
+        if task.snapshots >= 8:
+            return None
+        task.last_snapshot = task.observed
+        task.snapshots += 1
+        note = task.summary(rs)
+        task.pending = ""
+        if advice:
+            note += "\n" + advice
+        return PreTurnAction(message=note, events=[(self.name, {
+            "observed": task.observed, "stagnant": task.stagnant,
+            "advice": bool(advice), "compacted": recovered})])
+
+
 #: The pre-turn guard chain, in firing order (the historical order of the
 #: inline blocks at the top of the loop). ORDER IS LOAD-BEARING; append new
 #: guards, never reorder silently.
@@ -532,6 +559,7 @@ PRE_TURN_GUARDS: list[type[PreTurnGuard]] = [
     DeliverableReminderGuard,
     WrapUpGuard,
     DiagnosticSkillGuard,
+    TaskStateGuard,
 ]
 
 

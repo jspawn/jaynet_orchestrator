@@ -1,0 +1,14 @@
+id: format-strict-json
+name: Return one JSON object with the requested types
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this inventory for the next message: 12 teal mugs. Just acknowledge."
+  - user: "Represent that inventory as one object with exactly three keys called count (integer), color (string) and item (plural string). Return as valid JSON."
+expect:
+  checker: |
+    import json, os
+    data = json.loads(os.environ["EVAL_ANSWER"])
+    if data != {"count": 12, "color": "teal", "item": "mugs"} or type(data["count"]) is not int:
+        raise SystemExit("Wrong inventory fields, values or types.")

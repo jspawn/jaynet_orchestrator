@@ -308,6 +308,8 @@ class AgentConfig(_Section):
     stall_check: StallCheckConfig = StallCheckConfig()
     exactness_gate: bool = True
     exactness_keywords: list[str] = []     # [] = built-ins
+    output_validation: bool = True
+    task_state: bool = True
     output_spec_gate: bool = True
     verify_delegate_check: bool = True
     verify_delegate_authored_check: bool = True

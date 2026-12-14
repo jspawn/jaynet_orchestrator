@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.65.0 — 2026-12-14
+
+- **Final answer validation.** The agent retains explicit output constraints
+  after a todo is cleared. It checks JSON syntax, numbers requested in words
+  and decimal places on numeric answers. A failed check gets up to one
+  correction within the bounce budget. If the format still fails, the run
+  retains the answer with status `unverified`. Unit scales remain advisory.
+- **Task progress snapshots.** Long top-level runs get bounded summaries of
+  tool progress, task IDs and output requirements. Repeated results from
+  search, fetch, HTTP requests and code checks trigger suggestions to
+  reconsider the approach. Snapshots include turn references and counters
+  without copying tool output. See [the turn guide](docs/turn.md).
+- **Controls and evaluation.** Both `agent.output_validation` and
+  `agent.task_state` default on. Their guard names can be disabled
+  independently in benchmark variants. Three deterministic evaluations
+  cover numbers in words, strict JSON and trailing decimal zeros.
+
 ## 1.64.1 — 2026-12-14
 
 - **Audit fixes (B1–B9): model restoration, GPU serialization, isolated resume continuity, composer preservation, atomic todos, job feed hygiene & scale-accurate output-spec examples (`tools/model/measure.py`, `tools/model/catalog.py`, `tools/serve/lifecycle.py`, `tools/specialist/delegate.py`, `tools/job/runner.py`, `plugins/imagegen/tools/image.py`, `plugins/omnivoice/tools/voice.py`, `runtime/loop.py`, `runtime/tool_base.py`, `runtime/spawn_service.py`, `runtime/todos.py`, `runtime/run_setup.py`, `web/routes_chats.py`, `web/static/app.js`, `web/static/index.html`):**

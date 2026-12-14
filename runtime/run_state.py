@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .budget import Budget
+from .task_state import TaskState
 from .todos import TodoList
 
 
@@ -30,6 +31,7 @@ class RunState:
 
     # Spend ceilings + accumulators; required, built from the budget config.
     budget: Budget
+    task: TaskState = field(default_factory=TaskState)
     # The growing transcript (system, replayed history, user, assistant,
     # tool results, nudges) — re-sent to the model every turn.
     messages: list[dict] = field(default_factory=list)
