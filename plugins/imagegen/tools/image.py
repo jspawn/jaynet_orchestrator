@@ -33,6 +33,7 @@ def _load_server():
 class ImageGenerate(Tool):
     name = "image.generate"
     read_only = False
+    gpu_exclusive = True
     description = (
         "Generate an image locally from a text prompt through the configured "
         "imagegen backend (default: Qwen-Image on stable-diffusion.cpp — no "

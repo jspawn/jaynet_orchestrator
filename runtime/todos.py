@@ -107,12 +107,23 @@ class TodoList:
         the async caller runs the checks and reports back via record_check().
         """
         payload = payload or {}
+        prev_items = [
+            {**it, "info": list(it.get("info") or [])}
+            for it in self.items
+        ]
         before = {it["id"]: it["status"] for it in self.items}
         prev_reqs = list(self.requirements)
         prev_checks = {k: dict(v) for k, v in self.req_checks.items()}
+
+        def _rollback() -> None:
+            self.items = prev_items
+            self.requirements = prev_reqs
+            self.req_checks = prev_checks
+
         if "requirements" in payload:
             err = self._set_requirements(payload.get("requirements"))
             if err:
+                _rollback()
                 return err
         action = str(payload.get("action") or "").strip().lower()
         if not action:
@@ -125,7 +136,7 @@ class TodoList:
         if action == "verify":
             due, err = self._verify_target(payload)
             if err:
-                self.requirements, self.req_checks = prev_reqs, prev_checks
+                _rollback()
                 return err
             res = None
         else:
@@ -133,11 +144,12 @@ class TodoList:
                        "add": self._add, "remove": self._remove,
                        "clear": self._clear}.get(action)
             if handler is None:
-                self.requirements, self.req_checks = prev_reqs, prev_checks
+                _rollback()
                 return _err(f"unknown action {action!r} — use set, update, "
                             "add, remove, clear or verify")
             res = handler(payload)
-            due += self._done_transition_checks(before)
+            if res is None or res.get("status") == "ok":
+                due += self._done_transition_checks(before)
         if res is None:                      # success path: return the snapshot
             out = {"status": "ok", "items": self.snapshot(),
                    "requirements": list(self.requirements)}
@@ -146,8 +158,10 @@ class TodoList:
             return out
         if res.get("status") == "ok":        # capped-plan note path
             res["requirements"] = list(self.requirements)
+            if due:
+                res["checks_due"] = due
             return res
-        self.requirements, self.req_checks = prev_reqs, prev_checks
+        _rollback()
         return res                           # an _err() dict
 
     def _set_requirements(self, raw) -> dict | None:
@@ -235,19 +249,129 @@ class TodoList:
                 if it["title"].strip().lower() == want]
         return hits[0] if len(hits) == 1 else None
 
+    def _current_listing(self) -> str:
+        return ", ".join(f"{i['id']}={i['title'][:30]}" for i in self.items)
+
+    def _resolve_target(self, payload: dict) -> tuple[dict | None, str | None]:
+        """Resolve an existing item by id and/or exact title, rejecting
+        conflicting (id vs title mismatch) or ambiguous (duplicate title) refs."""
+        if not self.items:
+            hint = ("no todos yet — create them first (action 'add' or a "
+                    "full-set update with items), then update by id")
+            if self.requirements:
+                hint += (". You have open requirements — to clear verified "
+                         "prose requirements, call todos(requirements=[]) "
+                         "with no action (or pass only the remaining ones)")
+            return None, hint
+        raw_id = payload.get("id")
+        raw_title = str(payload.get("title") or "").strip()
+        want_title = _split_check(raw_title)[0].strip().lower() if raw_title else ""
+        if raw_id is not None:
+            it = self._find(payload)
+            if it is None:
+                return None, (
+                    f"{str(raw_id)[:40]}: needs the id or exact title of an "
+                    f"existing item — current: {self._current_listing()}")
+            if want_title and it["title"].strip().lower() != want_title:
+                return None, (
+                    f"conflicting identity: id={it['id']} is "
+                    f"{it['title']!r}, not {raw_title!r}")
+            return it, None
+        if want_title:
+            hits = [it for it in self.items
+                    if it["title"].strip().lower() == want_title]
+            if len(hits) == 1:
+                return hits[0], None
+            if len(hits) > 1:
+                return None, (
+                    f"ambiguous title {raw_title!r} matches multiple items — "
+                    f"pass id instead; current: {self._current_listing()}")
+            return None, (
+                f"{raw_title[:40]}: needs the id or exact title of an "
+                f"existing item — current: {self._current_listing()}")
+        return None, (
+            f"?: needs the id or exact title of an existing item — "
+            f"current: {self._current_listing()}")
+
+    def _apply_item_fields(
+        self, it: dict, payload: dict, items_pool: list[dict], *,
+        is_new: bool = False,
+    ) -> str | None:
+        """Apply status/note/desc/check onto `it`. For newly created items
+        (`is_new=True`), title-only entries default to 'pending' and succeed."""
+        status = payload.get("status")
+        if status is not None:
+            status = str(status).strip().lower()
+            status = _STATUS_ALIASES.get(status, status)
+            if status not in STATUSES:
+                return (f"unknown status {status!r} — use "
+                        + ", ".join(STATUSES))
+            if status == "working":           # at most one
+                for other in items_pool:
+                    if other["status"] == "working":
+                        other["status"] = "pending"
+            it["status"] = status
+        note = str(payload.get("note") or "").strip()
+        if note:
+            it["info"].append(note[:MAX_DESC])
+            del it["info"][:-MAX_NOTES]
+        if is_new:
+            return None
+        desc = payload.get("desc")
+        if desc is not None:
+            it["desc"] = str(desc).strip()[:MAX_DESC]
+        check = payload.get("check")
+        if check is not None:
+            check = str(check).strip()[:MAX_CHECK]
+            if check:
+                it["check"] = check      # attach/replace; verified resets —
+            else:                        # a new command must prove itself
+                it.pop("check", None)    # explicit "" clears the declaration
+            it.pop("verified", None)
+            it.pop("proof_stale", None)
+        if status is None and not note and desc is None and check is None:
+            return "update changes nothing — pass status, note, desc and/or check"
+        return None
+
+    def _seed_update_batch(self, entries: list[dict]) -> dict | None:
+        """Initial batch creation under action='update' on an empty list:
+        apply each entry's metadata directly to its newly created item (never
+        re-resolving by caller-supplied id/title), and commit atomically."""
+        staged: list[dict] = []
+        errs: list[str] = []
+        for idx, e in enumerate(entries[:MAX_ITEMS], 1):
+            it = self._mk_item(idx, e)
+            if it is None:
+                errs.append(f"item #{idx}: needs a title")
+                continue
+            err = self._apply_item_fields(it, e, staged, is_new=True)
+            if err is not None:
+                errs.append(err)
+                continue
+            staged.append(it)
+        if errs:
+            return _err("; ".join(errs[:3])
+                        + (" …" if len(errs) > 3 else ""))
+        if not staged:
+            return _err("no usable items — every item needs a title")
+        self.items = staged
+        if len(entries) > MAX_ITEMS:
+            return {"status": "ok", "items": self.snapshot(),
+                    "note": f"plan capped: kept the first {MAX_ITEMS} of "
+                            f"{len(entries)} items — use add/remove as items complete"}
+        return None
+
     def _update(self, payload: dict) -> dict | None:
         # Batch set-shape: small models re-send the WHOLE list under "update"
         # ({items: [{title, status…}, …]}) — merge each entry by id or exact
         # title instead of erroring on the missing top-level id (live:
         # code-bugfix looped on this for turns on end). When no items exist yet,
-        # seed the list first and apply any initial status/note fields.
+        # seed the list directly from each entry without id/title re-lookup.
         entries = payload.get("items")
         if isinstance(entries, list) and entries \
                 and all(isinstance(e, dict) for e in entries):
             if not self.items:
-                seed_err = self._set({"items": entries})
-                if seed_err and seed_err.get("status") == "error":
-                    return seed_err
+                return self._seed_update_batch(entries)
             errs = [m for e in entries
                     if (m := self._update_one(e)) is not None]
             if errs:
@@ -266,52 +390,10 @@ class TodoList:
     def _update_one(self, payload: dict) -> str | None:
         """Apply one update entry. Returns None on success, an error message
         (not a dict — the batch path joins several) on failure."""
-        it = self._find(payload) or self._find_by_title(payload)
+        it, err = self._resolve_target(payload)
         if it is None:
-            ref = payload.get("title") or payload.get("id") or "?"
-            if not self.items:
-                hint = ("no todos yet — create them first (action 'add' or a "
-                        "full-set update with items), then update by id")
-                if self.requirements:
-                    hint += (". You have open requirements — to clear verified "
-                             "prose requirements, call todos(requirements=[]) "
-                             "with no action (or pass only the remaining ones)")
-                return hint
-            return (f"{str(ref)[:40]}: needs the id or exact title of an "
-                    "existing item — current: "
-                    + ", ".join(f"{i['id']}={i['title'][:30]}"
-                                for i in self.items))
-        status = payload.get("status")
-        if status is not None:
-            status = str(status).strip().lower()
-            status = _STATUS_ALIASES.get(status, status)
-            if status not in STATUSES:
-                return (f"unknown status {status!r} — use "
-                        + ", ".join(STATUSES))
-            if status == "working":           # at most one
-                for other in self.items:
-                    if other["status"] == "working":
-                        other["status"] = "pending"
-            it["status"] = status
-        note = str(payload.get("note") or "").strip()
-        if note:
-            it["info"].append(note[:MAX_DESC])
-            del it["info"][:-MAX_NOTES]
-        desc = payload.get("desc")
-        if desc is not None:
-            it["desc"] = str(desc).strip()[:MAX_DESC]
-        check = payload.get("check")
-        if check is not None:
-            check = str(check).strip()[:MAX_CHECK]
-            if check:
-                it["check"] = check      # attach/replace; verified resets —
-            else:                        # a new command must prove itself
-                it.pop("check", None)    # explicit "" clears the declaration
-            it.pop("verified", None)
-            it.pop("proof_stale", None)
-        if status is None and not note and desc is None and check is None:
-            return "update changes nothing — pass status, note, desc and/or check"
-        return None
+            return err
+        return self._apply_item_fields(it, payload, self.items, is_new=False)
 
     def _add(self, payload: dict) -> dict | None:
         # Batch/unwrapped add: tolerate {items: [{…}, …]} under "add" too.

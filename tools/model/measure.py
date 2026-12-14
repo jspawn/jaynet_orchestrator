@@ -189,6 +189,7 @@ async def _probe(alias: str, ctx) -> str:
 class ModelMeasure(Tool):
     name = "model.measure"
     admin_only = True
+    gpu_exclusive = True
     description = (
         "Measure a LOCAL preset's real VRAM (per pinned GPU) and RAM footprint "
         "and store it in the catalog — the scheduler then packs models by "
@@ -246,17 +247,21 @@ class ModelMeasure(Tool):
                               error="could not hibernate the box: "
                                     + "; ".join(failures))
         hibernated = [r.get("slot") or r.get("name") or "?" for r in stopped]
-        await asyncio.sleep(_SETTLE_S)
-        from runtime.preset_store import gpu_list
-        cards = gpu_list(p)
-        base_used = await self._used_map(ctx)
-        ram0 = MC._mem_available_gib()
 
-        # ---- 3-6: load, probe, measure, write — restore ALWAYS runs ---------
+        # ---- 2-6: settle, baseline, load, probe, measure, write —
+        # restore ALWAYS runs once eviction succeeds (including cancel/error
+        # during settling or baseline collection).
         measured = None
         err: BaseException | None = None
         srv_name = S_slug(f"measure-{name}")
+        need_stop = False
         try:
+            await asyncio.sleep(_SETTLE_S)
+            from runtime.preset_store import gpu_list
+            cards = gpu_list(p)
+            base_used = await self._used_map(ctx)
+            ram0 = MC._mem_available_gib()
+            need_stop = True
             measured = await self._load_and_measure(
                 ctx, name, p, alias, cards, base_used, ram0, srv_name)
         except BaseException as e:
@@ -266,13 +271,17 @@ class ModelMeasure(Tool):
         # The measurement server goes down BEFORE the restore — it can hold
         # the very port/cards the hibernated models retake (a slot's boot
         # process would crash-loop on the bind otherwise).
+        notes = []
         try:
-            await MC._stop_serve_record(
-                ctx, {"kind": "serve", "name": srv_name})
-        except Exception:
-            log.exception("model.measure(%s): could not stop the "
-                          "measurement server '%s'", name, srv_name)
-        notes = await MC.restore_evicted(ctx, stopped)
+            if need_stop:
+                try:
+                    await MC._stop_serve_record(
+                        ctx, {"kind": "serve", "name": srv_name})
+                except Exception:
+                    log.exception("model.measure(%s): could not stop the "
+                                  "measurement server '%s'", name, srv_name)
+        finally:
+            notes = await MC.restore_evicted(ctx, stopped)
         not_back = [n for n in notes if n.startswith("FAILED")]
         if not_back:
             log.warning("model.measure(%s): restore failures: %s",

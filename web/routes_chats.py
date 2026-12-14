@@ -305,7 +305,6 @@ def register(app, s):
     # are hidden because their ownership cannot be established safely.
     @app.get("/api/jobs/finished")
     async def jobs_finished(request: Request):
-        from tools.job.runner import _read_meta, _status_of, job_log_tail
         owner = _owner(request)
         raw = str((runtime.config.get("tools", {}).get("job", {}) or {})
                   .get("jobs_root") or "").strip()
@@ -314,25 +313,43 @@ def register(app, s):
         else:
             from runtime.paths import JOBS_DIR
             root = JOBS_DIR
-        out = []
-        if root.is_dir():
-            for d in root.iterdir():
-                if not d.is_dir():
-                    continue
-                meta = _read_meta(d)
-                if meta.get("owner") != owner:
-                    continue
-                st = _status_of(d)
-                if st.get("state") not in ("succeeded", "failed"):
-                    continue
-                ec = d / "exit_code"
-                out.append({
-                    "job_id": meta.get("job_id") or d.name,
-                    "name": meta.get("name") or d.name,
-                    "state": st["state"],
-                    "exit_code": st.get("exit_code"),
-                    "finished_at": ec.stat().st_mtime if ec.exists() else None,
-                    "log_tail": job_log_tail(d, lines=10, max_chars=800),
-                })
-        out.sort(key=lambda j: j.get("finished_at") or 0, reverse=True)
-        return {"jobs": out[:20]}
+        jobs = await asyncio.to_thread(_collect_finished_jobs, root, owner)
+        return {"jobs": jobs}
+
+
+def _collect_finished_jobs(root: Path, owner, *, limit: int = 20) -> list[dict]:
+    """Scan finished jobs for `owner` off the event loop, filter muted jobs,
+    select the newest `limit`, and only THEN read bounded log tails."""
+    from tools.job.runner import _read_meta, _status_of, job_log_tail
+    if not root.is_dir():
+        return []
+    candidates = []
+    for d in root.iterdir():
+        if not d.is_dir():
+            continue
+        meta = _read_meta(d)
+        if meta.get("owner") != owner:
+            continue
+        if not meta.get("notify", True):
+            continue
+        st = _status_of(d)
+        if st.get("state") not in ("succeeded", "failed"):
+            continue
+        ec = d / "exit_code"
+        try:
+            finished_at = ec.stat().st_mtime if ec.exists() else None
+        except OSError:
+            finished_at = None
+        candidates.append((finished_at or 0, finished_at, d, meta, st))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    out = []
+    for _, finished_at, d, meta, st in candidates[:limit]:
+        out.append({
+            "job_id": meta.get("job_id") or d.name,
+            "name": meta.get("name") or d.name,
+            "state": st["state"],
+            "exit_code": st.get("exit_code"),
+            "finished_at": finished_at,
+            "log_tail": job_log_tail(d, lines=10, max_chars=800),
+        })
+    return out

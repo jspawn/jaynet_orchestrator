@@ -137,28 +137,37 @@ def _status_of(d: Path) -> dict:
     }
 
 
-def _tail(path: Path, n: int) -> str:
+def _tail(path: Path, n: int, *, max_bytes: int = 65536) -> str:
     if not path.exists():
         return ""
-    # Bounded tail without slurping a multi-GB log.
-    with path.open("rb") as f:
-        f.seek(0, os.SEEK_END)
-        size = f.tell()
-        block = 8192
-        data = b""
-        while size > 0 and data.count(b"\n") <= n:
-            step = min(block, size)
-            size -= step
-            f.seek(size)
-            data = f.read(step) + data
+    # Bounded tail without slurping a multi-GB log (even without newlines).
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            block = 8192
+            data = b""
+            remaining = max(0, max_bytes)
+            while size > 0 and remaining > 0 and data.count(b"\n") <= n:
+                step = min(block, size, remaining)
+                size -= step
+                remaining -= step
+                f.seek(size)
+                data = f.read(step) + data
+    except OSError:
+        return ""
     lines = data.decode("utf-8", "replace").splitlines()
     return "\n".join(lines[-n:])
 
 
-def job_log_tail(jdir: Path, *, lines: int = 12, max_chars: int = 1200) -> str:
+def job_log_tail(
+    jdir: Path, *, lines: int = 12, max_chars: int = 1200,
+    max_bytes: int | None = None,
+) -> str:
     """Compact bounded tail of a finished job's stdout/stderr logs."""
-    out = _tail(jdir / "stdout.log", lines).strip()
-    err = _tail(jdir / "stderr.log", lines).strip()
+    budget = max_bytes if max_bytes is not None else max(8192, max_chars * 8)
+    out = _tail(jdir / "stdout.log", lines, max_bytes=budget).strip()
+    err = _tail(jdir / "stderr.log", lines, max_bytes=budget).strip()
     parts = []
     if out:
         parts.append(out)
@@ -336,14 +345,20 @@ class JobStart(Tool):
         if notify and callable(getattr(ctx, "watch_job", None)):
             ctx.watch_job(job_id)
 
+        hint = (
+            "finishes notify automatically in-run and in chat; or poll "
+            "job.status / job.logs / job.wait"
+            if notify else
+            "automatic notifications are disabled (notify=false); poll "
+            "job.status / job.logs / job.wait to check progress"
+        )
         return ToolResult(status="ok", result={
             "job_id": job_id,
             "pid": proc.pid,
             "gpus": meta["gpus"],
             "log_dir": str(jdir),
             "notify": notify,
-            "hint": "finishes notify automatically in-run and in chat; or poll "
-                    "job.status / job.logs / job.wait",
+            "hint": hint,
         })
 
 

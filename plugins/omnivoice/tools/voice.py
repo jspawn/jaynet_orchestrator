@@ -84,6 +84,7 @@ async def _deliver(ctx: ToolContext, path: str) -> tuple[str | None, str | None]
 class AudioSpeak(Tool):
     name = "audio.speak"
     read_only = False
+    gpu_exclusive = True
     description = (
         "Turn text into speech locally (OmniVoice on this machine — 600+ "
         "languages, no cloud, nothing leaves the box). Writes a WAV and "

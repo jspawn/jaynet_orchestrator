@@ -1876,7 +1876,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # Execute approved calls — concurrently if enabled and >1 pending,
                 # except when any call mutates live GPU/model-server state.
                 pending = [p for p in plans if p["result"] is None]
-                parallel = _can_run_parallel(eff_parallel, pending)
+                parallel = _can_run_parallel(eff_parallel, pending, self.registry)
                 if parallel:
                     gathered = await asyncio.gather(
                         *[self._execute_tool(p["name"], p["args"], ctx) for p in pending],
@@ -3573,17 +3573,26 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 # agent.fanout/chain.run or OOM an incoming swap with a concurrent GPU load.
 _GPU_EXCLUSIVE_TOOLS = frozenset({
     "specialist.delegate", "code.delegate",
-    "model.use", "serve.start", "serve.stop",
+    "model.use", "model.measure", "serve.start", "serve.stop",
     "image.generate", "audio.speak",
 })
 
 
-def _can_run_parallel(eff_parallel: object, pending: list[dict]) -> bool:
+def _can_run_parallel(eff_parallel: object, pending: list[dict],
+                      registry=None) -> bool:
     enabled = (bool(eff_parallel.get("enabled"))
                if isinstance(eff_parallel, dict) else bool(eff_parallel))
     if not enabled or len(pending) <= 1:
         return False
-    return not any(p.get("name") in _GPU_EXCLUSIVE_TOOLS for p in pending)
+    for p in pending:
+        name = p.get("name")
+        if name in _GPU_EXCLUSIVE_TOOLS:
+            return False
+        if registry is not None and name:
+            tool = registry.get(name)
+            if tool is not None and getattr(tool, "gpu_exclusive", False):
+                return False
+    return True
 
 
 async def _deliver_finished_jobs(ctx: ToolContext, rs: RunState, emit) -> None:

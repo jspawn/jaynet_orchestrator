@@ -2564,9 +2564,12 @@ function drainQueue(){
   sendNow(n.msg, n.atts);
 }
 
-async function sendNow(msg, atts){
-  _histPush(msg); _histIdx=null;
-  composerClear();
+async function sendNow(msg, atts, opts){
+  const preserveComposer=!!(opts && opts.preserveComposer);
+  if(!preserveComposer){
+    _histPush(msg); _histIdx=null;
+    composerClear();
+  }
   stickBottom=true;   // a new turn re-engages follow-to-bottom
   if(chat.turns.length) sep(turnLabel(chat.turns.length+1, new Date().toISOString()));
   addMsg(msg||"(attachments)","user", atts);
@@ -3157,11 +3160,9 @@ async function pollJobs(){
       btn.textContent="Inspect & continue";
       btn.addEventListener("click", ()=>{
         if(currentRun) return;
-        const el=$("#input");
-        el.innerHTML=_ceRenderLines(
-          "Background job \""+label+"\" ("+j.job_id+") "+j.state+exitTxt+
-          ". Check its logs and continue.");
-        $("#form").requestSubmit();
+        const prompt="Background job \""+label+"\" ("+j.job_id+") "+j.state+exitTxt+
+          ". Check its logs and continue.";
+        sendNow(prompt, [], {preserveComposer:true});
       });
       msgEl.appendChild(btn);
     }

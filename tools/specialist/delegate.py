@@ -469,6 +469,48 @@ async def _worktree_report(wt: dict) -> dict:
     }
 
 
+def _spawn_session_fn(ctx: ToolContext, attr: str):
+    """Look up a session helper on ctx.spawn or its bound SpawnService."""
+    sp = getattr(ctx, "spawn", None)
+    if sp is None:
+        return None
+    fn = getattr(sp, attr, None)
+    if callable(fn):
+        return fn
+    owner = getattr(sp, "__self__", None)
+    fn = getattr(owner, attr, None)
+    return fn if callable(fn) else None
+
+
+async def _revalidate_worktree(wt: dict) -> tuple[dict | None, str | None]:
+    """Confirm a retained isolated worktree, its branch, and its base commit
+    are still intact before resuming a specialist session in it."""
+    if wt.get("cleaned_up"):
+        return None, (
+            f"retained worktree '{wt.get('path')}' was cleaned up after the "
+            "previous turn left no changes")
+    raw_path = wt.get("path")
+    if not raw_path:
+        return None, "retained worktree path is missing"
+    wtp = Path(raw_path).resolve()
+    if not wtp.is_dir():
+        return None, f"retained worktree '{raw_path}' no longer exists"
+    rc, top, _ = await _git(wtp, "rev-parse", "--show-toplevel")
+    if rc != 0 or not top.strip() or Path(top.strip()).resolve() != wtp:
+        return None, f"retained worktree '{raw_path}' is no longer a valid git worktree"
+    base = wt.get("base")
+    if base:
+        rc_b, _, _ = await _git(wtp, "rev-parse", "--verify", f"{base}^{{commit}}")
+        if rc_b != 0:
+            return None, f"retained worktree base revision '{base}' is no longer valid"
+    branch = wt.get("branch")
+    if branch:
+        rc_br, _, _ = await _git(wtp, "rev-parse", "--verify", f"refs/heads/{branch}")
+        if rc_br != 0:
+            return None, f"retained worktree branch '{branch}' no longer exists"
+    return dict(wt), None
+
+
 def _child_label(run: _DelegateRun) -> str:
     """Human-facing child identity: active preset plus the selection reason."""
     from runtime.preset_store import preset_name_for_alias
@@ -511,6 +553,7 @@ class _DelegateRun:
     verify: str | dict | None = None
     auto_verify: str | None = None
     wt: dict | None = None
+    wt_reused: bool = False
     want_authored_check: bool = False
     baseline: tuple[str | None, str | None] = (None, None)
     worker_base: str | None = None
@@ -525,6 +568,7 @@ class _DelegateRun:
 
 class SpecialistDelegate(Tool):
     name = "specialist.delegate"
+    gpu_exclusive = True
     description = (
         "Delegate a self-contained task to a specialist sub-agent (keeps the "
         "heavy working transcript — file reads, diffs, test logs — out of your "
@@ -662,7 +706,7 @@ class SpecialistDelegate(Tool):
             return err
         route_error = await self._route_model(run)
         if route_error is not None:
-            if run.wt:
+            if run.wt and not run.wt_reused:
                 await _worktree_report(run.wt)  # untouched worktrees clean themselves up
             return route_error
         try:
@@ -939,16 +983,63 @@ class SpecialistDelegate(Tool):
             if pack:
                 run.task = pack + "\n\nTASK:\n" + run.task
 
+    async def _resolve_resumed_worktree(
+        self, run: _DelegateRun, resume_id: str, isolated_arg: object, isolated: bool,
+    ) -> ToolResult | None:
+        """Resolve and revalidate a resumed child session's workspace before
+        provisioning anything new."""
+        sess_fn = _spawn_session_fn(run.ctx, "session_info")
+        if sess_fn is None:
+            # Bare custom spawn wrapper without session introspection: never
+            # fabricate a fresh worktree on resume; let the wrapper inherit.
+            return None
+        sess = sess_fn(resume_id)
+        if sess is None:
+            return ToolResult(
+                status="error", result=None, tool_name=self.name,
+                error=f"unknown resume_id '{resume_id}' — start a fresh "
+                      "delegation without resume_id")
+        prev_wt = (sess.get("meta") or {}).get("worktree")
+        if isinstance(prev_wt, dict) and prev_wt.get("path"):
+            if isolated_arg is False:
+                return ToolResult(
+                    status="error", result=None, tool_name=self.name,
+                    error=(f"session '{resume_id}' belongs to isolated worktree "
+                           f"'{prev_wt['path']}' — omit isolated=false to keep "
+                           "working in that worktree, or omit resume_id to "
+                           "start a new delegation in the main workspace"))
+            valid_wt, reason = await _revalidate_worktree(prev_wt)
+            if valid_wt is None:
+                return ToolResult(
+                    status="error", result=None, tool_name=self.name,
+                    error=(f"cannot resume isolated session '{resume_id}': "
+                           f"{reason}. Recovery: start a fresh isolated "
+                           "delegation without resume_id to create a new "
+                           "worktree, or run without isolation in the main "
+                           "workspace."))
+            run.wt = valid_wt
+            run.wt_reused = True
+            return None
+        if isolated:
+            return ToolResult(
+                status="error", result=None, tool_name=self.name,
+                error=(f"session '{resume_id}' was not started in an isolated "
+                       "worktree — omit isolated to continue in its original "
+                       "workspace, or omit resume_id to create a new isolated "
+                       "worktree"))
+        return None
+
     async def _maybe_make_worktree(self, run: _DelegateRun) -> ToolResult | None:
-        """Phase — isolated mode: create the throwaway git worktree. Returns
-        the error ToolResult when isolation was requested but can't be built,
-        None otherwise."""
-        # Isolated mode: the coder works in a throwaway git worktree, the live
-        # tree stays untouched, and the caller reviews/merges/discards the diff
-        # afterwards with the (confirmation-gated) git tools.
-        isolated = run.args.get("isolated")
-        if isolated is None:
-            isolated = bool(run.cfg.get("isolated", False))
+        """Phase — isolated mode: reuse a resumed session's retained worktree,
+        or create a throwaway git worktree for a fresh isolated delegation.
+        Returns the error ToolResult when isolation can't be satisfied."""
+        isolated_arg = run.args.get("isolated")
+        isolated = (bool(run.cfg.get("isolated", False))
+                    if isolated_arg is None else bool(isolated_arg))
+        resume_id = (run.args.get("resume_id") or "").strip() or None
+        if resume_id:
+            return await self._resolve_resumed_worktree(
+                run, resume_id, isolated_arg, isolated)
         if isolated:
             run.wt = await _make_worktree(run.ctx)
             if run.wt.get("error"):
@@ -1049,12 +1140,17 @@ class SpecialistDelegate(Tool):
     async def _spawn_child(self, run: _DelegateRun) -> None:
         """Phase — spawn the specialist child. The execute() outer finally
         restores evicted models after authored checks and review."""
+        resume_id = (run.args.get("resume_id") or "").strip() or None
         # A scratch-only parent has work_root=None; its tmp_root IS the visible
-        # workspace. Passing None here would give the child a fresh scratch dir
-        # and leave the parent unable to see the specialist's deliverables.
-        child_root = (run.wt["path"] if run.wt else
-                      (getattr(run.ctx, "work_root", None)
-                       or getattr(run.ctx, "tmp_root", None)))
+        # workspace. On resume with no revalidated worktree, pass None so the
+        # child session keeps its saved work_root rather than overriding it.
+        if run.wt:
+            child_root = run.wt["path"]
+        elif resume_id:
+            child_root = None
+        else:
+            child_root = (getattr(run.ctx, "work_root", None)
+                          or getattr(run.ctx, "tmp_root", None))
         from runtime.tool_base import role_sampling
         # Optional spawn sampling is omitted when empty so older custom
         # wrappers keep working. §4b: the specialist's own preset
@@ -1067,7 +1163,6 @@ class SpecialistDelegate(Tool):
             # No verified target survived the swap: never retry a dead port
             # or let an evicted brain answer through a static proxy chain.
             _rs["disable_fallbacks"] = True
-        resume_id = (run.args.get("resume_id") or "").strip() or None
         run.child = await run.ctx.spawn(
             run.task, tools=run.tools, model=run.model,
             name=_child_label(run), budget=run.budget, verify=run.verify,
@@ -1079,6 +1174,10 @@ class SpecialistDelegate(Tool):
                 "tool_ceiling": _expandable_tools_for(run.wanted)}
                if "tools.load" in run.tools else {}),
             **({"resume_id": resume_id} if resume_id else {}))
+        if run.wt and isinstance(run.child, dict) and run.child.get("child_id"):
+            upd = _spawn_session_fn(run.ctx, "update_session_meta")
+            if upd is not None:
+                upd(run.child["child_id"], worktree=dict(run.wt))
 
     async def _rerun_authored_check(self, run: _DelegateRun) -> None:
         """Phase — mechanically re-run the specialist's authored `CHECK:
@@ -1208,7 +1307,13 @@ class SpecialistDelegate(Tool):
         if run.swap_back_note:
             result["swap_back"] = run.swap_back_note
         if run.wt:
-            result["isolation"] = await _worktree_report(run.wt)
+            iso = await _worktree_report(run.wt)
+            result["isolation"] = iso
+            if iso.get("cleaned_up") and child.get("child_id"):
+                upd = _spawn_session_fn(run.ctx, "update_session_meta")
+                if upd is not None:
+                    upd(child["child_id"],
+                        worktree={**run.wt, "cleaned_up": True})
         if not run.model:
             result["note"] = ("no coder alias configured (tools.code.delegate.model) "
                               "and no coding-strong specialist live; ran on the "

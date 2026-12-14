@@ -222,6 +222,11 @@ class Tool(ABC):
     # requires this flag (or a justified exception) on any tool that spawns
     # host processes or drives ServeStart/ModelUse/JobStart.
     admin_only: bool = False
+    # True for tools that mutate live GPU / model-server state (evicting the
+    # brain, swapping/measuring models, starting/stopping GPU servers). Any
+    # batch containing a gpu_exclusive tool runs sequentially instead of via
+    # asyncio.gather so sibling inference calls cannot collide on VRAM/tenants.
+    gpu_exclusive: bool = False
 
     def needs_confirmation(self, args: dict[str, Any], context: ToolContext) -> bool:
         """Whether THIS call needs human approval. Defaults to the static

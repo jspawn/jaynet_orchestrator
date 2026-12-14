@@ -195,6 +195,31 @@ class SpawnService:
             }
         return rid, sess, None
 
+    def session_info(self, resume_id: str | None) -> dict[str, Any] | None:
+        """Read-only snapshot of a stored child session (e.g. for delegate
+        worktree continuity before provisioning a new workspace)."""
+        rid = str(resume_id or "").strip()
+        if not rid:
+            return None
+        sess = self._sessions.get(rid)
+        if sess is None:
+            return None
+        out = dict(sess)
+        if isinstance(sess.get("meta"), dict):
+            out["meta"] = dict(sess["meta"])
+        return out
+
+    def update_session_meta(self, child_id: str | None, **meta: Any) -> None:
+        """Attach or update auxiliary metadata (such as retained worktree info)
+        on an existing child session."""
+        cid = str(child_id or "").strip()
+        sess = self._sessions.get(cid)
+        if sess is None:
+            return
+        cur = dict(sess.get("meta") or {})
+        cur.update(meta)
+        sess["meta"] = cur
+
     @staticmethod
     def _merge_session(
         sess: dict[str, Any] | None, *,
@@ -233,6 +258,7 @@ class SpawnService:
         ]
         if len(hist) > _MAX_SESSION_HISTORY:
             hist = hist[-_MAX_SESSION_HISTORY:]
+        prev_meta = (self._sessions.get(cid) or {}).get("meta")
         self._sessions[cid] = {
             "history": hist,
             "model": model,
@@ -245,6 +271,7 @@ class SpawnService:
             "vision": vision,
             "share_private": bool(child_share),
             "private_tainted": bool(initial_taint or child.get("private_tainted")),
+            "meta": dict(prev_meta) if isinstance(prev_meta, dict) else {},
         }
         while len(self._sessions) > _MAX_CHILD_SESSIONS:
             oldest = next(iter(self._sessions))

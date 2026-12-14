@@ -62,6 +62,7 @@ def _view(ctx: ToolContext, entry: dict) -> dict:
 class ServeStart(Tool):
     name = "serve.start"
     admin_only = True
+    gpu_exclusive = True
     description = (
         "Launch a model server (a second LLM, an embedder, or a reranker) on a GPU, "
         "pinned to GPU 1 by default so GPU 0 stays free for the brain. Give a `preset` "
@@ -273,6 +274,7 @@ class ServeStart(Tool):
 class ServeStop(Tool):
     name = "serve.stop"
     admin_only = True
+    gpu_exclusive = True
     description = ("Stop a running model server by name and free its VRAM. Also "
                    "deregisters its LiteLLM alias if one was created.")
     parameters = {"type": "object",

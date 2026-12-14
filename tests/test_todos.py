@@ -208,12 +208,12 @@ def test_update_accepts_full_list_resend_and_status_aliases():
     assert res["status"] == "ok"
     assert [i["status"] for i in res["items"]] == ["done", "working", "pending"]
     assert res["items"][2]["desc"] == "run the suite"
-    # one bad entry fails the batch and names it
+    # one bad entry fails the batch atomically and names it
     err = tl.apply({"action": "update", "items": [
         {"title": "fix", "status": "done"},
         {"title": "nope", "status": "done"}]})
     assert err["status"] == "error" and "nope" in err["error"]
-    assert tl.items[1]["status"] == "done"   # good entries still applied
+    assert tl.items[1]["status"] == "working"  # atomic rollback preserves prior state
 
 
 def test_add_accepts_items_list():
