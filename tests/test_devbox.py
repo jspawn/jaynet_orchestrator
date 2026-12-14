@@ -66,7 +66,10 @@ def podman_calls(monkeypatch, tmp_path):
 
 
 def test_network_cut_on_private_taint(tmp_path):
-    assert D._network(_ctx(tmp_path)) is True            # default: on
+    ctx = _ctx(tmp_path)
+    assert not D._network(ctx)  # private workspace
+    ctx.has_private_files = False
+    assert D._network(ctx)
     assert D._network(_ctx(tmp_path, taint=True)) is False
     cfg = {"tools": {"code": {"devbox": {"enabled": True, "network": False}}}}
     assert D._network(_ctx(tmp_path, cfg=cfg)) is False
@@ -113,7 +116,9 @@ def test_ensure_reuses_running_container(tmp_path, monkeypatch):
 def test_ensure_starts_container_with_mounts(tmp_path, podman_calls):
     (tmp_path / "work").mkdir()
     uploads = (tmp_path / "data" / "uploads" / "alice").resolve()
-    ctr = asyncio.run(D.ensure(_ctx(tmp_path, extra_roots=[str(uploads)])))
+    ctx = _ctx(tmp_path, extra_roots=[str(uploads)])
+    ctx.share_private = True
+    ctr = asyncio.run(D.ensure(ctx))
     assert ctr is not None and ctr["network"] is True
     run = next(c for c in podman_calls if c[0] == "run")
     argv = " ".join(run)
@@ -122,8 +127,8 @@ def test_ensure_starts_container_with_mounts(tmp_path, podman_calls):
     assert f"{uploads}:{uploads}:rw" in argv
     assert "--rm" in run and "sleep" in run
     assert "--network" not in run
-    # cache volumes shared across runs
-    assert "jaynet-devbox-cargo:/usr/local/cargo/registry:rw" in argv
+    assert any(arg.startswith("jaynet-devbox-cargo-") and
+               arg.endswith("-online:/usr/local/cargo/registry:rw") for arg in run)
 
 
 def test_ensure_no_network_when_tainted(tmp_path, podman_calls):
@@ -202,7 +207,7 @@ def test_attempt_returns_devbox_result(tmp_path, podman_calls):
         {"command": "cargo build"}, _ctx(tmp_path), tmp_path / "work",
         "cargo build", 120, 200, 12000))
     assert note is None and r is not None and r.status == "ok"
-    assert r.result["sandbox"] == "devbox" and r.result["network"] is True
+    assert r.result["sandbox"] == "devbox" and r.result["network"] is False
     assert r.result["stdout"] == "compiled ok"
     exe = next(c for c in podman_calls if c[0] == "exec")
     assert "timeout" in exe and "cargo build" in exe
@@ -416,7 +421,7 @@ def test_attempt_cuts_network_on_late_taint(tmp_path, monkeypatch):
     async def fake(*args, timeout=30):
         calls.append(args)
         if args[0] == "inspect":
-            return 0, "true\n", ""
+            return (1, "", "") if any(c[0] == "rm" for c in calls) else (0, "true\n", "")
         return 0, "", ""
     monkeypatch.setattr(D, "_podman", fake)
     monkeypatch.setattr(D, "_image_ok", None)

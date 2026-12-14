@@ -113,10 +113,40 @@ def _attach_swarm_card(out: dict, config: dict) -> None:
     }
 
 
+def _login_worker(state):
+    """Bound both active hashes and queued requests, including abandoned logins."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="login")
+    slots = asyncio.Semaphore(6)
+
+    async def stop():
+        workers.shutdown(wait=False, cancel_futures=True)
+
+    async def verify(fn, *args):
+        if slots.locked():
+            raise HTTPException(429, "login busy, retry later")
+        await slots.acquire()
+        try:
+            future = asyncio.get_running_loop().run_in_executor(workers, fn, *args)
+        except BaseException:
+            slots.release()
+            raise
+        future.add_done_callback(lambda _: slots.release())
+        return await asyncio.shield(future)
+
+    state.shutdown_hooks.append(stop)
+    return verify
+
+
 def register(app, s):
     runtime = s.runtime
     users = s.users
-    throttle = s.throttle
+    from web.auth import LoginThrottle
+    login_throttle = s.throttle
+    throttle = LoginThrottle()  # account reauthentication is independent of login traffic
+    ip_limit = LoginThrottle(max_fails=30, window=60, lock_s=60)
+    verify_login = _login_worker(s)
     secret = s.secret
     cookie_secure = s.cookie_secure
     max_project_file_mb = s.max_project_file_mb
@@ -157,23 +187,24 @@ def register(app, s):
         # No peer IP (unusual) → username-only key, the pre-L3 behavior.
         ip = _client_ip(request)
         key = f"u:{req.username}@{ip}" if ip else f"u:{req.username}"
-        ra = throttle.retry_after(key)
+        ra = max(login_throttle.retry_after(key), ip_limit.retry_after(ip))
         if ra:
             return JSONResponse({"detail": "too many attempts; try again later"},
                                 status_code=429, headers={"Retry-After": str(ra)})
-        u = await asyncio.to_thread(users.verify, req.username, req.password)
+        ip_limit.record_failure(ip)
+        u = await verify_login(users.verify, req.username, req.password)
         if not u:
-            throttle.record_failure(key)
+            login_throttle.record_failure(key)
             raise HTTPException(status_code=401, detail="invalid credentials")
         if users.has_totp(req.username):
             if not req.code:
                 # distinct code so the UI can reveal the 2FA field (not a failure)
                 raise HTTPException(status_code=401, detail="totp_required")
-            if not await asyncio.to_thread(users.verify_second_factor,
-                                           req.username, req.code):
-                throttle.record_failure(key)
+            valid = await verify_login(users.verify_second_factor, req.username, req.code)
+            if not valid:
+                login_throttle.record_failure(key)
                 raise HTTPException(status_code=401, detail="invalid two-factor code")
-        throttle.record_success(key)
+        login_throttle.record_success(key)
         resp = JSONResponse({"ok": True, "username": u["username"], "is_admin": u["is_admin"]})
         resp.set_cookie(_COOKIE, sign_session(u["username"], secret,
                                                users.session_epoch(u["username"])),

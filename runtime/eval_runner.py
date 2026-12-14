@@ -1394,6 +1394,7 @@ def _run_checker(script: str, work_root, transcript: list[dict],
             break
     from runtime.tool_base import scrub_env
     env = scrub_env(dict(os.environ))
+    env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     env["EVAL_ANSWER"] = answer[:8000]
     env["EVAL_WORK_ROOT"] = str(work_root)
     if container:
@@ -1401,7 +1402,7 @@ def _run_checker(script: str, work_root, transcript: list[dict],
         env["EVAL_CONTAINER_WORKDIR"] = str(container.get("workdir") or "/app")
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", script], cwd=str(work_root),
+            [sys.executable, "-I", "-B", "-c", script], cwd=str(work_root),
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=_CHECKER_TIMEOUT_S)
     except subprocess.TimeoutExpired:

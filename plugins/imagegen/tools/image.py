@@ -76,7 +76,11 @@ class ImageGenerate(Tool):
             return ToolResult(status="error", result=None,
                               tool_name=self.name,
                               error="prompt may not be empty")
+        if not getattr(ctx, "is_admin", False):
+            args = {**args, "keep_warm_s": 0}
         mod = _load_server()
+        if not getattr(ctx, "is_admin", False) and mod.settings(ctx.config)["swap_slots"]:
+            return ToolResult(status="error", result=None, error="GPU swapping requires admin access")
         try:
             out = await mod.SERVER.generate(ctx.config, args)
         except mod.ImagegenError as e:

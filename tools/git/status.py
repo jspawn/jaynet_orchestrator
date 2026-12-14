@@ -25,6 +25,30 @@ def _cfg(ctx: ToolContext) -> dict:
     return ctx.config.get("tools", {}).get("git", {})
 
 
+def _check_metadata(repo: Path, roots: list[Path]) -> None:
+    marker = repo / ".git"
+    try:
+        if marker.is_symlink():
+            raise ValueError
+        gitdir = marker
+        if marker.is_file():
+            line = marker.read_text().strip()
+            if not line.startswith("gitdir: "):
+                raise ValueError
+            gitdir = (repo / line[8:]).resolve(strict=True)
+        if not any(gitdir.is_relative_to(root) for root in roots):
+            raise ValueError
+        common = gitdir / "commondir"
+        if common.is_symlink():
+            raise ValueError
+        if common.exists():
+            path = (gitdir / common.read_text().strip()).resolve(strict=True)
+            if not any(path.is_relative_to(root) for root in roots):
+                raise ValueError
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise PermissionError("invalid or outside workspace git metadata") from exc
+
+
 def _resolve_repo(ctx: ToolContext, repo: str | None) -> Path:
     cfg = _cfg(ctx)
     roots = [Path(r).expanduser().resolve() for r in (cfg.get("allowed_roots") or [])]
@@ -40,9 +64,10 @@ def _resolve_repo(ctx: ToolContext, repo: str | None) -> Path:
     # Resolve a subdirectory to its containing worktree, but never discover an
     # ancestor repository above the allowed roots.
     for candidate in (path, *path.parents):
-        if (candidate / ".git").exists():
+        if (candidate / ".git").is_symlink() or (candidate / ".git").exists():
             if roots and not any(candidate == r or r in candidate.parents for r in roots):
                 raise PermissionError(f"repository {candidate} is outside your workspace")
+            _check_metadata(candidate, roots or [candidate])
             return candidate
     return path
 
@@ -70,6 +95,7 @@ GIT_SAFE_FLAGS = (
 # Approved remote operations need the user's real SSH/agent or credential helper.
 # Repo-local overrides are still rejected by _config_refusal before every call.
 GIT_REMOTE_SAFE_FLAGS = (
+    "-c", "http.followRedirects=false",
     "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
     "-c", "diff.external=", "-c", "protocol.ext.allow=never",
 )
@@ -77,7 +103,7 @@ GIT_REMOTE_SAFE_FLAGS = (
 # Unknown filter/merge driver names cannot be neutralized with a fixed -c list.
 # Refuse local config that could execute one before any real git operation.
 _DANGEROUS_CONFIG = re.compile(
-    r"(?:filter\..+\.(?:clean|smudge|process)|"
+    r"(?:core\.worktree|extensions\.worktreeconfig|filter\..+\.(?:clean|smudge|process)|"
     r"diff\..+\.(?:command|textconv)|merge\..+\.driver|core\.gitproxy|"
     r"include\.path|includeIf\..+\.path|core\.askPass|gpg\.program|"
     r"remote\..+\.(?:uploadpack|receivepack)|core\.sshCommand|"
@@ -101,14 +127,16 @@ def _git_env(repo: Path, *, allow_global: bool = False) -> dict[str, str]:
 
 
 async def _config_refusal(repo: Path) -> str | None:
+    # Inspect effective local and worktree values, without following includes.
+    # The include directives themselves are refused below.
     try:
         rc, out, _ = await proc_run(
-            ["git", *GIT_SAFE_FLAGS, "-C", str(repo), "config", "--local",
-             "--includes", "--null", "--list"], env=_git_env(repo), timeout=10)
+            ["git", "-C", str(repo), "config",
+             "--no-includes", "--null", "--list"], env=_git_env(repo), timeout=10)
     except TimeoutError:
         return "git config inspection timed out"
     if rc != 0:
-        return None                 # the actual git command reports repo errors
+        return "git config inspection failed"
     for item in out.split(b"\0"):
         key = item.split(b"\n", 1)[0].decode("utf-8", "replace")
         if _DANGEROUS_CONFIG.fullmatch(key):

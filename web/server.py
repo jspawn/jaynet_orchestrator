@@ -339,6 +339,9 @@ def _enforce_auth_policy(path: str, request: Request, auth_via: str) -> JSONResp
                     and not (path == "/api/2fa/status" and request.method == "GET"))
                    or path.startswith("/api/account/tokens")
                    or path in ("/api/account/password", "/api/account/logout-all"))
+    if auth_via == "personal" and path.startswith(("/api/admin/users", "/api/admin/studio",
+                                                    "/api/admin/plugins", "/api/admin/restore")):
+        cookie_only = True
     if cookie_only and auth_via != "cookie":
         return JSONResponse({"detail": "cookie session required"}, status_code=403)
     return None
@@ -756,6 +759,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
             else:
                 uname = users.verify_api_token(bearer)            # per-user API token
                 if uname:
+                    auth_via = "personal"
                     u = users.get(uname)
                     if u:
                         user = u
@@ -786,7 +790,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
             return _max_upload
         if path == "/api/admin/restore":
             return _max_restore + 1024 * 1024
-        if path == "/api/admin/studio/import":
+        if path in ("/api/admin/studio/import", "/api/admin/presets/import"):
             return _PACK_MAX_BYTES + 1024 * 1024
         if path.endswith("/file") and \
                 path.startswith(("/api/projects/", "/api/chat-scratch/")):

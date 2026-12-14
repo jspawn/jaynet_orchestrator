@@ -172,6 +172,7 @@ class SpawnService:
     is_admin: bool
     think: bool
     parent_tool_ceiling: list[str] | None = None
+    parent_ctx: Any = None
     # Reservation ledger for concurrent sub-agents (audit B1): prevents N
     # parallel children from each claiming 100% of the parent's remaining
     # token/cost ceiling before siblings finish.
@@ -434,7 +435,7 @@ class SpawnService:
                      if self.ask_provider is not None else None)
         child_share = _narrow_share_private(self.share_private, share_private)
         gate = cloud_gate.spawn_gate(model, self.run_config,
-                                     private_taint=bool(rs.private_taint),
+                                     private_taint=bool(rs.private_taint or (sess and sess.get("private_tainted"))),
                                      share_private=child_share)
         if gate:
             gate_args = {"task": task[:500], "model": model,
@@ -558,6 +559,10 @@ class SpawnService:
                 # parent's permitted ceiling; direct caller-fixed runs stay fixed.
                 tool_expansion=tool_expansion, tool_ceiling=child_ceiling,
             )
+            if child and child.get("private_tainted"):
+                rs.private_taint.add(max(0, len(rs.messages) - 1))
+                if self.parent_ctx is not None:
+                    self.parent_ctx.private_taint = True
             self._finish_session(
                 child, resumed_cid,
                 prev_history=child_history, task=task,

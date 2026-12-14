@@ -458,6 +458,7 @@ let composerCleared = false;
 
 const ctx = {
   JOB_SEEN_KEY: "jaynet.jobSeen",
+  sending: false, chatEpoch: 0,
   currentRun: null,
   cur: null,
   pending: null,
@@ -516,7 +517,7 @@ const ctx = {
   },
 };
 
-vm.runInNewContext(sendNowSrc + "\n" + pollJobsSrc, ctx);
+vm.runInNewContext(extractFn("postTurn") + "\n" + sendNowSrc + "\n" + pollJobsSrc, ctx);
 (async () => {
   await ctx.pollJobs();
   if (capturedBtns.length !== 1) throw new Error("expected 1 button, got " + capturedBtns.length);

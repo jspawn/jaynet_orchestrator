@@ -92,12 +92,8 @@ async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | 
 def _session(args: dict, ctx: ToolContext) -> str:
     """Same per-run default as browser.browse — the recon/websec verbs read
     the sessions browse opens, so the name must line up."""
-    explicit = str(args.get("session") or "").strip()
-    raw = re.sub(r"[^A-Za-z0-9_.-]", "-", explicit or ctx.request_id[:8])[:128]
-    owner = re.sub(r"[^A-Za-z0-9_.-]", "-", str(getattr(ctx, "owner", None) or ""))[:64]
-    if not owner and explicit:
-        return explicit
-    return f"jaynet-{owner}-{raw}" if owner else f"jaynet-{raw}"
+    from plugins.h5i.session_id import session_id
+    return session_id(getattr(ctx, "owner", None), ctx.request_id, args.get("session"))
 
 
 async def _net_refusal(url: str, tool: str, schemes: tuple[str, ...]) -> str | None:
@@ -107,14 +103,18 @@ async def _net_refusal(url: str, tool: str, schemes: tuple[str, ...]) -> str | N
     schemeless host:port form gets the host check only. Keep the policy in
     sync with _url_refusal in browse.py."""
     s = url.strip()
-    if "://" in s:
+    try:
+        if "://" not in s:
+            if "grpc" not in schemes or not re.fullmatch(r"(?:\[[0-9A-Fa-f:]+\]|[\w.-]+):\d+", s):
+                return "refused: explicit endpoint scheme required"
+            s = "grpc://" + s
         parsed = urlparse(s)
-        if parsed.scheme not in schemes:
-            return (f"refused: only {'/'.join(schemes)} endpoints "
-                    f"(got {parsed.scheme}://)")
-        host = parsed.hostname or ""
-    else:
-        host = s.split("/")[0].split(":")[0]
+        if (parsed.scheme not in schemes or not parsed.hostname or parsed.username is not None
+                or "\\" in s or parsed.port == 0):
+            return "refused: invalid endpoint"
+        host = parsed.hostname
+    except ValueError:
+        return "refused: invalid endpoint"
     reason = await ssrf_refusal(host)
     return refusal_text(tool, reason, host) if reason else None
 

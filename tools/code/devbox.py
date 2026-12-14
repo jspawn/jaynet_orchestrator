@@ -14,15 +14,14 @@ Lifecycle (no loop hooks needed — self-managing):
   host path — exactly the roots code.run may touch, so confinement matches
   the firejail path and skill/prompt paths work verbatim.
 - Dependency caches (cargo registry, go module cache, npm cache) live on
-  SHARED named volumes — downloads survive the per-run containers, so
+  owner- and network-specific volumes — downloads survive the per-run containers, so
   iterative builds stay fast.
 - Idle reaper: every ensure() stops containers whose last use is older than
   idle_ttl_s (default 30 min). A crashed web process just leaves them until
   the next call reaps.
-- Network: toolchains need registries for real work, so the container is
-  networked by default (config `network`) — EXCEPT on private-tainted runs,
-  where it is always started with --network=none so a snippet cannot curl
-  workspace data out (same privacy posture as the cloud gate).
+- Network requires an explicit request, code.run.allow_network, and devbox
+  network access. Private results force isolation. Private mounts require
+  share_private for network use, even on the first call.
 - Degradation: podman missing, image not built, container start failing →
   the caller falls back to the classic firejail path with a note; a run
   never breaks because the devbox isn't there.
@@ -46,7 +45,7 @@ log = logging.getLogger(__name__)
 _CONTAINER_PREFIX = "jaynet-devbox-"
 _WORK_DIR = "/work"
 _TMP_DIR = "/tmp/run"
-# Shared dependency caches → container paths (see containers/devbox/Containerfile).
+# Per-owner dependency caches → container paths (see containers/devbox/Containerfile).
 _CACHE_VOLUMES = (
     ("jaynet-devbox-cargo", "/usr/local/cargo/registry"),
     ("jaynet-devbox-gocache", "/go/pkg/mod"),
@@ -77,7 +76,8 @@ def container_name(ctx: ToolContext) -> str:
 
 def _network(ctx: ToolContext, *, force_offline: bool = False) -> bool:
     """Container gets network unless this call or the conversation requires isolation."""
-    if force_offline or getattr(ctx, "private_taint", False):
+    if (force_offline or getattr(ctx, "private_taint", False)
+            or (getattr(ctx, "has_private_files", True) and not getattr(ctx, "share_private", False))):
         return False
     return bool(cfg(ctx).get("network", True))
 
@@ -336,8 +336,12 @@ async def ensure(ctx: ToolContext, *, force_offline: bool = False) -> dict | Non
     for r in (getattr(ctx, "extra_roots", None) or []):
         rp = str(Path(r).resolve())
         argv += ["-v", f"{rp}:{rp}:rw"]
+    import hashlib
+    owner = str(getattr(ctx, "owner", None) or work_root)
+    scope = hashlib.sha256(owner.encode()).hexdigest()[:24]
+    lane = "online" if network else "offline"
     for vol, dest in _CACHE_VOLUMES:
-        argv += ["-v", f"{vol}:{dest}:rw"]
+        argv += ["-v", f"{vol}-{scope}-{lane}:{dest}:rw"]
     if not network:
         argv += ["--network", "none"]
     argv += [image, "sleep", "infinity"]
@@ -390,15 +394,8 @@ def map_cwd(ctr: dict, cwd: Path, ctx: ToolContext) -> str:
 
 
 async def _cut_network(ctx: ToolContext, ctr: dict) -> dict | None:
-    """Cut a live container's network, recreating it when rootless Podman
-    cannot disconnect its runtime network. None means isolation failed."""
-    rc, _, _ = await _podman("network", "disconnect", "podman", ctr["name"])
-    if rc == 0:
-        ctr["network"] = False
-        _touch(ctx, ctr["name"], str(Path(ctx.work_root).resolve()), network=False)
-        return ctr
-    log.warning("devbox: network disconnect failed for %s; recreating offline",
-                ctr["name"])
+    """Recreate offline so the container also releases online cache mounts."""
+    await _podman("network", "disconnect", "podman", ctr["name"])
     await _podman("rm", "-f", ctr["name"])
     try:
         (_state_dir(ctx) / f"{ctr['name']}.json").unlink(missing_ok=True)
@@ -416,7 +413,9 @@ async def attempt(args: dict, ctx: ToolContext, cwd: Path, command: str,
     """Try the command in this run's devbox container. (None, note) means the
     devbox is unavailable — the caller falls back to its classic sandbox and
     shows the note. Otherwise a finished ToolResult."""
-    force_offline = args.get("network") is False or bool(getattr(ctx, "private_taint", False))
+    run_cfg = ((ctx.config.get("tools") or {}).get("code") or {}).get("run") or {}
+    force_offline = (args.get("network") is not True or not run_cfg.get("allow_network")
+                     or not _network(ctx))
     ctr = await ensure(ctx, force_offline=force_offline)
     if ctr is None:
         return None, ("devbox unavailable (podman/image/container start — see "

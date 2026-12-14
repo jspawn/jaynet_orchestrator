@@ -190,6 +190,7 @@ def test_tool_contract(server, monkeypatch):
     assert "prompt" in t.parameters["required"]
 
     class _Ctx:
+        is_admin = True
         config = {"plugins": {"imagegen": {"sd_binary": "/nope"}}}
 
     res = asyncio.run(t.execute({"prompt": "a cube"}, _Ctx()))
@@ -220,6 +221,7 @@ def test_tool_stages_png_as_download(server, monkeypatch, tmp_path):
     work.mkdir()
 
     class _Ctx:
+        is_admin = True
         config = {**cfg, "web": {"outputs_dir": str(tmp_path / "out")}}
         request_id = "r1"
         owner = "u1"
@@ -261,6 +263,7 @@ def test_tool_mirrors_png_into_workspace(server, monkeypatch, tmp_path):
     work.mkdir()
 
     class _Ctx:
+        is_admin = True
         config = {**cfg, "web": {"outputs_dir": str(tmp_path / "out")}}
         request_id = "r1"
         owner = "u1"
@@ -541,6 +544,7 @@ def test_tool_mirror_overwrites_stale_copy(server, monkeypatch, tmp_path):
     (work / name).write_bytes(b"stale")
 
     class _Ctx:
+        is_admin = True
         config = {**cfg, "web": {"outputs_dir": str(tmp_path / "out")}}
         request_id = "r1"
         owner = "u1"
@@ -577,6 +581,7 @@ def test_tool_mirror_failure_keeps_original_path(server, monkeypatch,
     blocked.write_text("a file, not a dir")   # copyfile into it fails
 
     class _Ctx:
+        is_admin = True
         config = {**cfg, "web": {"outputs_dir": str(tmp_path / "out")}}
         request_id = "r1"
         owner = "u1"
@@ -622,3 +627,13 @@ def test_backend_router_marks_result_and_downs_every_backend(server):
     assert out == {"path": "fake.png", "backend": "fake"}
     asyncio.run(router.down())
     assert selected.down_calls == other.down_calls == 1
+
+
+def test_swap_requires_admin_and_warm_delay_validated_first(server):
+    mod, cfg, _ = server
+    tool = _load("imagegen_plugin_tool", "tools/image.py").ImageGenerate()
+    ctx = SimpleNamespace(config=cfg, is_admin=False)
+    result = asyncio.run(tool.execute({"prompt": "a cube"}, ctx))
+    assert result.status == "error" and "admin" in result.error
+    with pytest.raises(mod.ImagegenError, match="keep_warm_s"):
+        asyncio.run(mod.SERVER.generate(cfg, {"prompt": "a cube", "keep_warm_s": "bad"}))

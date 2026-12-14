@@ -94,7 +94,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]
     if not argv or Path(argv[0]).name not in {"node", "npm", "npx", "yarn", "pnpm",
                                                "eslint", "tsc"}:
         sandbox.append("--rlimit-as=2147483648")
-    sandbox += _home_blacklist()
+    sandbox += _home_blacklist(cwd, venv)
     try:
         rc, out, err = await proc_run(sandbox + argv, cwd=str(cwd),
                                       env=scrub_env(dict(os.environ)), timeout=timeout)

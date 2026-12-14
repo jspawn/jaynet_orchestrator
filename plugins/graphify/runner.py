@@ -163,7 +163,7 @@ def augment_with_wiki(graph_json: Path, wiki_dir: Path) -> int:
     write when there's no wiki or the graph is unreadable — never breaks a
     build."""
     wiki_dir = Path(wiki_dir)
-    if not wiki_dir.is_dir():
+    if wiki_dir.is_symlink() or not wiki_dir.is_dir():
         return 0
     graph_json = Path(graph_json)
     try:
@@ -184,6 +184,8 @@ def augment_with_wiki(graph_json: Path, wiki_dir: Path) -> int:
     pages: dict[str, dict] = {}   # node id -> {md, title, text}
     stems: dict[str, str] = {}    # kebab stem -> node id (for [[links]])
     for md in sorted(wiki_dir.rglob("*.md")):
+        if md.is_symlink() or not md.resolve().is_relative_to(wiki_dir.resolve()):
+            continue
         try:
             text = md.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -306,6 +308,8 @@ async def _build(projects_dir: str | Path, owner: str | None, pid: str,
     env["OPENAI_MODEL"] = model
     log_lines: list[str] = []
     try:
+        if files.is_symlink() or any(p.is_symlink() for p in files.rglob("*")):
+            raise ValueError("graph extraction requires a symlink-free workspace")
         rc = await asyncio.wait_for(_run([
             sys.executable, "-m", "graphify", "extract", str(files),
             "--out", str(proj),

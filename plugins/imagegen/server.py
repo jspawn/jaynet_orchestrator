@@ -86,6 +86,15 @@ def settings(config: dict) -> dict:
     return out
 
 
+def _warm_delay(args: dict, cfg: dict) -> float:
+    import math
+    raw = args.get("keep_warm_s")
+    delay = float(cfg["keep_warm_s"] if raw is None else raw)
+    if not math.isfinite(delay):
+        raise ValueError("non-finite delay")
+    return min(3600.0, max(0.0, delay))
+
+
 class ImagegenError(Exception):
     """Invalid backend, missing runtime files, or generation failed."""
 
@@ -261,6 +270,10 @@ class BaseImageServer:
     # -- generation ---------------------------------------------------------------
     async def generate(self, config: dict, args: dict) -> dict:
         cfg = settings(config)
+        try:
+            args = {**args, "keep_warm_s": _warm_delay(args, cfg)}
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ImagegenError("keep_warm_s must be a finite number") from exc
         async with self._lock:
             await self._stop_slots(cfg)
             hibernated = list(self.slots_stopped)
@@ -303,9 +316,10 @@ class BaseImageServer:
     def _rearm_reaper(self, config: dict, args: dict) -> None:
         if self._reaper is not None and not self._reaper.done():
             self._reaper.cancel()
-        keep = args.get("keep_warm_s")
-        cfg = settings(config)
-        delay = min(3600.0, max(0.0, float(keep))) if keep is not None else cfg["keep_warm_s"]
+        try:
+            delay = _warm_delay(args, settings(config))
+        except (TypeError, ValueError, OverflowError):
+            delay = 0.0
         from runtime import proc  # tracked: named, logged, cancelled at shutdown
         if delay <= 0:
             self._reaper = proc.spawn_background(self._reap(config),

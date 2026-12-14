@@ -217,16 +217,16 @@ else
     WEB_TOKEN="$(gen_secret 36)"
     MASTER_KEY="sk-local-$(gen_secret 24)"
     ADMIN_PASSWORD="$(gen_secret 12)"
-    sed -i \
-        -e "s|^JAYNET_SESSION_SECRET=<long-random-string>|JAYNET_SESSION_SECRET=${SESSION_SECRET}|" \
-        -e "s|^JAYNET_WEB_TOKEN=<long-random-token>|JAYNET_WEB_TOKEN=${WEB_TOKEN}|" \
-        -e "s|^LITELLM_MASTER_KEY=<key>|LITELLM_MASTER_KEY=${MASTER_KEY}|" \
-        -e "s|^# JAYNET_ADMIN_USER=admin|JAYNET_ADMIN_USER=admin|" \
-        -e "s|^# JAYNET_ADMIN_PASSWORD=change-me-then-remove|JAYNET_ADMIN_PASSWORD=${ADMIN_PASSWORD}|" \
-        -e "s|^#JAYNET_DATA=.*|JAYNET_DATA=${DATA_DIR}|" \
-        -e "s|^#JAYNET_MODELS=.*|JAYNET_MODELS=${MODELS_DIR}|" \
-        -e "s%^\(TAVILY\|MOONSHOT\|GEMINI\|DASHSCOPE\|OPENROUTER\)_API_KEY=<key>%#\1_API_KEY=<key>%" \
-        "$ENV_FILE"
+    sed -i -f - "$ENV_FILE" <<EOF
+s|^JAYNET_SESSION_SECRET=<long-random-string>|JAYNET_SESSION_SECRET=${SESSION_SECRET}|
+s|^JAYNET_WEB_TOKEN=<long-random-token>|JAYNET_WEB_TOKEN=${WEB_TOKEN}|
+s|^LITELLM_MASTER_KEY=<key>|LITELLM_MASTER_KEY=${MASTER_KEY}|
+s|^# JAYNET_ADMIN_USER=admin|JAYNET_ADMIN_USER=admin|
+s|^# JAYNET_ADMIN_PASSWORD=change-me-then-remove|JAYNET_ADMIN_PASSWORD=${ADMIN_PASSWORD}|
+s|^#JAYNET_DATA=.*|JAYNET_DATA=$(sed_esc "$DATA_DIR")|
+s|^#JAYNET_MODELS=.*|JAYNET_MODELS=$(sed_esc "$MODELS_DIR")|
+s%^\(TAVILY\|MOONSHOT\|GEMINI\|DASHSCOPE\|OPENROUTER\)_API_KEY=<key>%#\1_API_KEY=<key>%
+EOF
     # Provider key lines stay commented until the user actually enables that
     # provider (audit D10) — a fresh file has no ACTIVE <key> placeholders.
     # The template ships /srv/orchestrator paths; fix them when cloned elsewhere.

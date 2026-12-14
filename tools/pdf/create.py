@@ -183,7 +183,7 @@ class PdfCreate(Tool):
             dst = src.with_name(src.stem + ".pdf")
         if not dst.name.lower().endswith(".pdf"):
             dst = dst.with_name(dst.name + ".pdf")
-        if not (dst == root or root in dst.parents):
+        if dst.is_symlink() or root not in dst.resolve().parents:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="invalid output path")
         out_rel = str(dst.relative_to(root))
@@ -219,7 +219,8 @@ class PdfCreate(Tool):
                               error=f"PDF render failed: {type(e).__name__}: {e}")
 
         dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(data)
+        from runtime.workspace_io import replace_regular
+        replace_regular(dst, data)
         note = f"wrote {out_rel} ({len(data)} bytes) — visible in the file manager and downloadable"
         if resolved_note:
             note = resolved_note + "; " + note

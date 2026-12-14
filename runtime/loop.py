@@ -287,7 +287,7 @@ def _compact_messages(messages: list[dict], cfg: dict, pinned: set | None = None
     return _compact_messages_detailed(messages, cfg, pinned)["compacted"]
 
 
-def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
+def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=None,
                 is_admin=False, disabled_tools=None,
                 confirm_provider=None, ask_provider=None, emit=None):
     """Build a ctx.spawn for contexts WITHOUT a parent agent run (slash commands).
@@ -304,6 +304,8 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
     must pass the role explicitly. disabled_tools carries the caller's tool
     policy (global disable list + per-user gates) into the child run.
     """
+    private = bool(getattr(parent_ctx, "private_taint", False))
+
     async def spawn(task: str, *, tools: list[str] | None = None,
                     model: str | None = None, name: str | None = None,
                     budget: dict | None = None,
@@ -311,7 +313,14 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
                     todos_sync: bool = False,
                     work_root_path: str | None = None,
                     base_system: str | None = None,
-                    sampling: dict | None = None) -> dict:
+                    sampling: dict | None = None, vision: bool | None = None,
+                    tool_expansion: bool = False, tool_ceiling: list[str] | None = None,
+                    resume_id: str | None = None) -> dict:
+        nonlocal private
+        if resume_id:
+            return {"status": "error", "answer": "", "error": "no session to resume in slash mode"}
+        if parent_ctx is not None:
+            share_private = bool(parent_ctx.share_private and share_private is not False)
         # todos_sync is accepted for signature parity with the loop's spawn;
         # the slash path has no parent list, so child todos events simply
         # forward to the stream (no state to sync). base_system likewise:
@@ -353,7 +362,7 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
         # whole conversation off-box, so spawn_gate/confirm_cloud_calls
         # applies here too — D002.
         gate = cloud_gate.spawn_gate(model, runtime.config,
-                                     private_taint=False,
+                                     private_taint=private,
                                      share_private=bool(share_private))
         if gate:
             gate_args = {"task": task[:500], "model": model,
@@ -375,7 +384,9 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
         child = await runtime.run(
             task,
             share_private=bool(share_private),
-            tools=tools,
+            initial_private_taint=private,
+            tools=tools, vision=vision, tool_expansion=tool_expansion,
+            tool_ceiling=tool_ceiling,
             model=model,
             depth=1,
             budget_overrides=overrides,
@@ -396,6 +407,10 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None,
                                if router_controls else {})}
                            if sampling or router_controls else None),
         )
+        if child.get("private_tainted"):
+            private = True
+            if parent_ctx is not None:
+                parent_ctx.private_taint = True
         await _emit("subagent_finish", {"name": name or "sub-agent", "depth": 1,
                                         "status": child.get("status"),
                                         "sub_run_id": child.get("run_id"),
@@ -584,6 +599,26 @@ def _stub_only_toolset(registry, allowed: list[str] | None) -> bool:
     return all(isinstance(by_name.get(n), RecordingStubTool) for n in allowed)
 
 
+def _subcall_grant_provider(runtime, rs, **options):
+    from runtime.subcall import SubcallServer
+
+    lock = asyncio.Lock()
+
+    async def grant(_limits: dict) -> dict:
+        async with lock:
+            if rs.subcall_server is None:
+                server = SubcallServer(runtime, **options)
+                try:
+                    await server.start()
+                except BaseException:
+                    await server.close()
+                    raise
+                rs.subcall_server = server
+            return rs.subcall_server.mint_grant()
+
+    return grant
+
+
 async def _revoke_subcall_grant(rs, grant) -> None:
     if rs.subcall_server is not None:
         rs.subcall_server.revoke_grant(grant)
@@ -713,14 +748,16 @@ def _setup_scratch(work_root: str | None, scratch_key: str | None,
     if work_root:
         try:
             _wr = Path(work_root).resolve()
-            _scratch = (_wr / ".tmp" / "scratch").resolve()
+            _scratch = _wr / ".tmp" / "scratch"
             _key = scratch_key or (run_id if depth else None)
             if _key:
                 _key = re.sub(r"[^A-Za-z0-9._-]", "_", str(_key))[:64]
-                _scratch = (_scratch / _key).resolve()
+                if _key in (".", ".."):
+                    _key = uuid.uuid4().hex
+                _scratch = _scratch / _key
             # Defensive: never create-or-clean a path that isn't strictly
             # inside the work_root (symlinked work_root, odd mounts).
-            if _scratch != _wr and _wr in _scratch.parents:
+            if _scratch.resolve() == _scratch:
                 _scratch.mkdir(parents=True, exist_ok=True)
                 for _stale in _scratch.iterdir():
                     if _stale.is_dir() and not _stale.is_symlink():
@@ -1497,18 +1534,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # tools.code.subcalls.enabled: false.
         if (((ctx.config.get("tools") or {}).get("code") or {})
                 .get("subcalls") or {}).get("enabled", True):
-            from runtime.subcall import SubcallServer
-
-            async def _subcall_grant(_limits: dict) -> dict:
-                if rs.subcall_server is None:
-                    rs.subcall_server = SubcallServer(
-                        self, run_id=run_id, config=ctx.config,
-                        default_model=eff_model,
-                        tainted=lambda: bool(rs.private_taint),
-                        budget=rs.budget, emit=emit, emit_cost=emit_cost)
-                    await rs.subcall_server.start()
-                return rs.subcall_server.mint_grant()
-            ctx.subcall_grant = _subcall_grant
+            ctx.subcall_grant = _subcall_grant_provider(
+                self, rs, run_id=run_id, config=ctx.config, default_model=eff_model,
+                tainted=lambda: bool(rs.private_taint), budget=rs.budget,
+                emit=emit, emit_cost=emit_cost)
 
         ctx.subcall_revoke = lambda grant: _revoke_subcall_grant(rs, grant)
 
@@ -1585,6 +1614,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # (audit #1 phase 2) — child allowlist narrowing, sub-budget carving,
         # nested confirm/ask, the cloud spawn gate and parent reconciliation.
         spawn_svc = SpawnService(
+            parent_ctx=ctx,
             runtime=self, run_config=run_config, rs=rs, emit=emit,
             depth=depth, max_depth=max_depth,
             brain_gate=brain_gate, agent_cfg=a_cfg, run_overrides=_ro,
@@ -2024,7 +2054,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
         return await self._finish_run(
             rs, run_id=run_id, emit=emit, verify_spec=verify_spec,
-            ctx_tokens=ctx_tokens, run_tmp_obj=_run_tmp_obj)
+            ctx_tokens=ctx_tokens, run_tmp_obj=_run_tmp_obj, owner=owner)
 
     async def _run_model_turn(self, rs, call_messages, turn_tools,
                                 call_think, emit, emit_token, emit_cost,
@@ -2191,7 +2221,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         return _anchor, _anchor_mode
 
     async def _finish_run(self, rs, *, run_id, emit, verify_spec,
-                          ctx_tokens, run_tmp_obj) -> dict:
+                          ctx_tokens, run_tmp_obj, owner=None) -> dict:
         """Terminal bookkeeping + the result dict — runs on EVERY exit path
         (ok / error / cancelled / budget), after the except clauses have set
         rs.status/final_answer."""
@@ -2225,7 +2255,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # so it goes through to_thread — D019.
         from runtime import hooks as _hooks
         await asyncio.to_thread(
-            _hooks.fire, "on_run_end", {"request_id": run_id,
+            _hooks.fire, "on_run_end", {"request_id": run_id, "owner": owner,
                                         "status": rs.status,
                                         "tools": list(rs.tools_used),
                                         "config": self.config})
@@ -3298,15 +3328,17 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             cap = 8000
         p = Path(work_root) / "state.md"
         try:
-            if cap > 0 and p.stat().st_size > cap:
-                with p.open("rb") as f:
-                    f.seek(-cap, 2)         # 2 = SEEK_END: newest tail only
-                    text = f.read().decode("utf-8", errors="replace").strip()
-                return (text, True) if text else ("", False)
-            text = p.read_text(encoding="utf-8", errors="replace").strip()
+            from runtime.workspace_io import open_regular
+            with open_regular(p) as f:
+                truncated = cap > 0 and f.seek(0, 2) > cap
+                if truncated:
+                    f.seek(-cap, 2)
+                else:
+                    f.seek(0)
+                text = f.read().decode("utf-8", errors="replace").strip()
         except OSError:
             return "", False
-        return (text, False) if text else ("", False)
+        return (text, truncated) if text else ("", False)
 
     @staticmethod
     def _build_state_anchor(content: str, truncated: bool = False):

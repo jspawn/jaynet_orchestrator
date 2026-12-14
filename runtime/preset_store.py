@@ -534,7 +534,7 @@ def context_for_alias(config: dict, alias: str | None) -> int:
     presets = ((config or {}).get("models") or {}).get("presets") or {}
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
     if str(alias).startswith(INTERNAL_ALIAS_PREFIX):
-        preset = presets.get(str(alias)[len(INTERNAL_ALIAS_PREFIX):]) or {}
+        preset = presets.get(parse_internal_preset_alias(str(alias), presets)[0]) or {}
     elif slot:
         preset = resolve_slot(config, slot)
     else:
@@ -563,7 +563,7 @@ def vision_for_alias(config: dict, alias: str | None) -> bool:
         return False
     if str(alias).startswith(INTERNAL_ALIAS_PREFIX):
         presets = ((config or {}).get("models") or {}).get("presets") or {}
-        p = presets.get(str(alias)[len(INTERNAL_ALIAS_PREFIX):]) or {}
+        p = presets.get(parse_internal_preset_alias(str(alias), presets)[0]) or {}
         return bool((p.get("caps") or {}).get("vision"))
     slot = {a: s for s, a in SLOT_ALIASES}.get(str(alias))
     if slot is None:
@@ -615,6 +615,16 @@ def _read_yaml_config() -> dict:
         return yaml.safe_load(open(path)) or {}
     except Exception:
         return {}
+
+
+def portable_conf(conf: str, *, local_backend: bool = False) -> str:
+    """Only locally configured backends may supply native launch directives."""
+    forbidden = {"LLAMA_BIN", "DEVICE_ENV", "SERVER"}
+    if not local_backend:
+        forbidden.update({"SABER_REPO", "SABER_BIN", "WHISPER"})
+    return "".join(line for line in conf.splitlines(keepends=True)
+                   if line.partition("=")[0].strip().removeprefix("export ").strip().upper()
+                   not in forbidden)
 
 
 class PresetStore:
@@ -802,6 +812,7 @@ class PresetStore:
             btype = ""
         if btype and btype != "llama":
             lines.append(f"SERVER={btype}")
+        conf = portable_conf(conf, local_backend=btype in {"saber", "whispercpu"})
         return conf.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
 
     def _row_to_cfg(self, r: sqlite3.Row, binaries: dict | None = None) -> dict:

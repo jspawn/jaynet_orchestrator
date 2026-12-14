@@ -16,6 +16,7 @@ Same confinement + subprocess helpers as the rest of the namespace.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -261,8 +262,17 @@ class GitClone(Tool):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error="no workspace to clone into")
         is_remote = url.startswith(("http://", "https://", "git@", "ssh://", "git://"))
-        if url.startswith(("http://", "https://")):
-            host = urlparse(url).hostname or ""
+        if is_remote:
+            try:
+                if url.startswith("git@"):
+                    match = re.fullmatch(r"git@(\[[^\]]+\]|[^:/@\s]+):.+", url)
+                    host = match[1].strip("[]") if match else ""
+                else:
+                    host = urlparse(url).hostname
+            except ValueError:
+                host = None
+            if not host:
+                return ToolResult(status="error", result=None, error="invalid remote host")
             reason = await ssrf_refusal(host)
             if reason:
                 return ToolResult(status="error", result=None, tool_name=self.name,
@@ -273,6 +283,12 @@ class GitClone(Tool):
             if not any(src == r or r in src.parents for r in roots):
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error=f"local clone source {src} is outside your workspace")
+            from tools.git.status import _check_metadata
+            try:
+                _check_metadata(src, roots)
+            except PermissionError as exc:
+                return ToolResult(status="error", result=None, error=str(exc))
+            url = str(src)
         name = url.rstrip("/").rsplit("/", 1)[-1]
         if name.endswith(".git"):
             name = name[:-4]

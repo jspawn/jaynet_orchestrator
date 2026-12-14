@@ -968,7 +968,7 @@ confirmation:
   # (never bypasses privacy gates or paths outside work_root).
   auto_approve_workspace_edits: false
   # Prefix-matched auto-approval for single, metacharacter-free shell commands
-  # on ops.run and sandboxed code.run. Never waives a host fallback prompt
+  # on sandboxed code.run. Never waives a host fallback prompt
   # or applies to test.run. Example prefixes include "ruff check" and "git diff".
   # Any chaining, pipes, redirections, or $(...) substitutions are rejected.
   allow_command_prefixes: []
@@ -1325,11 +1325,9 @@ tools:
     # failed there. Build the image once (scripts/devbox-build.sh), then
     # enable. Each run gets its own --rm container (workspace bind-mounted,
     # idle-stopped after idle_ttl_s) with cargo/go/npm/nuget dependency
-    # caches on shared volumes, so iterative builds stay fast. network:
-    # toolchains need registries for real work — but the container's
-    # network is cut automatically on private-tainted runs, so a snippet
-    # can't curl workspace data out. Podman/image missing → falls back to
-    # firejail.
+    # caches per owner and network mode. Network also needs run.allow_network
+    # and network:true on the call. Private mounts need share_private, and
+    # private results always force offline execution.
     devbox:
       enabled: false
       image: jaynet-devbox:latest

@@ -575,8 +575,8 @@ class TodoList:
                                self.req_checks.items()}}
         try:
             p = Path(work_root) / LEDGER_FILENAME
-            p.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
-                         encoding="utf-8")
+            from runtime.workspace_io import replace_regular
+            replace_regular(p, (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode())
             return str(p)
         except OSError:
             return None
@@ -589,8 +589,9 @@ class TodoList:
         if not work_root or not self.is_empty():
             return False
         try:
-            data = json.loads((Path(work_root) / LEDGER_FILENAME)
-                              .read_text(encoding="utf-8"))
+            from runtime.workspace_io import open_regular
+            with open_regular(Path(work_root) / LEDGER_FILENAME) as ledger:
+                data = json.load(ledger)
         except (OSError, ValueError):
             return False
         if not isinstance(data, dict) \

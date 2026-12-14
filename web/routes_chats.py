@@ -153,7 +153,8 @@ def register(app, s):
     async def stt_transcribe(request: Request):
         form = await request.form()
         f = form.get("file")
-        if f is None:
+        from starlette.datastructures import UploadFile
+        if not isinstance(f, UploadFile):
             raise HTTPException(400, "missing audio file")
         data = await f.read()
         if not data:

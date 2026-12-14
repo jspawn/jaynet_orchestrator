@@ -62,7 +62,7 @@ def effective_servers(config: dict, *, owner: str | None = None,
         for entry in ulib.list_user_mcp(owner):
             nm = str(entry["name"])
             key = f"user:{nm}" if (include_global and nm in merged) else nm
-            merged[key] = {**entry, "confirm": True, "transport": "http", "_owner": owner}
+            merged[key] = {**entry, "confirm": True, "transport": "http", "_personal": True, "_owner": owner}
     return merged
 
 

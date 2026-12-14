@@ -111,7 +111,9 @@ if [[ -f "$_PRESET_FILE" ]]; then
     while IFS='=' read -r key val; do
         [[ -z "$key" || "$key" == \#* ]] && continue
         val="${val%%#*}"     # strip inline comments
-        val="$(echo "$val" | xargs)"  # trim whitespace
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if [[ $val == \"*\" || $val == \'*\' ]]; then val="${val:1:-1}"; fi
         # Textual $ORCH_MODELS expansion (the .conf is parsed, not sourced).
         # Unset var → empty → the model-not-found error below names the path.
         # $JAYNET_MODELS is accepted too (ORCH_MODELS above already resolved
@@ -144,6 +146,8 @@ else
     echo "Error: preset file not found: $_PRESET_FILE" >&2
     exit 1
 fi
+
+read -r -a extra_args <<< "$EXTRA_ARGS"
 
 # -- File mode: the .conf owns the slot (explicit CLI flags win for dynamic replicas) -
 if [[ "$MODE" == "file" ]]; then
@@ -228,7 +232,7 @@ if [[ "$WHISPER" == "on" || "$WHISPER" == "yes" ]]; then
         --host "$HOST"
         --port "$PORT"
         -t "${THREADS:-8}"
-        $EXTRA_ARGS)
+        "${extra_args[@]}")
 
     echo "-------------------------------------------------------"
     echo "  MODEL: $(basename "$MODEL_PATH")"
@@ -402,7 +406,7 @@ CMD=("$LLAMA_BIN"
     "${PARALLEL_FLAGS[@]}"
     "${ALIAS_FLAGS[@]}"
     --metrics
-    $EXTRA_ARGS)
+    "${extra_args[@]}")
 
 echo "-------------------------------------------------------"
 echo "  MODEL: $(basename "$MODEL_PATH")"

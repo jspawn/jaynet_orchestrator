@@ -30,7 +30,7 @@ fi
 TOKEN="$(grep -m1 -E '^(JAYNET|ORCH)_WEB_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d "\"'")"
 mkdir -p "$OUT"
 
-api() { curl -sf -H "Authorization: Bearer $TOKEN" "$@"; }
+api() { printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sf -H @- "$@"; }
 
 wait_idle() { # block until no suite is running and the API answers
     for _ in $(seq 1 720); do
@@ -62,7 +62,7 @@ set_flag() { # true|false — edit live yaml, restart web, wait for API
 run_suite() { # <arm> <rep> — fire one suite, collect its results into $OUT
     local arm=$1 rep=$2 start body tmp
     start=$(date +%s)
-    body=$(printf ',"%s"' "${IDS[@]}"); body="{\"ids\":[${body:1}]}"
+    body=$(python3 -c 'import json,sys; print(json.dumps({"ids":sys.argv[1:]}))' "${IDS[@]}")
     api -X POST -H 'Content-Type: application/json' -d "$body" \
         "$ADMIN/api/admin/evals/run" >/dev/null
     echo "eval-ab: $arm rep$rep started (${#IDS[@]} cases) at $(date +%H:%M)"

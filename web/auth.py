@@ -116,12 +116,12 @@ def otpauth_uri(username: str, secret_b32: str,
 
 
 def _gen_backup_codes(n: int = 10) -> list[str]:
-    # 10 chars of crockford-ish base32, shown grouped as xxxxx-xxxxx
+    # Public lookup prefix plus ten random base32 characters.
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     out = []
     for _ in range(n):
         raw = "".join(secrets.choice(alphabet) for _ in range(10))
-        out.append(raw[:5] + "-" + raw[5:])
+        out.append(secrets.token_hex(2).upper() + "-" + raw[:5] + "-" + raw[5:])
     return out
 
 
@@ -412,6 +412,7 @@ class UserStore:
                 "UPDATE users SET pw_hash=?, salt=?, session_epoch=session_epoch+1 "
                 "WHERE username=?",
                 (_stored_hash(password, salt), salt.hex(), username))
+            conn.execute("DELETE FROM api_tokens WHERE username=?", (username,))
             return cur.rowcount > 0
 
     # --- per-user API tokens (for native/CLI clients e.g. the voice app) ---
@@ -483,6 +484,7 @@ class UserStore:
             conn.execute(
                 "UPDATE users SET session_epoch=session_epoch+1 WHERE username=?",
                 (username,))
+            conn.execute("DELETE FROM api_tokens WHERE username=?", (username,))
         return self.session_epoch(username)
 
     # --- per-user budget defaults ---
@@ -747,7 +749,7 @@ class UserStore:
         hashed = []
         for c in codes:
             salt = os.urandom(16)
-            hashed.append([salt.hex(), _stored_hash(_norm_backup(c), salt)])
+            hashed.append([salt.hex(), _stored_hash(_norm_backup(c), salt), c[:4]])
         with self._conn() as conn:
             # Record the confirming code's timestep too, so the very code used
             # to enroll can't be replayed as the first login's second factor.
@@ -779,7 +781,7 @@ class UserStore:
 
     def _consume_backup(self, username: str, code: str) -> bool:
         norm = _norm_backup(code)
-        if len(norm) != 10:
+        if len(norm) not in (10, 14):
             return False
         # Hash outside the SQLite write transaction. Only the short conditional
         # consume holds a write lock; concurrent users cannot replay a code.
@@ -793,7 +795,10 @@ class UserStore:
         except Exception:
             entries = []
         # The read connection is closed before the expensive PBKDF2 loop.
-        for i, (salt_hex, h) in enumerate(entries):
+        for i, (salt_hex, h, *prefix) in enumerate(entries):
+            # Legacy ten-character codes have no public lookup prefix.
+            if prefix != ([norm[:4]] if len(norm) == 14 else []):
+                continue
             iterations, digest = _split_stored(h)
             if hmac.compare_digest(
                     _hash_pw(norm, bytes.fromhex(salt_hex), iterations), digest):

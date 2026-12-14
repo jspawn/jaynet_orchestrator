@@ -94,6 +94,11 @@ def spawn_gate(model: str | None, config: dict, *, private_taint: bool,
     return None
 
 
+def reads_workspace_image(name: str, args: dict) -> bool:
+    return name == "llm.call" and any(
+        not str(image).strip().startswith("data:") for image in (args.get("images") or []))
+
+
 def remote_call_is_cloud(name: str, args: dict, config: dict) -> bool:
     """Target-aware version of the loop's remote_llm_tools check.
 
@@ -103,7 +108,7 @@ def remote_call_is_cloud(name: str, args: dict, config: dict) -> bool:
     to the local vision slot, stays on-box and must not gate. Unresolvable
     or unknown targets fail closed (treated as cloud)."""
     remote = set(((config.get("privacy") or {}).get("remote_llm_tools")) or [])
-    if name not in remote:
+    if name not in remote and not reads_workspace_image(name, args):
         return False
     target = _call_target(name, args, config)
     return not (target and is_local_alias(target, config))

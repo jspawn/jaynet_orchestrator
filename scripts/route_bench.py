@@ -28,7 +28,7 @@ can be added later without re-running the slow ones (--refresh re-scores).
 
 Usage:
   .venv/bin/python scripts/route_bench.py [--scorers kw,clm,jev]
-      [--clm-url http://127.0.0.1:8700] [--cache /tmp/route-bench.json]
+      [--clm-url http://127.0.0.1:8700] [--cache ~/.cache/jaynet/route-bench.json]
       [--limit N] [--refresh] [--out FILE]
 """
 
@@ -281,7 +281,7 @@ def main():
     ap.add_argument("--threshold", type=float, default=0.6,
                     help="route_threshold: below it the hook defers "
                          "(counts as 'general' here)")
-    ap.add_argument("--cache", default="/tmp/route-bench-cache.json")
+    ap.add_argument("--cache", default=str(Path.home() / ".cache/jaynet/route-bench.json"))
     ap.add_argument("--refresh", action="store_true",
                     help="re-score even when cached")
     ap.add_argument("--limit", type=int, default=None)
@@ -302,6 +302,7 @@ def main():
 
     cases = load_cases(args.limit)
     cache_path = Path(args.cache)
+    cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     cache = {}
     if cache_path.exists() and not args.refresh:
         try:

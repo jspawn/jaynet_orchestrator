@@ -535,7 +535,7 @@ class RagCollections(Tool):
     def result_is_private(self, result: ToolResult, args: dict,
                           context: ToolContext) -> bool:
         return empty_lookup_is_private(
-            self, result, args, context, list_key="matches",
+            self, result, args, context, list_key="collections",
             extra_leak_check=lambda p: (
                 bool(p.get("graph_excerpt"))
                 or "Available collections:" in str(p.get("note") or "")

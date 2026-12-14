@@ -330,7 +330,8 @@ def test_matrix_identities_are_owner_scoped_and_scratch_is_confined(monkeypatch,
     run(sec.BrowserWebsec().execute(
         {"action": "matrix", "msg_id": "req_42", "identities": ["admin"]}, ctx))
     argv = fake.calls[0]
-    assert argv[argv.index("--as") + 1] == "jaynet-alice-admin"
+    from plugins.h5i.session_id import session_id
+    assert argv[argv.index("--as") + 1] == session_id("alice", ctx.request_id, "admin")
     ctx.tmp_root = str(tmp_path / "scratch")
     path = Path(sec._scratch(ctx, "../../escape.txt", "safe"))
     assert path.parent == tmp_path / "scratch"

@@ -194,8 +194,14 @@ async def install_redirect_guard(page):
                              if str(k).lower() == "location"), "")
             if 300 <= status < 400 and location:
                 # Chromium treats backslashes as URL path separators (WHATWG).
-                target = urljoin((event.get("request") or {}).get("url") or "",
-                                 location.replace("\\", "/"))
+                location = location.strip().replace("\\", "/")
+                supplied = urlparse(location)
+                if (location.startswith("///") or any(ord(c) < 32 for c in location)
+                        or (supplied.scheme in ("http", "https") and not supplied.netloc)):
+                    await cdp.send("Fetch.failRequest", {
+                        "requestId": request_id, "errorReason": "BlockedByClient"})
+                    return
+                target = urljoin((event.get("request") or {}).get("url") or "", location)
                 parsed = urlparse(target)
                 blocked = False
                 if parsed.scheme in ("http", "https"):

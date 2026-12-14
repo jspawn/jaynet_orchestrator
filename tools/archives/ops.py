@@ -17,6 +17,7 @@ fs.write / fs.edit.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import tarfile
@@ -86,6 +87,9 @@ class ArchivesExtract(Tool):
     }
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        return await asyncio.to_thread(self._execute, args, ctx)
+
+    def _execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         try:
             src = _resolve(ctx, args["archive"])
             if not src.is_file():
@@ -225,6 +229,9 @@ class ArchivesCreate(Tool):
     }
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        return await asyncio.to_thread(self._execute, args, ctx)
+
+    def _execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         fmt = (args.get("format") or "tar.gz").lower()
         if fmt not in _FORMATS:
             return ToolResult(status="error", result=None, tool_name=self.name,

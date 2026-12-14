@@ -68,7 +68,7 @@ def test_command_prefix_auto_approval_rejects_metacharacters(tmp_path, monkeypat
 
     # Clean single commands match token-for-token
     assert matches_auto_approval("code.run", {"command": "pytest tests/ -q"}, ctx, cfg) == "command_prefix:pytest"
-    assert matches_auto_approval("ops.run", {"command": "ruff check runtime"}, ctx, cfg) == "command_prefix:ruff check"
+    assert matches_auto_approval("ops.run", {"command": "ruff check runtime"}, ctx, cfg) is None
     assert matches_auto_approval("test.run", {"command": "git diff --stat"}, ctx, cfg) is None
     for field in ({"env": {"LANG": "C"}}, {"network": True}, {"cwd": str(tmp_path.parent)}):
         assert matches_auto_approval("code.run", {"command": "pytest", **field}, ctx) is None
@@ -142,6 +142,7 @@ def test_spawn_service_resume_preserves_history_and_monotonic_taint():
     assert cid and len(cid) == 8
     assert rt.calls[0]["history"] is None
     assert rt.calls[0]["initial_private_taint"] is False
+    assert rs.private_taint
 
     # Resume same child_id -> receives turn-1 history, same tools/name, and monotonic taint
     c2 = asyncio.run(svc.spawn("follow-up steering", resume_id=cid))
@@ -221,6 +222,8 @@ def test_patch_approval_uses_effective_paths(tmp_path):
     assert approval("--- note\n+++ note\n@@ -1 +1 @@\n-a\n+b\n", 0)
     assert approval("--- a/src/note\n+++ b/src/note\n", 2)
     assert not approval("--- a/src/linked/item\n+++ b/src/linked/item\n", 2)
+    assert not approval("--- note\n+++ note\n@@ -1,9 +1,9 @@\n-a\n+b\n"
+                        "--- linked/item\n+++ linked/item\n@@ -1 +1 @@\n-x\n+y\n", 0)
     assert not approval("--- linked/item\n+++ linked/item\n", 0)
     for kind in ("rename", "copy"):
         assert not approval(f"{kind} from note\n{kind} to linked/item\n")

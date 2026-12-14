@@ -5,6 +5,35 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.65.2 — 2026-12-14
+
+- **Workspace isolation.** Verifier checks use the same filesystem and
+  resource restrictions as sandboxed shell runs. Git checks repository
+  metadata and configuration before snapshots. Eval checkers use isolated
+  Python. File operations reject unsafe links and imports have stricter
+  path and size limits.
+- **Approvals and privacy.** Command prefixes apply only to sandboxed
+  `code.run`. Saving a web response requires approval. Slash commands
+  respect cloud and role policies. Private results propagate through nested
+  agents and local image analysis. Devbox caches are separate per owner
+  and network mode. Network access requires explicit opt-in.
+- **Accounts.** Password changes and logout-all revoke personal API tokens.
+  Sensitive admin routes reject personal tokens. Login work is bounded,
+  stored goal checks require current admin rights, and logs redact other
+  users’ content. New backup codes include a lookup prefix. Existing codes
+  remain valid.
+- **Chat.** Streams resume from integer cursors, ignore late events from
+  previous chats and preserve prompts on reconnect. Concurrent submissions
+  queue while the first request is pending. Logout clears saved drafts.
+- **Models and plugins.** Imported presets drop host launch directives.
+  Browser sessions and cloned voices are owner-scoped. Image generation
+  that swaps GPU slots requires admin access. Invalid keep-warm values
+  fail before slot changes. Saber builds preserve the native launchers.
+  Personal MCP servers and replica model capabilities resolve correctly.
+- **Operations.** Managed processes use filtered environments and clean
+  up process groups. Setup and evaluation scripts keep secrets out of
+  command arguments. JEV starts through the plugin lifecycle.
+
 ## 1.65.1 — 2026-12-14
 
 - **Confirmation policy.** Command prefixes no longer waive confirmation for

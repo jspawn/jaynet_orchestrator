@@ -2639,11 +2639,11 @@ index ec12c00..d16fa6d 100644
 PATCH
         _llama_patch_apply "$dir" saber-quark-config \
             crates/saber-model/src/qwen4_exp/config.rs zero_point_type
-        install -m 755 "$SCRIPT_DIR/saber-27b-native.sh" \
-            "$dir/tools/serve_27b_native.sh"
-        install -m 755 "$SCRIPT_DIR/saber-flashnext-native.sh" \
-            "$dir/tools/serve_flashnext_native.sh"
-        ok "installed saber native launchers + Quark config compatibility"
+        local launcher
+        for launcher in serve_27b_native.sh serve_flashnext_native.sh; do
+            [[ -x "$dir/tools/$launcher" ]] || fail "Missing native launcher: $dir/tools/$launcher"
+        done
+        ok "verified native Saber launchers + Quark config compatibility"
         return
     fi
     # Upstream hardcodes 0.0.0.0 and clap rejects a second --host. Let our

@@ -568,7 +568,7 @@
        stays active; all others (and anything holding an old cookie) are invalidated. Changing your
        password does this automatically.</p>
     <div class="row">
-      <button class="danger" id="logoutAll">Log out all other sessions</button>
+      <button class="danger" id="logoutAll">Log out other sessions and revoke API tokens</button>
       <span class="note" id="sessNote"></span>
     </div>
   </section>
@@ -659,7 +659,7 @@ function showBackup(codes){
 }
 
 $("#logout").onclick=async()=>{ await fetch("/api/logout",{method:"POST"});
-  try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun"].forEach(k=>localStorage.removeItem(k)); }catch(e){}
+  try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun",...Object.keys(localStorage).filter(k=>k.startsWith("jaynet.draft."))].forEach(k=>localStorage.removeItem(k)); }catch(e){}
   location.href="/login"; };  // FE-1: clear persisted chat data on logout
 $("#refresh").onclick=loadUsage;
 
@@ -755,8 +755,8 @@ async function loadDefaults(){
 $("#logoutAll").onclick=async()=>{
   const note=$("#sessNote"); note.className="note";
   const r=await api("/api/account/logout-all",{method:"POST"});
-  if(r.ok){ note.className="note ok"; note.textContent="other sessions signed out";
-    try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun"].forEach(k=>localStorage.removeItem(k)); }catch(e){} }
+  if(r.ok){ note.className="note ok"; note.textContent="other sessions signed out and API tokens revoked";
+    try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun",...Object.keys(localStorage).filter(k=>k.startsWith("jaynet.draft."))].forEach(k=>localStorage.removeItem(k)); }catch(e){} }
   else { note.className="note err"; note.textContent="failed"; }
 };
 $("#refreshRuns").onclick=loadRuns;

@@ -208,7 +208,8 @@ async def _run_build_subprocess(s: dict, pdf_path: str, *,
         "--api-base", str(s["api_base"]),
         "--pdf", str(pdf_path),
     ]
-    env = dict(os.environ)
+    from runtime.tool_base import scrub_env
+    env = scrub_env(dict(os.environ))
     # Pass api_key via env (never argv) so it stays out of ps listings.
     env["PAGEINDEX_API_KEY"] = str(s["api_key"])
     try:

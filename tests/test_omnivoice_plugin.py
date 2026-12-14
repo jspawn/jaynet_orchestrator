@@ -271,7 +271,11 @@ def test_clone_register_and_list(server, monkeypatch, tmp_path):
                                "ref_text": "exact transcript"}, ctx))
     assert r.status == "ok" and r.result["voice"] == "anna"
     r = asyncio.run(c.execute({"action": "list"}, ctx))
-    assert r.status == "ok" and r.result["voices"] == ["anna", "freeman"]
+    assert r.status == "ok" and r.result["voices"] == []  # legacy unscoped voices
+    async def scoped_names(config):
+        return [tool_mod._voice_prefix(ctx) + "anna", "another_owner_freeman"]
+    monkeypatch.setattr(mod.SERVER, "voices", scoped_names)
+    assert asyncio.run(c.execute({"action": "list"}, ctx)).result["voices"] == ["anna"]
 
 
 def test_clone_validation(server, monkeypatch, tmp_path):

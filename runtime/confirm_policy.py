@@ -5,7 +5,7 @@ Reduces interactive approval fatigue without weakening privacy or host safety:
   `fs.edit`, and `code.patch` ONLY when every touched path resolves strictly
   inside the run's `ctx.work_root` (no `..` or symlink escape).
 - `confirmation.allow_command_prefixes`: auto-approves simple, single-command
-  shell calls (sandboxed `code.run`, `ops.run`) whose leading `shlex` tokens
+  shell calls (sandboxed `code.run`) whose leading `shlex` tokens
   match an allowlisted prefix (e.g. `"pytest"`, `"ruff check"`, `"git diff"`),
   ONLY when the command contains zero shell metacharacters, chaining, pipes,
   redirections, or command substitutions.
@@ -21,18 +21,18 @@ from pathlib import Path
 from typing import Any
 
 _WORKSPACE_EDIT_TOOLS = frozenset({"fs.write", "fs.edit", "code.patch"})
-_COMMAND_TOOLS = frozenset({"code.run", "ops.run"})
+_COMMAND_TOOLS = frozenset({"code.run"})
 # Any shell chaining, piping, redirection, subshell, or multiline construct
 # disqualifies a command from prefix auto-approval (fail-closed).
 _SHELL_META_RE = re.compile(r"[;&|`><\n\r$]")
 
 
 def _within_root(root: Path, candidate: str) -> bool:
-    raw = str(candidate or "").strip()
+    raw = str(candidate or "")
     if not raw:
         return False
     try:
-        p = Path(raw)
+        p = Path(raw).expanduser()
         full = (root / p) if not p.is_absolute() else p
         resolved = full.resolve()
         return resolved == root or root in resolved.parents

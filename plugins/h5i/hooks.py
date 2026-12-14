@@ -47,8 +47,11 @@ def on_run_end(payload: dict) -> None:
     if not binary:
         return
     try:
+        from plugins.h5i.session_id import session_id
+        from runtime.tool_base import scrub_env
         subprocess.run(
-            [binary, "browser", "close", "--session", f"jaynet-{rid[:8]}"],
+            [binary, "browser", "close", "--session", session_id(payload.get("owner"), rid)],
+            env=scrub_env(dict(os.environ)),
             capture_output=True, timeout=10)
     except Exception:
         pass

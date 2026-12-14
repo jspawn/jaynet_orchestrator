@@ -150,12 +150,8 @@ async def _run_h5i(binary: str, args: list[str], timeout_s: int) -> tuple[str | 
 def _session(args: dict, ctx: ToolContext) -> str:
     """Explicit session names are owner-prefixed; the default is per-run so
     parallel runs never share page state or cookies."""
-    explicit = str(args.get("session") or "").strip()
-    raw = explicit or ctx.request_id[:8]
-    owner = re.sub(r"[^A-Za-z0-9_.-]", "-", str(getattr(ctx, "owner", None) or ""))[:64]
-    if not owner and explicit:
-        return explicit
-    return f"jaynet-{owner}-{raw}" if owner else f"jaynet-{raw}"
+    from plugins.h5i.session_id import session_id
+    return session_id(getattr(ctx, "owner", None), ctx.request_id, args.get("session"))
 
 
 def _png_size(data: bytes) -> tuple[int, int]:

@@ -148,6 +148,17 @@ $("#todoToggle").addEventListener("click", ()=>{
 });
 
 let es=null, currentRun=null, pending=null, cur=null;
+let chatEpoch=0, loadEpoch=0, sending=false;
+function detachChat(){
+  chatEpoch++; loadEpoch++;
+  sending=false; _pendingRegen=null;
+  if(es) es.close();
+  es=null; currentRun=null; cur=null; pending=null;
+  LS.removeItem("jaynet.activeRun");
+  clearTimeout(_syncT);
+  sendQueue.length=0; renderQueue();
+  expireCards();
+}
 // JayNet busy-logo trace: cell numbers (1-based, 3x3) in animation order.
 const BUSY_PATH=[1,2,5,7,5,3,6,9]; let busyTimer=null, busyStep=0;
 let chat = { id:null, cid:null, title:null, saved:false, turns:[] };
@@ -299,7 +310,7 @@ function renderChatTurns(){
    wholesale (POST /api/chats + PUT /api/current-chat), so truncation here is
    authoritative everywhere after persistChat(). */
 async function truncateTo(i, resend){
-  if(currentRun){ setStatus("stop the run first", true); return; }
+  if(currentRun || sending){ setStatus("stop the run first", true); return; }
   const t=chat.turns[i]; if(!t) return;
   const after=chat.turns.length-i-1;
   if(after>0 && !(await dlgConfirm(
@@ -312,7 +323,7 @@ async function truncateTo(i, resend){
 }
 /* ---- regenerate (preserving version history) + fork/branch chat ------------ */
 async function regenerateTurn(i){
-  if(currentRun){ setStatus("stop the run first", true); return; }
+  if(currentRun || sending){ setStatus("stop the run first", true); return; }
   const t=chat.turns[i]; if(!t) return;
   const after=chat.turns.length-i-1;
   if(after>0 && !(await dlgConfirm(
@@ -329,6 +340,7 @@ async function regenerateTurn(i){
 }
 
 function switchTurnVersion(i, delta){
+  if(currentRun || sending) return;
   const t=chat.turns[i];
   if(!t || !Array.isArray(t.versions) || t.versions.length<2) return;
   const curIdx = t.verIdx!=null ? t.verIdx : (t.versions.length-1);
@@ -341,7 +353,7 @@ function switchTurnVersion(i, delta){
 }
 
 function forkFromTurn(i){
-  if(currentRun){ setStatus("stop the run first", true); return; }
+  if(currentRun || sending){ setStatus("stop the run first", true); return; }
   const sliced=chat.turns.slice(0, i+1).map(t=>JSON.parse(JSON.stringify(t)));
   const baseTitle=(chat.title||"Chat").replace(/\s*\(branch\)$/,"");
   chat={ id:null, cid:null, title:baseTitle+" (branch)", saved:false, turns:sliced };
@@ -637,7 +649,7 @@ $("#logout").onclick=async()=>{ try{ await fetch("/api/logout",{method:"POST"});
   // FE-1: signing out must sign the DATA out too — the persisted transcript
   // (tool args + result previews) and prompt history would otherwise stay
   // readable in this browser profile after logout.
-  try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun"].forEach(k=>localStorage.removeItem(k)); }catch(e){}
+  try{ ["jaynet.chat","jaynet.inputHistory","jaynet.activeRun",...Object.keys(localStorage).filter(k=>k.startsWith("jaynet.draft."))].forEach(k=>localStorage.removeItem(k)); }catch(e){}
   location.href="/login"; };
 
 /* ---------- side panels: collapse on desktop, drawers on mobile ---------- */
@@ -924,7 +936,7 @@ async function switchChatMode(target){
   if(_modeSwitching) return;
   const want=(target==="chat");
   if(want===CHAT_MODE) return;
-  if(currentRun){ toast("Wait for the active run to finish before switching mode."); return; }
+  if(currentRun || sending){ toast("Wait for the active run to finish before switching mode."); return; }
   _modeSwitching=true;
   applyChatModeUI();
   setStatus(want ? "loading chat model…" : "restoring orch brain…", true);
@@ -1804,7 +1816,10 @@ $("#flagYes").onclick=async()=>{
 
 async function loadChat(id){
   saveDraft();
+  const epoch=++loadEpoch;
   const c=await (await fetch("/api/chats/"+id)).json();
+  if(epoch!==loadEpoch) return;
+  detachChat();
   chat={ id:c.id, cid:c.id, title:c.title, saved:true, turns:c.turns.map(normTurn) };
   renderChatTurns();
   setStatus("loaded saved chat", false);
@@ -1831,6 +1846,7 @@ function prewarmChat(){
 $("#newChatTop").onclick=()=>{
   if(isNarrow()) closeDrawers();
   saveDraft();
+  detachChat();
   // Explicit new chat is the ONLY thing that starts fresh. If the current chat was
   // never saved it lived only here + in localStorage + the per-user server sync,
   // so clearing it IS the delete (on every device, via syncChatServer's null).
@@ -2215,13 +2231,23 @@ function expireCards(){
 }
 
 /* ---------- run / stream ---------- */
-function openStream(runId){
-  es=new EventSource("/api/stream/"+runId);
+function openStream(runId, cursor=0){
+  const source=new EventSource("/api/stream/"+runId+(cursor?"?after="+cursor:""));
+  es=source;
+  const live=()=>es===source && currentRun===runId;
   currentRun=runId;
   if(pending){ pending.run_id=runId; pending.status="running"; }
   LS.setItem("jaynet.activeRun", runId);   // persist for reconnect on refresh
   syncChatServer();                        // lets OTHER devices attach mid-run
-  const onEv = h => e => { try{ h(JSON.parse(e.data)); }catch(_){} };
+  const onEv = h => e => {
+    if(!live()) return;
+    try{
+      const event=JSON.parse(e.data), seq=Number(e.lastEventId||event.seq);
+      if(seq && seq<=cursor) return;
+      h(event);
+      if(seq) cursor=seq;
+    }catch(_){}
+  };
   const handle = ev => {
     if(pending){
       if(ev.type==="run_start" && pending.user_message==="(reconnected)"
@@ -2302,12 +2328,12 @@ function openStream(runId){
     drainQueue();
   };
   const recover = async () => {
-    if(currentRun!==runId) return;
+    if(!live()) return;
     try{
       const r=await fetch("/api/v1/runs/"+runId);
       if(r.ok){
         const d=await r.json();
-        if(currentRun!==runId) return;
+        if(!live()) return;
         if(d.status!=="running"){
           // The run finished and its in-memory replay may already be gone.
           finish({run_id:runId, data:{status:d.status, answer:d.final_answer||""}});
@@ -2317,19 +2343,20 @@ function openStream(runId){
         // Poll the authoritative run state, then reopen while it is still live.
         setStatus("stream interrupted — reconnecting…", true);
         setTimeout(()=>{
-          if(currentRun!==runId) return;
+          if(!live()) return;
           if(es){ es.close(); es=null; }
           currentRun=null;
-          openStream(runId);
+          openStream(runId, cursor);
         },1000);
         return;
       }
     }catch(_){}
-    if(currentRun===runId) terminal();
+    if(live()) terminal();
   };
   // CONNECTING uses the browser's native Last-Event-ID retry. CLOSED needs the
   // status fallback above: it can mean either a proxy EOF or a finished run.
   es.onerror=()=>{
+    if(!live()) return;
     if(es && es.readyState===EventSource.CONNECTING){
       setStatus("stream interrupted — reconnecting…", true);
       return;
@@ -2569,12 +2596,28 @@ function renderQueue(){
   });
 }
 function drainQueue(){
-  if(currentRun || !sendQueue.length) return;
+  if(sending || currentRun || !sendQueue.length) return;
   const n=sendQueue.shift(); renderQueue();
   sendNow(n.msg, n.atts);
 }
 
 async function sendNow(msg, atts, opts){
+  if(sending || currentRun){ sendQueue.push({msg,atts}); renderQueue(); return; }
+  const epoch=chatEpoch;
+  sending=true;
+  try{
+    await postTurn(msg, atts, opts, epoch);
+  }catch(error){
+    if(epoch!==chatEpoch) return;
+    cur=null; pending=null; currentRun=null;
+    sendQueue.unshift({msg,atts}); renderQueue();
+    setStatus("Could not confirm delivery. Check the chat before retrying.", false);
+  }finally{
+    if(epoch===chatEpoch) sending=false;
+  }
+}
+
+async function postTurn(msg, atts, opts, epoch){
   const preserveComposer=!!(opts && opts.preserveComposer);
   if(!preserveComposer){
     _histPush(msg); _histIdx=null;
@@ -2605,6 +2648,7 @@ async function sendNow(msg, atts, opts){
   if($("#tMem") && !$("#tMem").checked) chatDisabled.push("memory.*");
   const r=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:CHAT_MODE?"chat":"orch", temporary:temporaryChat, disabled_tools:chatDisabled.length?chatDisabled:null, persona:_activePersona?_activePersona.name:null})});
+  if(epoch!==chatEpoch) return;
   // Terminal error states (FE-3): an expired session, an oversized prompt or
   // any non-OK response carries NO run_id — without this the UI opened a
   // stream for "undefined" and spun "running…" forever with the prompt gone.
@@ -2612,14 +2656,17 @@ async function sendNow(msg, atts, opts){
     if(r.status===401){ location.href="/login"; return; }
     let detail="request failed ("+r.status+")";
     try{ const d=await r.json(); if(d && d.detail) detail=String(d.detail); }catch(e){}
+    if(epoch!==chatEpoch) return;
     if(cur && cur.root && !cur.root.querySelector(".seg")){ cur.root.remove(); }
     cur=null; pending=null;
     sendQueue.unshift({msg, atts}); renderQueue();   // back to the queue, not lost
     setStatus("not sent: "+detail, false);
     return;
   }
-  currentRun=(await r.json()).run_id;
-  openStream(currentRun);
+  const runId=(await r.json()).run_id;
+  if(epoch!==chatEpoch) return;
+  if(!runId) throw Error("missing run id");
+  openStream(runId);
 }
 
 $("#form").addEventListener("submit", async e=>{
@@ -2646,7 +2693,7 @@ $("#form").addEventListener("submit", async e=>{
     setPinnedSkill(null);
   }
   // Run live: text queues a follow-up; an EMPTY composer makes send = STOP.
-  if(currentRun){
+  if(currentRun || sending){
     if(msg || atts.length){
       sendQueue.push({msg, atts});
       pendingAttachments=[]; renderChips();
@@ -2654,8 +2701,10 @@ $("#form").addEventListener("submit", async e=>{
       setStatus("queued · run active", true);
       return;
     }
+    if(!currentRun) return;
     const rid=currentRun;
     try{ await fetch("/api/cancel/"+rid,{method:"POST"}); }catch(_){}
+    if(currentRun!==rid) return;
     LS.removeItem("jaynet.activeRun");
     setStatus("cancelling…", true);
     // Authoritative reset is the server's run_finish; but if it's delayed (cancel
@@ -3129,7 +3178,7 @@ async function pollGoal(){
   try{ me=await (await fetch("/api/me")).json(); }catch(_){ return; }
   const goal=me.goal||null;
   renderGoalChip(goal);
-  if(goal && goal.status==="active" && goal.current_run && !currentRun && !es){
+  if(goal && goal.status==="active" && goal.current_run && !currentRun && !sending && !es){
     cur=startResponse();
     pending={user_message:"🎯 goal turn "+(goal.turn||""), answer:"",
              run_id:goal.current_run, status:"running", trajectory:"", events:[]};
@@ -3723,13 +3772,17 @@ async function init(){
   // Reconnect to a still-running prompt after page refresh — the server
   // snapshot's active_run makes this work across devices, not just browsers.
   const activeRun = (srv && srv.active_run) || LS.getItem("jaynet.activeRun");
-  if(activeRun && !es && !currentRun){
+  if(activeRun && !es && !sending && !currentRun){
     // Recover the original in-flight prompt synced at run start. Older snapshots
     // fall back to the run_start replay, then to a generic reconnected label.
     let resumed=null;
     const idx=chat.turns.findIndex(t=>t.run_id===activeRun
                                    && (!t.status || t.status==="running"));
     if(idx>=0){ resumed=chat.turns.splice(idx,1)[0]; renderChatTurns(); }
+    if(resumed){
+      resumed.events=[];
+      addMsg(resumed.user_message, "user", resumed.atts);
+    }
     cur = startResponse();
     pending = resumed || {user_message:"(reconnected)", answer:"", run_id:activeRun,
                           status:"running", trajectory:"", events:[]};

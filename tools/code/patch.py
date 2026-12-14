@@ -54,20 +54,20 @@ def _targets(diff: str, strip: int = 1) -> list[str]:
         if value not in seen:
             seen.append(value)
 
-    remaining: list[int] | None = None
-    for line in diff.splitlines():
+    lines = diff.splitlines()
+    remaining = [0, 0]
+    for i, line in enumerate(lines):
         hunk = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
         if hunk:
             remaining = [int(hunk.group(1) or 1), int(hunk.group(2) or 1)]
             continue
-        if remaining is not None and any(remaining):
-            # A new git file header is authoritative even with a bad hunk count;
-            # otherwise ---/+++ lines are hunk content, not file headers.
-            if line.startswith("diff --git "):
-                remaining = None
-            elif line.startswith(("--- a/", "--- b/", "--- /dev/null",
-                                  "+++ a/", "+++ b/", "+++ /dev/null")):
-                remaining = None  # tolerate --recount input without hiding a target
+        if any(remaining):
+            # Under --recount the declared lengths are only hints. A paired
+            # header followed by a hunk starts a file regardless of prefix.
+            if line.startswith("diff --git ") or (
+                    line.startswith("--- ") and i + 2 < len(lines)
+                    and lines[i + 1].startswith("+++ ") and lines[i + 2].startswith("@@ ")):
+                remaining = [0, 0]
             else:
                 if line.startswith("-"):
                     remaining[0] -= 1

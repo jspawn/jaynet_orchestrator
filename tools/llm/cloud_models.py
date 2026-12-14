@@ -730,6 +730,10 @@ class CallCloudLLM(Tool):
             "required": ["task"],
         }
 
+    def result_is_private(self, result, args, context):
+        from runtime.cloud_gate import reads_workspace_image
+        return reads_workspace_image(self.name, args) or super().result_is_private(result, args, context)
+
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         images_arg = [str(i) for i in (args.get("images") or [])]
         model = args.get("model")

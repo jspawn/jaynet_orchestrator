@@ -69,9 +69,16 @@ def _require_project(ctx: ToolContext) -> tuple[Path, str] | ToolResult:
 
 async def _query_cli(graph_json: Path, *cli_args: str) -> ToolResult:
     try:
+        import os
+
+        from runtime.tool_base import scrub_env
+        command, *values = cli_args
+        flags = values[1:] if command == "query" else []
+        if flags:
+            values = values[:1]
         rc, out, _ = await proc_run(
-            [sys.executable, "-m", "graphify", *cli_args,
-             "--graph", str(graph_json)],
+            [sys.executable, "-m", "graphify", command, "--graph", str(graph_json),
+             *flags, "--", *values], env=scrub_env(dict(os.environ)),
             merge_stderr=True, timeout=_QUERY_TIMEOUT_S)
     except TimeoutError:
         return ToolResult(status="error", result=None, error="graph query timed out")

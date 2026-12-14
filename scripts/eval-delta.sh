@@ -13,15 +13,14 @@ ADMIN="${JAYNET_ADMIN:-http://127.0.0.1:8071}"
 TOKEN="$(grep -m1 -E '^(JAYNET|ORCH)_WEB_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d "\"'")"
 
 if [[ $# -gt 0 ]]; then
-    IDS=$(printf ',"%s"' "$@"); IDS="[${IDS:1}]"
-    BODY="{\"ids\": $IDS}"
+    BODY=$(python3 -c 'import json,sys; print(json.dumps({"ids":sys.argv[1:]}))' "$@")
 else
     BODY='{"all": true, "skip_stable": true}'
 fi
 
-curl -sf -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sf -X POST -H @- -H 'Content-Type: application/json' \
     -d "$BODY" "$ADMIN/api/admin/evals/run"
 echo
 sleep 15
-curl -sf -H "Authorization: Bearer $TOKEN" "$ADMIN/api/admin/evals/run-status"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sf -H @- "$ADMIN/api/admin/evals/run-status"
 echo

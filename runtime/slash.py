@@ -237,6 +237,10 @@ async def _run_chain_slash(rest: str, registry, ctx: ToolContext, confirm,
     tool = registry.get("chain.run")
     if tool is None:
         return "**error** — `chain.run` tool is not registered."
+    from runtime.loop import _admin_only_patterns, _tool_policy_match
+    if not ctx.is_admin and (getattr(tool, "admin_only", False) or
+                             _tool_policy_match("chain.run", _admin_only_patterns(ctx.config))):
+        return "**refused** — chain.run is admin-only."
     args = {"name": cname, "input": cinput}
     if tool.needs_confirmation(args, ctx):
         approved = await confirm("chain.run", args) if confirm else False
@@ -300,7 +304,10 @@ async def run_slash(command: str, registry, ctx: ToolContext, confirm=None,
         args = _coerce_args(tool, parse_tool_args(tool, rest))
     except (ValueError, json.JSONDecodeError) as e:
         return f"**error** — {e}"
-    if tool.needs_confirmation(args, ctx):
+    from runtime import cloud_gate
+    if tool.needs_confirmation(args, ctx) or (
+            (cloud_gate.confirm_cloud_enabled(ctx.config) or cloud_gate.reads_workspace_image(name, args))
+            and cloud_gate.remote_call_is_cloud(name, args, ctx.config)):
         approved = await confirm(name, args) if confirm else False
         if not approved:
             return f"declined — `{name}` was not run."

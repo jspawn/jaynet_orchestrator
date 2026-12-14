@@ -195,7 +195,8 @@ def _collect_fixtures(task_dir: Path, dockerfile: str) -> dict[str, bytes]:
                     base = dest_rel if dest_is_dir else str(
                         PurePosixPath(dest_rel) / p.name)
                     for f in sorted(p.rglob("*")):
-                        if f.is_file():
+                        if (not f.is_symlink() and f.is_file()
+                                and f.resolve().is_relative_to(task_dir.resolve())):
                             rel = PurePosixPath(base) / f.relative_to(p)
                             fixtures[rel.as_posix()] = f.read_bytes()
                 elif p.is_file():
@@ -314,9 +315,13 @@ def _pytest_python():
                            check=True)
     return cand
 
+import atexit
 test_dir = tempfile.mkdtemp(prefix="benchlab-tests-")
+atexit.register(shutil.rmtree, test_dir, ignore_errors=True)
 for rel, src in TESTS.items():
     p = pathlib.Path(test_dir, rel)
+    if not p.resolve().is_relative_to(pathlib.Path(test_dir).resolve()):
+        sys.exit("invalid checker path")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(src, encoding="utf-8")
 env = dict(os.environ)
@@ -814,6 +819,8 @@ def stage_tb_compose(task_dir: Path, stage_root: Path,
             ctx_dir = dest / str(build.get("context") or ".")
             dockerfile = str(build.get("dockerfile") or "Dockerfile")
         df = ctx_dir / dockerfile
+        if not all(p.resolve().is_relative_to(dest.resolve()) for p in (ctx_dir, df)):
+            raise ValueError("compose build path escapes the staged task")
         if df.is_file():
             pulls.update(_qualify_dockerfile(df))
     if changed:

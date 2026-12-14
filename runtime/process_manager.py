@@ -47,6 +47,7 @@ class ManagedProcess:
     max_log_lines: int = 2000
 
     # Runtime state
+    pgid: int | None = field(default=None, init=False, repr=False)
     proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=2000), repr=False)
     started_at: float | None = None
@@ -199,6 +200,8 @@ class ProcessManager:
                 # so a reader failure can never duplicate a still-live process.
                 if mp.proc:
                     await mp.proc.wait()
+                if mp.pgid is not None:
+                    await self._kill(mp)
                 code = mp.proc.returncode if mp.proc else -1
                 mp.log.append(f"[pm] process exited with code {code}")
                 if mp._stopping or not mp.restart:
@@ -226,7 +229,8 @@ class ProcessManager:
                 await asyncio.sleep(mp.restart_delay)
 
     async def _spawn(self, mp: ManagedProcess) -> None:
-        env = {**os.environ, **mp.env}
+        from runtime.tool_base import scrub_env
+        env = {**scrub_env(dict(os.environ)), **mp.env}
         mp.log.append(f"[pm] starting: {mp.command[:200]}")
         argv = shlex.split(mp.command)
         if not argv:
@@ -241,6 +245,7 @@ class ProcessManager:
             limit=1024 * 1024,            # reader capacity; output uses chunks
         )
         mp.started_at = time.time()
+        mp.pgid = mp.proc.pid
         mp.log.append(f"[pm] started pid={mp.proc.pid}")
 
     async def _read_output(self, mp: ManagedProcess) -> None:
@@ -269,24 +274,32 @@ class ProcessManager:
             mp.log.append(pending.rstrip("\r"))
 
     async def _kill(self, mp: ManagedProcess) -> None:
-        if mp.proc and mp.proc.returncode is None:
+        proc = mp.proc
+        if proc is None:
+            return
+        pgid, mp.pgid = mp.pgid, None
+        if pgid is None:
+            if proc.returncode is not None:
+                return
             try:
-                pgid = os.getpgid(mp.proc.pid)
-                os.killpg(pgid, mp.kill_signal)
-                mp.log.append(f"[pm] sent signal {mp.kill_signal} to pgid {pgid}")
+                pgid = os.getpgid(proc.pid)
+            except ProcessLookupError:
+                return
+        try:
+            os.killpg(pgid, mp.kill_signal)
+            mp.log.append(f"[pm] sent signal {mp.kill_signal} to pgid {pgid}")
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except TimeoutError:
+            mp.log.append("[pm] force kill after timeout")
+        finally:
+            # The leader can exit before its children release the GPU or pipes.
+            try:
+                os.killpg(pgid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                await asyncio.wait_for(mp.proc.wait(), timeout=5)
-            except TimeoutError:
-                mp.log.append("[pm] force kill after timeout")
-                try:
-                    # The shell/wrapper may be dead while its server children
-                    # survive. Escalate against the whole process group.
-                    os.killpg(os.getpgid(mp.proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    try:
-                        mp.proc.kill()
-                    except Exception:
-                        pass
-                await mp.proc.wait()
+                if proc.returncode is None:
+                    proc.kill()
+        if proc.returncode is None:
+            await proc.wait()

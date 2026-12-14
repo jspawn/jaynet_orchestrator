@@ -247,7 +247,9 @@ def _read_state(deps, goal: dict, owner: str) -> str:
         root = root_cb(owner, goal)
         p = Path(root) / "STATE.md" if root else None
         if p is not None and p.is_file():
-            return p.read_text(encoding="utf-8", errors="replace")[:_STATE_CAP]
+            from runtime.workspace_io import open_regular
+            with open_regular(p) as state:
+                return state.read(4 * _STATE_CAP).decode(errors="replace")[:_STATE_CAP]
     except OSError:
         pass
     return ""
@@ -311,6 +313,8 @@ async def _run_check(deps, goal: dict, owner: str, cfg: dict) -> tuple[bool, str
     command in the goal's workspace — exit 0 means done, anything else feeds
     the next iteration. Deterministic pass outranks the judge; a missing
     workspace or an unrunnable command is a failure, never a silent pass."""
+    if not (deps.users.get(owner) or {}).get("is_admin"):
+        return False, "goal checks require an administrator"
     root_cb = getattr(deps, "state_root", None)
     root = root_cb(owner, goal) if root_cb else None
     if not root:

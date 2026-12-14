@@ -168,13 +168,19 @@ def _attach_failure_summary(result: ToolResult, *streams: str) -> None:
 # or ~/.ssh — and exfiltrate them through the run's own tool results even
 # with --net=none. Blacklist them explicitly (only existing paths — firejail
 # refuses to start on a blacklist path that does not exist).
-_SECRET_HOME_DIRS = (".config", ".ssh", ".gnupg", ".aws", ".kube", ".docker")
+_SECRET_HOME_DIRS = (".config", ".ssh", ".gnupg", ".aws", ".kube", ".docker",
+                     ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".env",
+                     ".local/share/keyrings")
 
 
-def _home_blacklist() -> list[str]:
+def _home_blacklist(*visible) -> list[str]:
+    from runtime.paths import DATA
     home = Path.home()
-    return [f"--blacklist={home / rel}" for rel in _SECRET_HOME_DIRS
-            if (home / rel).exists()]
+    paths = [home / rel for rel in _SECRET_HOME_DIRS]
+    paths.extend(home.glob(".*_history"))
+    if not any(Path(p).resolve().is_relative_to(DATA) for p in visible if p):
+        paths.append(DATA)
+    return [f"--blacklist={p}" for p in paths if p.exists()]
 
 
 def _private_home(*paths) -> list[str]:
@@ -318,7 +324,7 @@ class CodeRun(Tool):
             },
             "network": {
                 "type": "boolean", "default": False,
-                "description": "Allow network access (host bash sandbox only). "
+                "description": "Allow network access (devbox or host bash sandbox). "
                                "Only honored if the sandbox config permits it "
                                "(tools.code.run.allow_network).",
             },
@@ -642,7 +648,7 @@ class CodeRun(Tool):
                       f"--whitelist={workspace}", "--read-only=/",
                       f"--read-write={workspace}", "--rlimit-nproc=256",
                       _cpu_limit(timeout)]
-            prefix += _home_blacklist()          # hide $HOME secrets (AI-2)
+            prefix += _home_blacklist(workspace)          # hide $HOME secrets (AI-2)
             if not want_network:
                 prefix = prefix + ["--net=none"]
         sandbox_active = bool(prefix)
@@ -866,7 +872,7 @@ class CodeRun(Tool):
             # --read-only=/ blocks writes but not READS — hide $HOME secrets
             # explicitly (AI-2; --noprofile also disables the distro profile
             # that would tmpfs-hide ~/.ssh etc. on some hosts).
-            cmd += _home_blacklist()
+            cmd += _home_blacklist(workdir, venv, out_dir, exec_work, subcall_sock)
             if out_dir:
                 cmd += _bind_rw(out_dir)            # artifact escape hatch
             if exec_work:

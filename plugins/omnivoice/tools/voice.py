@@ -81,6 +81,13 @@ async def _deliver(ctx: ToolContext, path: str) -> tuple[str | None, str | None]
     return delivered, ws_path
 
 
+def _voice_prefix(ctx: ToolContext) -> str:
+    import hashlib
+    if not getattr(ctx, "owner", None):
+        return ""
+    return "u" + hashlib.sha256(str(ctx.owner).encode()).hexdigest()[:20] + "_"
+
+
 class AudioSpeak(Tool):
     name = "audio.speak"
     read_only = False
@@ -138,6 +145,11 @@ class AudioSpeak(Tool):
             return ToolResult(status="error", result=None,
                               tool_name=self.name,
                               error="text may not be empty")
+        prefix = _voice_prefix(ctx)
+        if prefix and args.get("voice"):
+            args = {**args, "voice": prefix + str(args["voice"]).strip()}
+        if not getattr(ctx, "is_admin", False):
+            args = {**args, "keep_warm_s": 0}
         mod = _load_server()
         try:
             out = await mod.SERVER.speak(ctx.config, args)
@@ -152,7 +164,7 @@ class AudioSpeak(Tool):
                 "path": ws_path or out["path"],
                 "delivered": delivered,
                 "bytes": out["bytes"],
-                "voice": out["voice"],
+                "voice": out["voice"].removeprefix(prefix),
                 "language": out["language"],
                 "note": ("audio ALREADY handed to the user as a download — "
                          "do NOT call deliver.files; just mention it in "
@@ -167,6 +179,7 @@ class AudioSpeak(Tool):
 
 
 class AudioClone(Tool):
+    gpu_exclusive = True
     name = "audio.clone"
     read_only = False
     description = (
@@ -198,9 +211,11 @@ class AudioClone(Tool):
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         mod = _load_server()
+        prefix = _voice_prefix(ctx)
         if args["action"] == "list":
             try:
                 names = await mod.SERVER.voices(ctx.config)
+                names = [n.removeprefix(prefix) for n in names if n.startswith(prefix)]
             except mod.OmnivoiceError as e:
                 return ToolResult(status="error", result=None,
                                   tool_name=self.name, error=str(e))
@@ -231,6 +246,8 @@ class AudioClone(Tool):
         # clear speech suffice, so 25 MB (~2.5 min of 16-bit 44.1 kHz stereo)
         # is generous — bigger almost always means the wrong file.
         max_bytes = 25 * 1024 * 1024
+        if not p.is_file():
+            return ToolResult(status="error", result=None, error="expected a WAV file")
         if p.stat().st_size > max_bytes:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=f"{p.name} is too large — reference "
@@ -243,7 +260,8 @@ class AudioClone(Tool):
                               error=f"{p.name} is not a WAV file — convert "
                                     "first (e.g. with ffmpeg)")
         try:
-            out = await mod.SERVER.clone(ctx.config, name, ref_text, wav)
+            out = await mod.SERVER.clone(ctx.config, prefix + name, ref_text, wav)
+            out["name"] = out["name"].removeprefix(prefix)
         except mod.OmnivoiceError as e:
             return ToolResult(status="error", result=None,
                               tool_name=self.name, error=str(e))

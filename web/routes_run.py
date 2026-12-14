@@ -35,6 +35,19 @@ from web.models import (
 from web.prewarm import ChatPrewarmer
 
 
+async def _publish_with_notice(bus, run_id, event, notice):
+    """Reserve one integer replay position for the optional startup notice."""
+    if notice["sent"]:
+        event = {**event, "seq": event["seq"] + 1}
+    await bus.publish(run_id, event)
+    if notice["text"] and not notice["sent"] and event.get("type") == "run_start":
+        notice["sent"] = True
+        data = {"model": "imp", "content": notice["text"], "tool_calls": []}
+        check("model_turn", data)
+        await bus.publish(run_id, build_envelope(
+            run_id, event["seq"] + 1, "model_turn", 0, data))
+
+
 def _sse_run_events(bus, run_id: str, request: Request, after: int):
     """EventSourceResponse over the run's bus queue: replay buffered events
     with seq > `after`, ping every 15 s, close after run_finish. Shared by
@@ -465,7 +478,7 @@ def register(app, s):
         # slash context has no parent run, so the child launches as a depth-1
         # agent capped by config agent.default_budget, with confirmations and
         # progress riding this run's stream.
-        ctx.spawn = slash_spawn(runtime, run_id=run_id, owner=owner,
+        ctx.spawn = slash_spawn(runtime, run_id=run_id, owner=owner, parent_ctx=ctx,
                                 is_admin=is_admin, disabled_tools=disabled,
                                 work_root=str(_wr) if _wr else None,
                                 confirm_provider=provider, ask_provider=qprovider,
@@ -754,7 +767,7 @@ def register(app, s):
         stream the bus."""
         from web import server as _srv  # late: tests patch _imp_local_alive
         run_id = uuid.uuid4().hex
-        owner = None if username == "_token" else username
+        owner = username
         prefs = prefs or {}
         # Role policy (security.admin_only_tools, audit #1): the global admin
         # bearer (_token) is admin-equivalent (web/server.py treats it as
@@ -776,23 +789,10 @@ def register(app, s):
             disabled = set(disabled) | _expand_disabled_patterns(
                 req_disabled_tools, runtime.registry)
 
-        # One-shot impersonator notice (dead-slot auto-clear, see below). Injected
-        # just after run_start with a fractional seq: the bus buffer keeps
-        # insertion order, and seq is only a `> after_seq` replay filter, so a
-        # fraction can't collide with the loop's integer sequence.
         imp_notice = {"text": None, "sent": False}
 
         async def on_event(event: dict) -> None:
-            await bus.publish(run_id, event)
-            if (imp_notice["text"] and not imp_notice["sent"]
-                    and event.get("type") == "run_start"):
-                imp_notice["sent"] = True
-                _ndata = {"model": "imp", "content": imp_notice["text"],
-                          "tool_calls": []}
-                check("model_turn", _ndata)
-                await bus.publish(run_id, build_envelope(
-                    run_id, (event.get("seq") or 0) + 0.5, "model_turn", 0,
-                    _ndata))
+            await _publish_with_notice(bus, run_id, event, imp_notice)
 
         # The agent's structural workspace for this run: the active project's
         # files dir, else this chat's owner-scoped scratch dir. None -> the run
@@ -1008,6 +1008,8 @@ def register(app, s):
                 else:
                     answer = "no active goal to pause."
             elif act == "resume":
+                if goal.get("check") and not u.get("is_admin"):
+                    raise HTTPException(403, "goal checks require an administrator")
                 if not goal.get("objective"):
                     answer = "no goal to resume — start one with `/goal <objective>`."
                 elif goal.get("status") == "active":
@@ -1431,11 +1433,11 @@ def register(app, s):
                 "text": result.get("answer", ""), "status": result.get("status")}
 
     @app.get("/api/stream/{run_id}")
-    async def stream(run_id: str, request: Request,
+    async def stream(run_id: str, request: Request, after: int = 0,
                      last_event_id: str | None = Header(default=None)):
         if not _can_access_run(request, run_id):
             raise HTTPException(status_code=404, detail="no such run")
-        after = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
+        after = max(after, int(last_event_id) if last_event_id and last_event_id.isdigit() else 0)
         return _sse_run_events(bus, run_id, request, after)
 
     @app.post("/api/approve/{run_id}")

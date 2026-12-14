@@ -90,8 +90,12 @@ async def run_check(command, cwd, timeout, config):
     cfg = (config.get("tools", {}).get("code", {}) or {}).get("run", {}) or {}
     prefix = cfg.get("sandbox_prefix")
     if prefix is None:
-        prefix = ["firejail", "--quiet", "--private-tmp",
-                  f"--whitelist={cwd}", "--read-only=/etc", "--net=none"]
+        from tools.code.run import _cpu_limit, _home_blacklist, _private_home
+        cwd = str(Path(cwd).resolve())
+        prefix = ["firejail", "--quiet", "--noprofile", "--private-tmp",
+                  "--net=none", *_private_home(cwd), f"--private-cwd={cwd}",
+                  f"--whitelist={cwd}", "--read-only=/", f"--read-write={cwd}",
+                  "--rlimit-nproc=256", _cpu_limit(timeout), *_home_blacklist(cwd)]
     missing = sandbox_missing(prefix)
     if missing:
         # Fail closed: the check command is model-influenced, and there's no
@@ -181,13 +185,20 @@ async def snapshot_tree_ref(repo: str) -> str | None:
     wrong "before" state: agents rarely commit between steps, so
     pre-existing UNCOMMITTED work would be credited to the increment — the
     baseline must be the tree as it was when the increment started."""
-    from tools.git.status import GIT_SAFE_FLAGS
+    from tools.git.status import GIT_SAFE_FLAGS, _check_metadata, _config_refusal, _git_env
+    root = Path(repo).resolve()
+    try:
+        _check_metadata(root, [root])
+    except PermissionError:
+        return None
+    if await _config_refusal(root):
+        return None
     fd, idx = tempfile.mkstemp(prefix="jaynet-snap-idx-")
     os.close(fd)
     # git refuses a ZERO-BYTE index ("index file smaller than expected") but
     # happily creates a missing one — unlink so `git add` starts fresh.
     Path(idx).unlink(missing_ok=True)
-    env = {**scrub_env(dict(os.environ)), "GIT_INDEX_FILE": idx,
+    env = {**_git_env(Path(repo)), "GIT_INDEX_FILE": idx,
            "GIT_AUTHOR_NAME": "JayNet", "GIT_AUTHOR_EMAIL": "jaynet@localhost",
            "GIT_COMMITTER_NAME": "JayNet",
            "GIT_COMMITTER_EMAIL": "jaynet@localhost"}
@@ -226,7 +237,9 @@ async def baseline_check_tree(repo: str, ref: str, work_dir: str,
         tokens = shlex.split(check_cmd)
     except ValueError:
         return None
-    tmp = tempfile.mkdtemp(prefix="jaynet-baseline-")
+    from runtime.paths import SANDBOX_DIR
+    SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="jaynet-baseline-", dir=SANDBOX_DIR)
     rc, _, _ = await _git(Path(repo), "worktree", "add", "--detach",
                           tmp, ref)
     if rc != 0:

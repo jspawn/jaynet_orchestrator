@@ -42,7 +42,8 @@ def _dir(ctx: ToolContext) -> Path | None:
     root = getattr(ctx, "work_root", None)
     if not root:
         return None
-    return Path(root) / DIR_NAME
+    base = Path(root) / DIR_NAME
+    return None if base.is_symlink() else base
 
 
 def _sidecar_path(base: Path, name: str) -> Path:
@@ -55,7 +56,10 @@ def _script_path(base: Path, name: str, language: str) -> Path:
 
 def _read_meta(base: Path, name: str) -> dict | None:
     try:
-        return json.loads(_sidecar_path(base, name).read_text(encoding="utf-8"))
+        from runtime.workspace_io import open_regular
+        with open_regular(_sidecar_path(base, name)) as sidecar:
+            meta = json.load(sidecar)
+        return meta if isinstance(meta, dict) else None
     except Exception:
         return None
 
@@ -226,10 +230,15 @@ class ProcedureRun(Tool):
                               error=f"no procedure {name!r} in this workspace "
                                     "— procedure.list to browse, "
                                     "procedure.save to create one")
-        script = _script_path(base, name, meta.get("language", "python"))
+        language = meta.get("language", "python")
+        if not isinstance(language, str) or language not in _EXTS:
+            return ToolResult(status="error", result=None, error="invalid procedure language")
+        script = _script_path(base, name, language)
         try:
-            code = script.read_text(encoding="utf-8")
-        except OSError as e:
+            from runtime.workspace_io import open_regular
+            with open_regular(script) as source:
+                code = source.read().decode()
+        except (OSError, UnicodeError) as e:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=f"procedure {name!r} unreadable: {e}")
         inputs = args.get("args") or {}

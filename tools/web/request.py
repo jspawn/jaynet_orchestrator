@@ -208,7 +208,8 @@ class WebRequest(Tool):
     }
 
     def needs_confirmation(self, args: dict, ctx: ToolContext) -> bool:
-        # Writes change remote state; reads are as harmless as web.fetch.
+        if args.get("save_path"):
+            return True
         return (args.get("method") or "GET").upper() not in _READ_METHODS
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:

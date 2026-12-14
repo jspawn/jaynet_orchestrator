@@ -2266,21 +2266,21 @@ function cfgInput(key, val, isOverridden){
   const id="cfg-"+key.replace(/\./g,"-");
   let inp="";
   if(typeof val==="boolean"){
-    inp=`<select id="${id}" data-key="${key}"><option value="true" ${val?"selected":""}>true</option>
+    inp=`<select id="${esc(id)}" data-key="${esc(key)}"><option value="true" ${val?"selected":""}>true</option>
       <option value="false" ${!val?"selected":""}>false</option></select>`;
   } else if(typeof val==="number"){
-    inp=`<input id="${id}" type="number" step="any" value="${val}" data-key="${key}">`;
+    inp=`<input id="${esc(id)}" type="number" step="any" value="${val}" data-key="${esc(key)}">`;
   } else if(Array.isArray(val)){
-    inp=`<input id="${id}" type="text" value="${esc(JSON.stringify(val))}" data-key="${key}" title="JSON array">`;
+    inp=`<input id="${esc(id)}" type="text" value="${esc(JSON.stringify(val))}" data-key="${esc(key)}" title="JSON array">`;
   } else {
     const sv=val==null?"":String(val);
-    inp=`<input id="${id}" type="text" value="${esc(sv)}" data-key="${key}" placeholder="(null)">`;
+    inp=`<input id="${esc(id)}" type="text" value="${esc(sv)}" data-key="${esc(key)}" placeholder="(null)">`;
   }
   const help=cfgHelpFor(key);
-  const lbl=`<div class="cfg-lbl"><label class="${isOverridden?"overridden":""}" title="${key}">${key.split(".").pop()}</label>`
+  const lbl=`<div class="cfg-lbl"><label class="${isOverridden?"overridden":""}" title="${esc(key)}">${esc(key.split(".").pop())}</label>`
     +(help?`<div class="cfg-help">${esc(help)}</div>`:"")+`</div>`;
-  const rst=isOverridden?`<button class="cfg-reset" data-key="${key}" title="Reset to YAML default">↺</button>`:"";
-  return `<div class="cfg-row" data-path="${key}">${lbl}${inp}${rst}</div>`;
+  const rst=isOverridden?`<button class="cfg-reset" data-key="${esc(key)}" title="Reset to YAML default">↺</button>`:"";
+  return `<div class="cfg-row" data-path="${esc(key)}">${lbl}${inp}${rst}</div>`;
 }
 function renderConfig(){
   const container=$("#configSections"); container.innerHTML="";
@@ -2420,7 +2420,7 @@ function renderTools(){
     nsCb.indeterminate=enabledCount>0 && enabledCount<visible.length;
     nsCb.onchange=()=>{ visible.forEach(t=>t.disabled=!nsCb.checked); renderTools(); };
     const label=document.createElement("span"); label.className="tool-ns-name";
-    label.innerHTML="<b>"+ns+"</b> <span class='muted' style='font-size:11px'>("+enabledCount+"/"+visible.length+")</span>";
+    label.innerHTML="<b>"+esc(ns)+"</b> <span class='muted' style='font-size:11px'>("+enabledCount+"/"+visible.length+")</span>";
     const desc=document.createElement("div"); desc.className="tool-ns-desc";
     desc.textContent=TOOL_NS_DESC[ns]||"";
     head.append(nsCb, label);

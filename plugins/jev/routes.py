@@ -44,6 +44,10 @@ def _set_nested(config: dict, dotpath: str, value) -> None:
     target[parts[-1]] = value
 
 
+def _current_config(runtime):
+    return ((runtime.config or {}).get("plugins") or {}).get("jev") or {}
+
+
 def register(app, state) -> None:
     if state is None or not hasattr(state, "startup_hooks"):
         return
@@ -54,7 +58,8 @@ def register(app, state) -> None:
     runtime = getattr(state, "runtime", None)
     if runtime is None:
         return
-    cfg = ((runtime.config or {}).get("plugins") or {}).get("jev") or {}
+
+    cfg = _current_config(runtime)
     if not cfg.get("enabled"):
         return
     admin = _load_sibling("jevify_plugin_admin", "jevify_admin.py")
@@ -71,7 +76,7 @@ def register(app, state) -> None:
         log.warning("jev manage_sidecar needs a recipe and the jevify binary")
 
     async def _jevify_start() -> None:
-        # No-op until the UI or manual config registers the sidecar.
+        # Both boot and hot enable run startup_hooks (web.routes_plugins).
         await mgr.start_one(_NAME)
 
     async def _jevify_stop() -> None:
@@ -82,22 +87,12 @@ def register(app, state) -> None:
     state.startup_hooks.append(_jevify_start)
     state.shutdown_hooks.append(_jevify_stop)
 
-    if managed and recipe and binary:
-        # Hot-enable path: boot already happened, so start now. At boot the
-        # startup hook covers it and there is no running loop yet.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            from runtime.proc import spawn_background
-            spawn_background(mgr.start_one(_NAME), name="jevify-sidecar-start")
-
     if app is None:
         return
 
     @app.get("/api/admin/plugins/jev/api/overview")
     async def overview():
+        cfg = _current_config(runtime)
         from runtime.serving import health_now
         settings = {key: cfg.get(key) for key in (
             "preset", "base_url", "model", "recipe", "manage_sidecar",
@@ -116,6 +111,7 @@ def register(app, state) -> None:
 
     @app.post("/api/admin/plugins/jev/api/configure")
     async def configure(request: Request):
+        cfg = _current_config(runtime)
         if _CONFIGURE_LOCK.locked():
             raise HTTPException(409, "another jevify configuration is running")
         body = (await request.json()) or {}
@@ -161,6 +157,7 @@ def register(app, state) -> None:
 
     @app.post("/api/admin/plugins/jev/api/test")
     async def test_decision():
+        cfg = _current_config(runtime)
         if not cfg.get("base_url"):
             raise HTTPException(409, "configure a jevify preset first")
         client = _load_sibling("jev_plugin_client", "jev_client.py")

@@ -412,3 +412,16 @@ def test_hook_user_local_bin_fallback(monkeypatch):
                     "tools": ["browser.browse"]})
     assert calls == [["/home/u/.local/bin/h5i", "browser", "close",
                       "--session", "jaynet-req-abcd"]]
+
+
+def test_owned_browser_cleanup_uses_same_session(monkeypatch):
+    calls = []
+    monkeypatch.setattr(_hh.shutil, "which", lambda _: "/fake/h5i")
+    monkeypatch.setattr(_hh.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    ctx = _ctx()
+    ctx.owner = "team-a"
+    _hh.on_run_end({"request_id": ctx.request_id, "owner": ctx.owner,
+                    "tools": ["browser.browse"]})
+    assert calls[0][-1] == h5._session({}, ctx)
+    ctx.owner = "team"
+    assert h5._session({"session": "a-" + ctx.request_id[:8]}, ctx) != calls[0][-1]

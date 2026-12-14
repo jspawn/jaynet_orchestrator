@@ -236,7 +236,13 @@ def _restore_backup_archive(archive: Path, tmp: Path, data_dir: Path) -> None:
     stage.mkdir()
     try:
         with tarfile.open(archive, mode="r:gz") as tar:
-            for m in tar.getmembers():
+            expanded = 0
+            for index, m in enumerate(tar):
+                expanded += m.size
+                if index >= 100_000 or expanded > 16 * 1024**3 or m.size > 8 * 1024**3:
+                    raise HTTPException(413, "backup exceeds extraction limits")
+                if not (m.isfile() or m.isdir()):
+                    raise HTTPException(400, "unsupported backup member")
                 if m.name.startswith("/") or ".." in Path(m.name).parts:
                     raise HTTPException(status_code=400,
                                         detail="unsafe path in archive")
@@ -1419,7 +1425,7 @@ def register(app, s):
                 "gpu_error": None if gpus else gpu_err}
 
     @app.get("/api/admin/logs")
-    async def admin_logs(limit: int = 50, run_id: str | None = None):
+    async def admin_logs(request: Request, limit: int = 50, run_id: str | None = None):
         db = runtime.config["trace"]["db_path"]
         if not Path(db).exists():
             return {"runs": [], "events": []}
@@ -1430,14 +1436,20 @@ def register(app, s):
                 rows = conn.execute(
                     "SELECT ts, kind, iteration, payload_json FROM events "
                     "WHERE run_id=? ORDER BY id LIMIT 500", (run_id,)).fetchall()
-                return {"events": [dict(r) for r in rows]}
+                owner = conn.execute("SELECT owner FROM runs WHERE id=?", (run_id,)).fetchone()
+                if owner and owner[0] == request.state.user["username"]:
+                    return {"events": [dict(r) for r in rows]}
+                return {"events": [{**dict(row), "payload_json": json.dumps(
+                    _scrub_payload(row["kind"], row["payload_json"], False))} for row in rows]}
             rows = conn.execute(
-                "SELECT id, started_at, finished_at, status, error, "
+                "SELECT id, started_at, finished_at, status, owner, error, "
                 "substr(user_message,1,160) AS message FROM runs "
                 "ORDER BY started_at DESC LIMIT ?", (max(1, min(limit, 200)),)).fetchall()
             runs = []
             for r in rows:
                 d = dict(r)
+                if d.pop("owner") != request.state.user["username"]:
+                    d["message"] = d["error"] = "<stripped>"
                 if d.get("finished_at") and d.get("started_at"):
                     d["duration_s"] = round(d["finished_at"] - d["started_at"], 2)
                 runs.append(d)
@@ -1449,8 +1461,7 @@ def register(app, s):
     # Content-bearing keys across event kinds — same set as
     # Trace._strip_content: the admin sees the flow (tool names, errors,
     # iterations, timings), never the user's messages or tool contents.
-    _FLAG_STRIP = ("result", "content", "args", "message", "answer",
-                   "result_preview", "report")
+    from runtime.trace import Trace
     _PRIV_CAP = 2000   # chars of user message / final answer per flagged run
 
     def _scrub_payload(kind: str, payload_json: str, include_private: bool):
@@ -1463,15 +1474,13 @@ def register(app, s):
         except Exception:
             p = {}
         if isinstance(p, dict):
-            out = {}
-            for k, v in p.items():
-                if (keep and k in ("message", "answer")
-                        and isinstance(v, str)):
-                    out[k] = v[:_PRIV_CAP]
-                else:
-                    out[k] = "<stripped>" if k in _FLAG_STRIP else v
+            out = Trace._strip_content(p)
+            if keep:
+                key = "message" if kind == "run_start" else "answer"
+                if isinstance(p.get(key), str):
+                    out[key] = p[key][:_PRIV_CAP]
             return out
-        return p
+        return {}
 
     def _flag_runs(flag: dict) -> tuple[list, list]:
         """Scrubbed run digests for a flag (detail view + procedure miner —

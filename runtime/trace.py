@@ -164,7 +164,7 @@ class Trace:
                                               "message", "answer",
                                               "result_preview", "report",
                                               "tool_calls", "task",
-                                              "questions") else v)
+                                              "questions", "error") else v)
                     for k, v in payload.items()}
         return payload
 

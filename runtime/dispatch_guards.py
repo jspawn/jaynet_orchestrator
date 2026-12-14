@@ -254,6 +254,9 @@ class DispatchGateContext:
         # harness-side hand-over from a model-issued specialist.delegate call.
         args = {"task": brief, "strength": tag, "_trigger": "auto"}
         result = await self.runtime._execute_tool(tool_name, args, self.ctx)
+        if result.private:
+            rs.private_taint.add(max(0, len(rs.messages) - 1))
+            self.ctx.private_taint = True
         ok = result.status == "ok"
         _pcap = int((self.runtime.config.get("web", {}) or {})
                     .get("tool_preview_chars", 8000))
@@ -1244,15 +1247,17 @@ class PrivacyGate(DispatchGate):
     """
 
     name = "privacy"
-    _WEB_PREFIXES = ("web.", "browser.")
+    _WEB_PREFIXES = ("web.", "browser.", "arxiv.", "user_mcp.")
 
     async def check(self, plan: dict, rs) -> bool:
         d = self.dctx
         name = plan["name"]
         args = plan["args"]
         off_box = (d.runtime._is_cloud_call(name, args, config=d.ctx.config)
-                   or name.startswith(self._WEB_PREFIXES))
-        if d.share_private or not rs.private_taint or not off_box:
+                   or name.startswith(self._WEB_PREFIXES)
+                   or hasattr(getattr(d.runtime, "registry", {}).get(name), "connector"))
+        from runtime.cloud_gate import reads_workspace_image
+        if d.share_private or not off_box or not (rs.private_taint or reads_workspace_image(name, args)):
             return False
         if not await d.runtime._confirm_privacy(name, args, d.run_id, d.emit,
                                                 d.confirm_provider,

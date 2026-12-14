@@ -375,6 +375,7 @@ def install_pack(data: bytes, overwrite: bool = False,
         z.close()
         conf = str(rec.pop("conf", "") or "")
         rec.pop("name", None)
+        conf = preset_store.portable_conf(conf)
         try:
             store.upsert(name, rec, conf=conf, create=not exists)
             store.get(name)                  # refresh the materialized .conf
