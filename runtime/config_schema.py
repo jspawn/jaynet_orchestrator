@@ -379,6 +379,8 @@ class ConfirmationConfig(_Section):
     enabled: bool = True
     non_interactive: str = "deny"
     confirm_cloud_calls: bool = True
+    auto_approve_workspace_edits: bool = False
+    allow_command_prefixes: list[str] = []
 
 
 # ---- web / models / processes (batch C, stage 2) ------------------------------

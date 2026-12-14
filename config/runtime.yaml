@@ -959,6 +959,14 @@ confirmation:
   # e.g. llm.call) — those send data off-box and cost money. The per-run
   # auto-approve toggle bypasses this like any other confirmation.
   confirm_cloud_calls: true
+  # Scoped auto-approval: skip confirmation for fs.write / fs.edit / code.patch
+  # when every touched path resolves strictly inside the run's workspace root
+  # (never bypasses privacy gates or paths outside work_root).
+  auto_approve_workspace_edits: false
+  # Prefix-matched auto-approval for single, metacharacter-free shell commands
+  # on code.run / test.run / ops.run (e.g. ["pytest", "ruff check", "git diff"]).
+  # Any chaining, pipes, redirections, or $(...) substitutions are rejected.
+  allow_command_prefixes: []
 
 # Role policy: tools only admin accounts may reach. Non-admin runs never see
 # these in tool selection, and the loop refuses them at dispatch time too

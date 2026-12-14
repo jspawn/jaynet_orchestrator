@@ -1486,6 +1486,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         async def tool_emit(etype: str, data: dict) -> None:
             await emit(etype, rs.budget.iterations, data)
         ctx.emit = tool_emit
+        ctx.watch_job = lambda jid: rs.watched_jobs.append(str(jid))
 
         # ---- Mediated sub-LLM calls from inside code.run python (RLM primitive) ----
         # Lazily-started per-run unix-socket server; the code tool mints a
@@ -1703,6 +1704,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 disabled_tools=disabled_tools, emit=emit, emit_cost=emit_cost)
             while not auto_handled:
                 rs.budget.tick()
+                await _deliver_finished_jobs(ctx, rs, emit)
                 # In-place transcript compaction (opt-in, cadence-gated to
                 # amortize the prompt-cache break): _maybe_compact.
                 await self._maybe_compact(rs, st, emit)
@@ -2246,6 +2248,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             "verify_tampered": rs.verify_state.get("tampered") or None,
             "files_changed": sorted(rs.files_touched),
             "tools_used": rs.tools_used,
+            "private_tainted": bool(rs.private_taint),
         }
 
 
@@ -3581,3 +3584,27 @@ def _can_run_parallel(eff_parallel: object, pending: list[dict]) -> bool:
     if not enabled or len(pending) <= 1:
         return False
     return not any(p.get("name") in _GPU_EXCLUSIVE_TOOLS for p in pending)
+
+
+async def _deliver_finished_jobs(ctx: ToolContext, rs: RunState, emit) -> None:
+    """Inject reactive completion notices for any watched background jobs that
+    finished since the previous turn, avoiding blocking job.wait polls."""
+    if not rs.watched_jobs:
+        return
+    from tools.job.runner import poll_watched_jobs
+    done = await asyncio.to_thread(poll_watched_jobs, ctx, rs.watched_jobs)
+    for j in done:
+        ok = j["state"] == "succeeded"
+        code_txt = f" (exit {j['exit_code']})" if j.get("exit_code") is not None else ""
+        label = f"{'✔' if ok else '✖'} background job '{j['name']}' {j['state']}{code_txt}"
+        await emit("progress", rs.budget.iterations,
+                   {"label": label, "type": "stage", "ok": ok})
+        tail = j.get("log_tail") or "(no output)"
+        rs.messages.append({
+            "role": "system",
+            "content": (
+                f"[Background job finished] job_id={j['job_id']} name={j['name']} "
+                f"state={j['state']}{code_txt}\nOutput tail:\n{tail}"
+            ),
+        })
+        rs.private_taint.add(len(rs.messages) - 1)

@@ -140,6 +140,13 @@ class AgentSpawn(Tool):
                                "guarded). Use whenever the subtask has a real check — "
                                "it's what makes the loop trustworthy.",
             },
+            "resume_id": {
+                "type": "string",
+                "description": "Optional `child_id` from an earlier agent.spawn "
+                               "result in this run to continue that sub-agent's "
+                               "conversation with a follow-up `task` instead of "
+                               "starting fresh.",
+            },
         },
         "required": ["task"],
     }
@@ -220,6 +227,7 @@ class AgentSpawn(Tool):
         _rs = dict(role_sampling(ctx.config, strength, model=model) or {})
         if model and fallbacks:
             _rs["fallbacks"] = [{model: fallbacks}]
+        resume_id = (args.get("resume_id") or "").strip() or None
         child = await ctx.spawn(
             task,
             tools=args.get("tools"),
@@ -228,6 +236,7 @@ class AgentSpawn(Tool):
             budget=args.get("budget"),
             verify=args.get("verify"),
             **({"sampling": _rs} if _rs else {}),
+            **({"resume_id": resume_id} if resume_id else {}),
         )
         # Surface the child's distilled answer + just enough metadata to reason
         # about it. The child's full step-by-step lives in its own trace run.
@@ -242,6 +251,8 @@ class AgentSpawn(Tool):
             "sub_run_id": child.get("run_id"),
             "budget": child.get("budget"),
         }
+        if child.get("child_id"):
+            result["child_id"] = child["child_id"]
         if cutoff_hint:
             result["hint"] = cutoff_hint
         if strength and model:

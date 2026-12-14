@@ -1283,19 +1283,26 @@ class ConfirmationGate(DispatchGate):
         tool_obj = d.runtime.registry.get(name)
         confirm_cloud = (d.ctx.config.get("confirmation", {}) or {}
                          ).get("confirm_cloud_calls", True)
-        needs_confirm = (
-            (tool_obj is not None and tool_obj.needs_confirmation(args, d.ctx))
-            or (confirm_cloud and d.runtime._is_cloud_call(
-                name, args, config=d.ctx.config)))
-        if (needs_confirm and not plan.get("privacy_ok")
-                and not await d.runtime._confirm(name, args, d.run_id,
-                                                 d.auto_confirm, d.emit,
-                                                 d.confirm_provider,
-                                                 config=d.ctx.config)):
-            plan["result"] = ToolResult(
-                status="error", result=None, tool_name=name,
-                error="declined: human did not approve this tool call")
-            return True
+        tool_needs = tool_obj is not None and tool_obj.needs_confirmation(args, d.ctx)
+        cloud_needs = (confirm_cloud and d.runtime._is_cloud_call(
+            name, args, config=d.ctx.config))
+        needs_confirm = tool_needs or cloud_needs
+        if needs_confirm and not plan.get("privacy_ok"):
+            if not cloud_needs and not d.auto_confirm:
+                from runtime.confirm_policy import matches_auto_approval
+                reason = matches_auto_approval(name, args, d.ctx, d.ctx.config)
+                if reason:
+                    await d.emit("confirmation", 0, {
+                        "tool": name, "approved": True, "via": f"policy:{reason}"})
+                    return False
+            if not await d.runtime._confirm(name, args, d.run_id,
+                                            d.auto_confirm, d.emit,
+                                            d.confirm_provider,
+                                            config=d.ctx.config):
+                plan["result"] = ToolResult(
+                    status="error", result=None, tool_name=name,
+                    error="declined: human did not approve this tool call")
+                return True
         return False
 
 

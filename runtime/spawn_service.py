@@ -140,6 +140,10 @@ def _child_progress_fwd(emit, on_todos=None, forward_todos=True):
     return _fwd
 
 
+_MAX_CHILD_SESSIONS = 16
+_MAX_SESSION_HISTORY = 20
+
+
 @dataclass
 class SpawnService:
     """Per-run ctx.spawn provider. Holds the run plumbing the former closure
@@ -172,8 +176,97 @@ class SpawnService:
     # parallel children from each claiming 100% of the parent's remaining
     # token/cost ceiling before siblings finish.
     _budget_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
-    _reserved_cost: float = field(default=0.0, init=False, repr=False)
-    _reserved_tokens: int = field(default=0, init=False, repr=False)
+    _reserved_cost: float = field(default_factory=float, init=False, repr=False)
+    _reserved_tokens: int = field(default_factory=int, init=False, repr=False)
+    # Bounded in-memory child session store so a parent can resume/steer an
+    # existing sub-agent by `child_id` without losing its prior turns.
+    _sessions: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+
+    def _lookup_session(self, resume_id: str | None) -> tuple[str | None, dict[str, Any] | None, dict | None]:
+        rid = str(resume_id or "").strip()
+        if not rid:
+            return None, None, None
+        sess = self._sessions.get(rid)
+        if sess is None:
+            known = ", ".join(self._sessions) or "none"
+            return None, None, {
+                "status": "error", "answer": "",
+                "error": f"unknown resume_id '{rid}' (active sessions: {known})",
+            }
+        return rid, sess, None
+
+    @staticmethod
+    def _merge_session(
+        sess: dict[str, Any] | None, *,
+        model: str | None, tools: list[str] | None, name: str | None,
+        work_root_path: str | None, base_system: str | None,
+        vision: bool | None, tool_expansion: bool,
+        tool_ceiling: list[str] | None,
+    ) -> tuple[str | None, list[str] | None, str | None, str | None,
+               str | None, bool | None, bool, list[str] | None]:
+        if sess is None:
+            return (model, tools, name, work_root_path, base_system,
+                    vision, tool_expansion, tool_ceiling)
+        model = model if model is not None else sess["model"]
+        tools = tools if tools is not None else sess["tools"]
+        name = name or sess["name"]
+        work_root_path = work_root_path or sess["work_root"]
+        base_system = base_system if base_system is not None else sess["base_system"]
+        vision = vision if vision is not None else sess["vision"]
+        if not tool_expansion and sess["tool_expansion"]:
+            tool_expansion = True
+            tool_ceiling = tool_ceiling if tool_ceiling is not None else sess["tool_ceiling"]
+        return (model, tools, name, work_root_path, base_system,
+                vision, tool_expansion, tool_ceiling)
+
+    def _save_session(
+        self, cid: str, *, prev_history: list[dict[str, Any]], task: str,
+        child: dict, model: str | None, child_tools: list[str] | None,
+        child_ceiling: list[str] | None, tool_expansion: bool,
+        work_root: Any, name: str | None, base_system: str | None,
+        vision: bool | None, child_share: bool, initial_taint: bool,
+    ) -> None:
+        answer = str(child.get("answer") or "")
+        hist = list(prev_history) + [
+            {"role": "user", "content": task},
+            {"role": "assistant", "content": answer},
+        ]
+        if len(hist) > _MAX_SESSION_HISTORY:
+            hist = hist[-_MAX_SESSION_HISTORY:]
+        self._sessions[cid] = {
+            "history": hist,
+            "model": model,
+            "tools": list(child_tools) if child_tools is not None else None,
+            "tool_ceiling": list(child_ceiling) if child_ceiling is not None else None,
+            "tool_expansion": bool(tool_expansion),
+            "work_root": work_root,
+            "name": name,
+            "base_system": base_system,
+            "vision": vision,
+            "share_private": bool(child_share),
+            "private_tainted": bool(initial_taint or child.get("private_tainted")),
+        }
+        while len(self._sessions) > _MAX_CHILD_SESSIONS:
+            oldest = next(iter(self._sessions))
+            self._sessions.pop(oldest, None)
+
+    def _session_inputs(
+        self, sess: dict[str, Any] | None, parent_taint: bool,
+    ) -> tuple[list[dict[str, Any]] | None, bool]:
+        if sess is None:
+            return None, parent_taint
+        return list(sess["history"]), (parent_taint or bool(sess.get("private_tainted")))
+
+    def _finish_session(
+        self, child: Any, resumed_cid: str | None, *,
+        prev_history: list[dict[str, Any]] | None, **save_kw: Any,
+    ) -> None:
+        if not isinstance(child, dict):
+            return
+        cid = resumed_cid or uuid.uuid4().hex[:8]
+        self._save_session(cid, prev_history=(prev_history or []),
+                           child=child, **save_kw)
+        child["child_id"] = cid
 
     async def _reserve_budget(
         self, pb, req: dict,
@@ -215,6 +308,60 @@ class SpawnService:
             self._reserved_tokens += res_tok
             return child_overrides, res_cost, res_tok, None
 
+    def _resolve_child_tools(
+        self, tools: list[str] | None, tool_expansion: bool,
+        tool_ceiling: list[str] | None,
+    ) -> tuple[list[str] | None, list[str] | None, dict | None]:
+        """Compute narrowed child tool list + expansion ceiling, or an error."""
+        from runtime.loop import _BRAIN_GATED_CODE_TOOLS
+        rs = self.rs
+        child_tools = tools
+        child_ceiling = None
+        if tool_expansion:
+            child_allowed = set(tool_ceiling or [])
+            if self.parent_tool_ceiling is not None:
+                parent_allowed = set(self.parent_tool_ceiling)
+                if self.brain_gate:
+                    parent_allowed |= _BRAIN_GATED_CODE_TOOLS
+                child_allowed &= parent_allowed
+            child_ceiling = sorted(child_allowed)
+            child_tools = (
+                child_ceiling if child_tools is None
+                else [t for t in child_tools if t in child_allowed])
+        elif rs.allowed is not None:
+            child_allowed = set(rs.allowed)
+            if self.brain_gate:
+                child_allowed |= _BRAIN_GATED_CODE_TOOLS
+            child_tools = (
+                list(rs.allowed) if child_tools is None
+                else [t for t in child_tools if t in child_allowed])
+        if tools and not child_tools:
+            permitted = child_ceiling if child_ceiling is not None else rs.allowed
+            return None, None, {
+                "status": "error", "answer": "",
+                "error": f"none of the requested tools {tools} are "
+                         f"permitted in this run — permitted: "
+                         f"{', '.join(sorted(permitted or []))}"}
+        return child_tools, child_ceiling, None
+
+    def _resolve_child_work_root(
+        self, work_root_path: str | None,
+    ) -> tuple[str | None, dict | None]:
+        """Validate optional per-child workspace override against run roots."""
+        if not work_root_path:
+            return self.work_root, None
+        cand = Path(work_root_path).resolve()
+        roots = [Path(r).resolve() for r in
+                 ([self.work_root] if self.work_root else [])
+                 + [str(r) for r in (self.extra_roots or [])]
+                 + [str(self.run_tmp)]]
+        if not any(cand == r or r in cand.parents for r in roots):
+            return None, {
+                "status": "error", "answer": "",
+                "error": f"work_root_path {cand} is outside this "
+                         "run's allowed roots — refused"}
+        return str(cand), None
+
     async def spawn(self, task: str, *, tools: list[str] | None = None,
                     model: str | None = None, name: str | None = None,
                     budget: dict | None = None,
@@ -225,20 +372,21 @@ class SpawnService:
                     sampling: dict | None = None,
                     vision: bool | None = None,
                     tool_expansion: bool = False,
-                    tool_ceiling: list[str] | None = None) -> dict:
-        # loop.py owns _BRAIN_GATED_CODE_TOOLS (brain-gate tool narrowing) —
-        # imported lazily to keep this module import-order-independent.
-        from runtime.loop import _BRAIN_GATED_CODE_TOOLS
+                    tool_ceiling: list[str] | None = None,
+                    resume_id: str | None = None) -> dict:
         from runtime.preset_store import alias_allowed
+        resumed_cid, sess, sess_err = self._lookup_session(resume_id)
+        if sess_err is not None:
+            return sess_err
+        (model, tools, name, work_root_path, base_system,
+         vision, tool_expansion, tool_ceiling) = self._merge_session(
+            sess, model=model, tools=tools, name=name,
+            work_root_path=work_root_path, base_system=base_system,
+            vision=vision, tool_expansion=tool_expansion,
+            tool_ceiling=tool_ceiling)
         if model and not alias_allowed(self.run_config, model):
             return {"status": "error", "answer": "",
                     "error": f"model '{model}' is not in this run's allowed_presets"}
-        # Per-run vision default: a child on an explicitly requested model
-        # takes THAT model's capability (slot → preset caps.vision), not the
-        # brain's — a text-only specialist must never inherit a vision-True
-        # brain flag, or image blocks hard-error its server and trip the
-        # LiteLLM fallback mid-run (live: gaia image delegations to the
-        # radiance specialist, 2026-10-22). An explicit vision= always wins.
         if vision is None and model:
             from runtime.preset_store import vision_for_alias
             vision = vision_for_alias(self.run_config, model)
@@ -249,58 +397,15 @@ class SpawnService:
             return {"status": "error", "answer": "",
                     "error": f"max sub-agent depth ({self.max_depth}) reached; "
                              "a sub-agent cannot spawn deeper here"}
-        # Allowlist can only ever NARROW what the parent had — never escalate.
-        # Exception: the brain gate narrows the BRAIN's direct toolset, not
-        # the run's privileges — a delegate child implements with code.run
-        # even though the brain itself can't call it (live demo: the gated
-        # parent's allowlist stripped code.run from the specialist child,
-        # which could write fib.py but not run it).
-        child_tools = tools
-        child_ceiling = None
-        if tool_expansion:
-            # Specialist delegates get an explicit per-strength ceiling. A fixed
-            # parent still narrows it; automatic keyword selection is not a policy
-            # boundary and must not hide the child's advertised expansion tools.
-            child_allowed = set(tool_ceiling or [])
-            if self.parent_tool_ceiling is not None:
-                parent_allowed = set(self.parent_tool_ceiling)
-                if self.brain_gate:
-                    parent_allowed |= _BRAIN_GATED_CODE_TOOLS
-                child_allowed &= parent_allowed
-            child_ceiling = sorted(child_allowed)
-            if child_tools is None:
-                child_tools = child_ceiling
-            else:
-                child_tools = [t for t in child_tools if t in child_allowed]
-        elif rs.allowed is not None:
-            child_allowed = set(rs.allowed)
-            if self.brain_gate:
-                child_allowed |= _BRAIN_GATED_CODE_TOOLS
-            if child_tools is None:
-                child_tools = list(rs.allowed)
-            else:
-                child_tools = [t for t in child_tools if t in child_allowed]
-        if tools and not child_tools:
-            # A non-empty explicit request that intersects to NOTHING must not
-            # silently run with a broader (or auto-selected) toolset. An
-            # explicit empty list (`tools=[]`) is intentional: a tool-free
-            # reasoning/map worker (e.g. small swarm workers).
-            permitted = child_ceiling if child_ceiling is not None else rs.allowed
-            return {"status": "error", "answer": "",
-                    "error": f"none of the requested tools {tools} are "
-                             f"permitted in this run — permitted: "
-                             f"{', '.join(sorted(permitted or []))}"}
+        child_tools, child_ceiling, tools_err = self._resolve_child_tools(
+            tools, tool_expansion, tool_ceiling)
+        if tools_err is not None:
+            return tools_err
         child_confirm = (_NestedConfirm(self.confirm_provider, emit, self.run_id)
                          if self.confirm_provider is not None else None)
         child_ask = (_NestedAsk(self.ask_provider, emit, self.run_id)
                      if self.ask_provider is not None else None)
         child_share = _narrow_share_private(self.share_private, share_private)
-        # Cloud gate (audit S1): a child on a cloud brain sends its WHOLE
-        # conversation off-box, so the destination alias is gated exactly
-        # like an llm.call — private-tainted run needs the privacy approval
-        # (never auto-confirmed), otherwise confirm_cloud_calls decides.
-        # Local aliases never gate. agent.spawn and chain `agent` steps both
-        # funnel through here.
         gate = cloud_gate.spawn_gate(model, self.run_config,
                                      private_taint=bool(rs.private_taint),
                                      share_private=child_share)
@@ -326,20 +431,9 @@ class SpawnService:
                     return {"status": "error", "answer": "",
                             "error": f"declined: human did not approve spawning a "
                                      f"sub-agent on cloud model '{model}'"}
-        # Optional per-child workspace override (e.g. specialist.delegate's
-        # isolated worktree). Must resolve INSIDE this run's existing roots.
-        _child_wr = self.work_root
-        if work_root_path:
-            cand = Path(work_root_path).resolve()
-            _roots = [Path(r).resolve() for r in
-                      ([self.work_root] if self.work_root else [])
-                      + [str(r) for r in (self.extra_roots or [])]
-                      + [str(self.run_tmp)]]
-            if not any(cand == r or r in cand.parents for r in _roots):
-                return {"status": "error", "answer": "",
-                        "error": f"work_root_path {cand} is outside this "
-                                 "run's allowed roots — refused"}
-            _child_wr = str(cand)
+        _child_wr, wr_err = self._resolve_child_work_root(work_root_path)
+        if wr_err is not None:
+            return wr_err
         # Carve and RESERVE a sub-budget clamped to the parent's REMAINING
         # unreserved allowance (audit B1). Parallel children cannot oversubscribe
         # the parent's cost or token ceilings; unused reservation is released
@@ -399,12 +493,15 @@ class SpawnService:
                     "sampling": sampling, "sampling_force": True,
                     **({"router_controls": router_controls}
                        if router_controls else {})})
+            child_history, child_init_taint = self._session_inputs(
+                sess, bool(rs.private_taint))
             child = await self.runtime.run(
                 task, share_private=child_share, tools=child_tools,
                 disabled_tools=self.disabled_tools,
                 auto_confirm=self.auto_confirm, on_event=_child_progress,
                 confirm_provider=child_confirm, ask_provider=child_ask, model=model,
                 depth=self.depth + 1, budget_overrides=child_overrides,
+                history=child_history,
                 # Children run STREAMED so their model turns are covered by the
                 # stall watchdog — the non-streaming path has only the coarse
                 # total turn timeout, so a hung child backend would otherwise
@@ -429,10 +526,19 @@ class SpawnService:
                 # Per-run vision override (specialist.delegate looks up the
                 # target slot's caps.vision): None = inherit the brain flag.
                 vision=vision,
-                initial_private_taint=bool(rs.private_taint),
+                initial_private_taint=child_init_taint,
                 # tools.load may widen the child's initial focus only up to the
                 # parent's permitted ceiling; direct caller-fixed runs stay fixed.
                 tool_expansion=tool_expansion, tool_ceiling=child_ceiling,
+            )
+            self._finish_session(
+                child, resumed_cid,
+                prev_history=child_history, task=task,
+                model=model, child_tools=child_tools,
+                child_ceiling=child_ceiling, tool_expansion=tool_expansion,
+                work_root=_child_wr, name=name, base_system=base_system,
+                vision=vision, child_share=child_share,
+                initial_taint=child_init_taint,
             )
         finally:
             await _release_reservation(child)

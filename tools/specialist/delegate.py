@@ -627,6 +627,13 @@ class SpecialistDelegate(Tool):
                                "approach. The harness sets this automatically after "
                                "repeated failures of the same task.",
             },
+            "resume_id": {
+                "type": "string",
+                "description": "Optional `child_id` returned by an earlier "
+                               "specialist.delegate call in this run to send a "
+                               "follow-up steering instruction to the same "
+                               "specialist session with its prior context intact.",
+            },
         },
         "required": ["task"],
     }
@@ -1060,6 +1067,7 @@ class SpecialistDelegate(Tool):
             # No verified target survived the swap: never retry a dead port
             # or let an evicted brain answer through a static proxy chain.
             _rs["disable_fallbacks"] = True
+        resume_id = (run.args.get("resume_id") or "").strip() or None
         run.child = await run.ctx.spawn(
             run.task, tools=run.tools, model=run.model,
             name=_child_label(run), budget=run.budget, verify=run.verify,
@@ -1069,7 +1077,8 @@ class SpecialistDelegate(Tool):
             work_root_path=child_root,
             **({"tool_expansion": True,
                 "tool_ceiling": _expandable_tools_for(run.wanted)}
-               if "tools.load" in run.tools else {}))
+               if "tools.load" in run.tools else {}),
+            **({"resume_id": resume_id} if resume_id else {}))
 
     async def _rerun_authored_check(self, run: _DelegateRun) -> None:
         """Phase — mechanically re-run the specialist's authored `CHECK:
@@ -1148,6 +1157,8 @@ class SpecialistDelegate(Tool):
             "sub_run_id": child.get("run_id"),
             "budget": child.get("budget"),
         }
+        if child.get("child_id"):
+            result["child_id"] = child["child_id"]
         if run.authored_check:
             result["authored_check"] = run.authored_check
         if run.review:

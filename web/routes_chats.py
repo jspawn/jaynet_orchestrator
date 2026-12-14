@@ -305,7 +305,7 @@ def register(app, s):
     # are hidden because their ownership cannot be established safely.
     @app.get("/api/jobs/finished")
     async def jobs_finished(request: Request):
-        from tools.job.runner import _read_meta, _status_of
+        from tools.job.runner import _read_meta, _status_of, job_log_tail
         owner = _owner(request)
         raw = str((runtime.config.get("tools", {}).get("job", {}) or {})
                   .get("jobs_root") or "").strip()
@@ -332,6 +332,7 @@ def register(app, s):
                     "state": st["state"],
                     "exit_code": st.get("exit_code"),
                     "finished_at": ec.stat().st_mtime if ec.exists() else None,
+                    "log_tail": job_log_tail(d, lines=10, max_chars=800),
                 })
         out.sort(key=lambda j: j.get("finished_at") or 0, reverse=True)
         return {"jobs": out[:20]}

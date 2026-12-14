@@ -5,6 +5,33 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.64.0 — 2026-12-14
+
+- **Ergonomics upgrades: scoped auto-approval, resumable subagents & reactive background job notifications (`runtime/confirm_policy.py`, `runtime/config_schema.py`, `runtime/dispatch_guards.py`, `runtime/spawn_service.py`, `runtime/run_state.py`, `runtime/tool_base.py`, `runtime/loop.py`, `tools/agent/spawn.py`, `tools/specialist/delegate.py`, `tools/job/runner.py`, `web/routes_chats.py`, `web/static/app.js`, `web/static/index.html`, `config/runtime.yaml`, `config/config-help.yaml`):**
+  - **Scoped & prefix-based auto-approval rules:** Added opt-in
+    `confirmation.auto_approve_workspace_edits` (default `false`) to auto-approve
+    `fs.write`, `fs.edit`, and `code.patch` when every touched path resolves
+    strictly inside `ctx.work_root` (blocking `..` and symlink escapes), and
+    `confirmation.allow_command_prefixes` (default `[]`) to auto-approve single,
+    metacharacter-free commands on `code.run` (`bash`/`sh`), `test.run`, and
+    `ops.run` matching a configured leading token prefix. Never bypasses
+    `PrivacyGate` or `confirm_cloud_calls`; records `via: "policy:<reason>"` in
+    trace confirmation events.
+  - **Resumable / steerable subagents (`child_id` + `resume_id`):** Added
+    bounded per-parent-run session history (`_MAX_CHILD_SESSIONS = 16`,
+    `_MAX_SESSION_HISTORY = 20`) with monotonic privacy taint propagation in
+    `SpawnService`. Both `agent.spawn` and `specialist.delegate` now return
+    `child_id` and accept an optional `resume_id` to continue an existing
+    sub-agent's conversation with its preserved model, tools, and workspace
+    defaults.
+  - **Non-blocking reactive background job notifications:** `job.start` now
+    accepts `notify: bool = True` and registers watched jobs on the active run;
+    `runtime/loop.py` polls watched jobs non-blockingly at turn start and
+    injects a compact exit-code + bounded log-tail system notification without
+    blocking on `job.wait`. `/api/jobs/finished` now returns `log_tail`, and the
+    web UI renders the log tail with a one-click **"Inspect & continue"** action
+    (`app.js?v=65`).
+
 ## 1.63.8 — 2026-12-12
 
 - **Privacy-taint precision, `todos` prose-verify tolerance & concrete `output_spec_gate` examples (`runtime/tool_base.py`, `runtime/todos.py`, `runtime/run_setup.py`, `runtime/loop.py`, `tools/fs/ops.py`, `tools/memory/store.py`, `tools/rag/store.py`, `tools/mcp/list.py`):**

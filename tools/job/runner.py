@@ -155,6 +155,49 @@ def _tail(path: Path, n: int) -> str:
     return "\n".join(lines[-n:])
 
 
+def job_log_tail(jdir: Path, *, lines: int = 12, max_chars: int = 1200) -> str:
+    """Compact bounded tail of a finished job's stdout/stderr logs."""
+    out = _tail(jdir / "stdout.log", lines).strip()
+    err = _tail(jdir / "stderr.log", lines).strip()
+    parts = []
+    if out:
+        parts.append(out)
+    if err:
+        parts.append("[stderr]\n" + err)
+    combined = "\n".join(parts)
+    if len(combined) > max_chars:
+        combined = "…\n" + combined[-max_chars:]
+    return combined
+
+
+def poll_watched_jobs(ctx: ToolContext, watched: list[str]) -> list[dict]:
+    """Non-blocking check of watched detached jobs; pops any that reached a
+    terminal state and returns compact completion summaries."""
+    if not watched:
+        return []
+    root = _jobs_root(ctx)
+    finished: list[dict] = []
+    still_running: list[str] = []
+    for jid in watched:
+        jdir = root / jid
+        if not jdir.is_dir():
+            continue
+        st = _status_of(jdir)
+        if st.get("state") in ("succeeded", "failed", "ended"):
+            meta = _read_meta(jdir)
+            finished.append({
+                "job_id": jid,
+                "name": meta.get("name") or jid,
+                "state": st["state"],
+                "exit_code": st.get("exit_code"),
+                "log_tail": job_log_tail(jdir),
+            })
+        else:
+            still_running.append(jid)
+    watched[:] = still_running
+    return finished
+
+
 # --------------------------------------------------------------------------- #
 # Tools
 # --------------------------------------------------------------------------- #
@@ -200,6 +243,13 @@ class JobStart(Tool):
                 "type": "boolean",
                 "default": True,
                 "description": "Source the configured RDNA4 env script before the command.",
+            },
+            "notify": {
+                "type": "boolean",
+                "default": True,
+                "description": "Automatically deliver a completion notification (exit code + "
+                               "log tail) to this run / chat when the detached job finishes, "
+                               "without blocking on job.wait.",
             },
         },
         "required": ["command"],
@@ -268,6 +318,7 @@ class JobStart(Tool):
                 start_new_session=True,   # detach: own process group, survives parent
             )
 
+        notify = bool(args.get("notify", True))
         meta = {
             "job_id": job_id,
             "name": args.get("name", name),
@@ -279,15 +330,19 @@ class JobStart(Tool):
             "started_at_epoch": time.time(),
             "request_id": ctx.request_id,
             "owner": getattr(ctx, "owner", None),   # for the completion poll
+            "notify": notify,
         }
         (jdir / "meta.json").write_text(json.dumps(meta, indent=2))
+        if notify and callable(getattr(ctx, "watch_job", None)):
+            ctx.watch_job(job_id)
 
         return ToolResult(status="ok", result={
             "job_id": job_id,
             "pid": proc.pid,
             "gpus": meta["gpus"],
             "log_dir": str(jdir),
-            "hint": "finishes announce themselves in the chat; or poll "
+            "notify": notify,
+            "hint": "finishes notify automatically in-run and in chat; or poll "
                     "job.status / job.logs / job.wait",
         })
 

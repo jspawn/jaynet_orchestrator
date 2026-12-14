@@ -300,6 +300,10 @@ class ToolContext:
     # run via `await ctx.spawn(task, ...)`; the loop owns the wiring (budget
     # carve-out, depth cap, confirmation routing). None when nesting isn't set up.
     spawn: Any = None                      # async callable(task, **kw) -> dict
+    # Detached job notification hook (set by the loop): job.start registers a
+    # job_id so the running loop delivers a reactive completion notice at the
+    # next turn without blocking on job.wait.
+    watch_job: Any = None                  # callable(job_id: str) -> None
     # Who is driving this run (web username, or None on the CLI/token path).
     # Used by tools that produce user-scoped artifacts (e.g. deliver.files).
     owner: Any = None

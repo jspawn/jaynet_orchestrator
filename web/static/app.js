@@ -3144,9 +3144,27 @@ async function pollJobs(){
     seen[key]=sig; changed=true;
     if(!primed) continue;                    // first pass: observe, don't tell
     const ok=j.state==="succeeded";
-    addMsg((ok?"✔":"✖")+" job \""+(j.name||j.job_id)+"\" "+j.state+
-           (j.exit_code!=null?" (exit "+j.exit_code+")":"")+
-           " — ask me to check its logs for details","sys");
+    const label=j.name||j.job_id;
+    const exitTxt=j.exit_code!=null?" (exit "+j.exit_code+")":"";
+    const tail=(j.log_tail||"").trim();
+    const msgEl=addMsg((ok?"✔":"✖")+" job \""+label+"\" "+j.state+exitTxt+
+                       (tail?"\n"+tail:""),"sys");
+    if(msgEl){
+      const btn=document.createElement("button");
+      btn.type="button";
+      btn.className="mini-btn";
+      btn.style.marginLeft="8px";
+      btn.textContent="Inspect & continue";
+      btn.addEventListener("click", ()=>{
+        if(currentRun) return;
+        const el=$("#input");
+        el.innerHTML=_ceRenderLines(
+          "Background job \""+label+"\" ("+j.job_id+") "+j.state+exitTxt+
+          ". Check its logs and continue.");
+        $("#form").requestSubmit();
+      });
+      msgEl.appendChild(btn);
+    }
     stick();
   }
   if(!primed){ seen._primed=true; changed=true; }

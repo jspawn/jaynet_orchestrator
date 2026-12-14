@@ -184,3 +184,7 @@ class RunState:
     files_touched: set[str] = field(default_factory=set)
     # Salience-aware compaction: message indices pinned via context.pin.
     pinned: set[int] = field(default_factory=set)
+    # Non-blocking detached jobs launched via job.start(notify=True) during
+    # this run — polled at turn start so completions inject reactively without
+    # blocking on job.wait.
+    watched_jobs: list[str] = field(default_factory=list)
