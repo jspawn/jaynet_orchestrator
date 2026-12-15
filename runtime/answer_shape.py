@@ -8,7 +8,7 @@ from decimal import Decimal
 _COUNTS = "one two three four five six seven eight nine ten eleven twelve".split()
 _N = r"(?:[1-9][0-9]{0,2}|" + "|".join(_COUNTS) + ")"
 _DIRECT = (r"(?:return|give(?: me)?|list|answer(?: with| in)?|write|output|provide|"
-           r"respond with|reply with|report|what is|what's) (?:only )?")
+           r"respond with|reply with|report|what is|what's) (?:(?:only|just) (?:with )?)?")
 _HEX = re.compile(
     _DIRECT + r"(?:(?:the|a|an) )?(?:exactly )?(" + _N + r")[ -]digit "
     r"hex(?:adecimal)?(?: (?:color |colour )?(?:code|value|number|string|color|colour))?"
@@ -31,6 +31,26 @@ _ORDER = re.compile(r"\b(reverse alphabetical|alphabetical|ascending(?: numerica
 _LIST = re.compile(r"\b(?:comma[ -]separated|separated by commas|one per line)\b")
 _LIST_START = re.compile(_DIRECT + r"|(?:sort|order|arrange|put) |(?:the )?(?:answer|output) must ")
 _NUMERIC = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
+_BARE = re.compile(
+    r"^(?:(?:answer|respond|reply)(?: with)?|return|give(?: me)?|output|provide) "
+    r"(?:(?:only|just) (?:with )?.+|.{1,100} (?:only|alone))$|"
+    r"^(?:the |final )?answer only$")
+_PAIR = re.compile(r"[^,]+ and [^,]+,? separated by (?:a )?commas?$")
+_WRAPPER = re.compile(
+    r"^(?:#{1,6}\s|```|(?:the )?(?:final )?(?:answer|result|value)(?: is\b|\s*:)|"
+    r"here(?: is|'s) (?:the|your)\b|i (?:found|confirmed|verified|calculated)\b)|"
+    r"(?:^|,\s*)(\*{1,2}|_{1,2}|`)[^,\n]+\1(?=,|$)", re.I | re.M)
+_NUMBER_ONLY = re.compile(
+    r"(?:answer|reply|respond|return|give(?: me)?|output) (?:with )?(?:only |just )?"
+    r"(?:with )?(?:the |a )?(?:number|integer|numeric value|decimal)(?: only| alone)?$")
+
+
+def _bare_directive(line: str) -> bool:
+    if _AMBIGUOUS.search(line) or re.search(
+            r"\b(?:where|which|program|function|script|markdown|paragraph|"
+            r"essay|explanation of|code block|poem|report on|table|source code|patch|diff|file|query)\b", line):
+        return False
+    return bool(_BARE.fullmatch(line))
 
 
 def _number(raw: str) -> int:
@@ -45,6 +65,8 @@ class AnswerShape:
     count: int = 0
     separator: str = ""
     order: str = ""
+    answer_only: bool = False
+    numeric_only: bool = False
 
     @classmethod
     def parse(cls, lines: list[str]) -> AnswerShape:
@@ -52,6 +74,11 @@ class AnswerShape:
         counts = set()
         separators = set()
         orders = set()
+        strict = [line for line in lines if _bare_directive(line)]
+        for line in strict:
+            if line.count(" and ") == 1 and _PAIR.fullmatch(line):
+                counts.add(2)
+                separators.add(",")
         for line in lines:
             if _AMBIGUOUS.search(line):
                 continue
@@ -77,15 +104,19 @@ class AnswerShape:
                 orders.add("alphabetical")
         if len(widths) > 1 or len(counts) > 1 or len(separators) > 1 or len(orders) > 1:
             return cls()
-        width, unit, bare = next(iter(widths), (0, "", False))
+        width, unit, bare_hex = next(iter(widths), (0, "", False))
         sep = next(iter(separators), "")
         count = next(iter(counts), 0)
         if not orders and not count:
             sep = ""
-        return cls(width, unit, bare, count, sep, next(iter(orders), ""))
+        return cls(width, unit, bare_hex, count, sep, next(iter(orders), ""),
+                   answer_only=bool(strict),
+                   numeric_only=any(_NUMBER_ONLY.fullmatch(line) for line in strict))
 
     def labels(self) -> list[str]:
         labels = []
+        if self.answer_only:
+            labels.append("answer only, without labels, Markdown or explanation")
         if self.width:
             unit = "hex digit" if self.unit == "hex" else self.unit
             unit += "s" if self.width != 1 else ""
@@ -113,7 +144,18 @@ class AnswerShape:
             elif self.unit == "letter" and not value.isalpha():
                 size = -1
             if size != self.width:
-                return f"Return {self.labels()[0]}."
+                return f"Return exactly {self.width} {self.unit}" + ("s." if self.width != 1 else ".")
+        return ""
+
+    def bare_issue(self, raw: str, *, words: bool) -> str:
+        """Check raw text only for explicit answer-only instructions."""
+        if self.numeric_only and not words and not _NUMERIC.fullmatch(raw):
+            return "Return just the number without a label or explanation."
+        multiline = self.unit == "line" or self.separator == "\n" or (
+            self.count and not self.separator)
+        if (_WRAPPER.search(raw) or (not multiline and "\n" in raw)
+                or re.search(r"(?i)\s(?:because|as explained above)\s", raw)):
+            return "Return only the requested value without Markdown, labels or explanations."
         return ""
 
     def violation(self, value: str) -> str:

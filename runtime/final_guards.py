@@ -24,7 +24,8 @@ is unchanged:
  7. verify_delegate delegated implementation, no check tool after it
  8. just_reply      compute/fresh-data request, zero tool calls in the run
  9. procedure       auto-loaded procedure checkpoints unconfirmed
-10. output_validation explicit output constraints on the final candidate
+10. assumption_check   possible relaxation of a numeric rule after diagnostics
+11. output_validation explicit output constraints on the final candidate
 
 This is already roughly value-ordered for the bounce cap (audit item 7:
 "order the guards by value — the current order is already roughly that;
@@ -464,6 +465,19 @@ class ProcedureGuard(FinalAnswerGuard):
             "answer."))
 
 
+class AssumptionGuard(FinalAnswerGuard):
+    """Recheck a stated lower bound that became an upper bound after diagnostics."""
+    name = "assumption_check"
+
+    async def _check(self, rs: RunState, answer: str) -> Nudge | None:
+        if not rs.task.assumption_conflict(answer):
+            return None
+        return Nudge(self.name, {"reason": "bound_direction"},
+                     "Your answer appears to treat a minimum or exact quantity as a maximum. "
+                     "Re-read the original rule and check a boundary example. Recompute under "
+                     "the original constraints or explain the conflict. Preserve the requested format.")
+
+
 class OutputValidationGuard(FinalAnswerGuard):
     """Retry a mechanically invalid answer once, even after todos were cleared."""
     name = "output_validation"
@@ -488,6 +502,7 @@ FINAL_ANSWER_GUARDS: list[type[FinalAnswerGuard]] = [
     VerifyDelegateGuard,
     JustReplyGuard,
     ProcedureGuard,
+    AssumptionGuard,
     OutputValidationGuard,
 ]
 

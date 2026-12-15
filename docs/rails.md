@@ -79,7 +79,8 @@ the cap the answer is accepted with a `bounce_cap` event.
 | 7 | `verify_delegate` | final_answer | `agent.verify_delegate_check` | true | Verify-the-delegate bounce (agent.verify_delegate_check): a run that delegated implementation but ran NO check… | live: tb-regex-log delegated twice and shipped a regex matching 1/9 dates |
 | 8 | `just_reply` | final_answer | `agent.just_reply_check` | true | Just-reply bounce (agent.just_reply_check): compute/fresh-data markers in the request + a final answer with ZE… | live: just-replied "12000" for a computed 16000, multi-hop answers from memory |
 | 9 | `procedure` | final_answer | `agent.procedure_selector.enabled` | true | Procedure checkpoint check: with an auto-loaded procedure, nudge once against ITS checklist before accepting t… | — |
-| 10 | `output_validation` | final_answer | `agent.output_validation (+ agent.output_spec_gate)` | true | Retry a mechanically invalid answer once, even after todos were cleared. | — |
+| 10 | `assumption_check` | final_answer | `agent.task_state` | true | Recheck a stated lower bound that became an upper bound after diagnostics. | — |
+| 11 | `output_validation` | final_answer | `agent.output_validation (+ agent.output_spec_gate)` | true | Retry a mechanically invalid answer once, even after todos were cleared. | — |
 
 ## Verifier (inline — deliberately not a guard)
 

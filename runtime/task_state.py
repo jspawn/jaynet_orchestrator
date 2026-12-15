@@ -98,8 +98,15 @@ class OutputSpec:
             except (ValueError, RecursionError):
                 return "Return a single valid JSON value without fences or prose."
             return ""
-        # Evaluate an explicitly labelled answer apart from its explanation.
+        # Only allow a labelled value or Markdown when surrounding text is permitted.
         value = _answer_value(answer)
+        if self.shape.answer_only:
+            if value != answer.strip():
+                return "Remove the answer label and Markdown. Return only the requested value."
+            if issue := self.shape.bare_issue(value, words=self.words):
+                return issue
+            if self.decimals is not None and not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", value):
+                return "Return only the requested decimal number."
         if not value:
             return "Supply the requested final value after the answer label."
         if self.words and re.search(r"\d", value):
@@ -155,6 +162,45 @@ def _signals(name: str, result) -> list[str] | None:
     return None
 
 
+# Only compare explicit same-unit bounds. This is a reason to ask for a
+# recheck, never proof that a candidate is false.
+_SMALL_NUMBERS = "one two three four five six seven eight nine ten eleven twelve".split()
+_QUANTITY = r"([1-9]\d{0,3}|" + "|".join(_SMALL_NUMBERS) + r")[ -]+([a-z]{2,30})\b"
+_LOWER_BOUND = re.compile(
+    r"\b(?:exactly|at least|no fewer than|(?:may|must|can) not (?:\w+ )?fewer than) "
+    + _QUANTITY)
+_UPPER_BOUND = re.compile(r"\b(?:up to|at most|no more than) " + _QUANTITY)
+_RECHECK = ("Recheck the original constraints before another attempt. Separate required rules "
+            "from your assumptions and test one minimal example under all the rules. "
+            "If it fails, revisit the interpretation or report the conflict. "
+            "Do not silently weaken a requirement.")
+
+
+def _quantity(match: re.Match[str]) -> tuple[int, str]:
+    n, unit = match.groups()
+    return (int(n) if n.isdigit() else _SMALL_NUMBERS.index(n) + 1, unit.removesuffix("s"))
+
+
+def _asserted_bounds(pattern: re.Pattern[str], text: str) -> set[tuple[int, str]]:
+    # A negation elsewhere in a long sentence may refer to a different rule.
+    bounds = set()
+    for match in pattern.finditer(text):
+        before = text[max(0, match.start() - 60):match.start()]
+        after = text[match.end():match.end() + 50]
+        if re.search(r"\b(?:not|never|reject(?:ed)?|incorrect|invalid|wrong|instead of|rather than)"
+                     r"(?:\s+\w+){0,2}[\s*`\"']+$", before):
+            continue
+        if re.match(r"[\s*`\"']+(?:is|was|would be) (?:incorrect|invalid|wrong|not allowed)\b", after):
+            continue
+        bounds.add(_quantity(match))
+    return bounds
+
+
+def required_bounds(request: str) -> set[tuple[int, str]]:
+    text = strip_harness_framing(request).lower()
+    return _asserted_bounds(_LOWER_BOUND, text) - _asserted_bounds(_UPPER_BOUND, text)
+
+
 _PIVOT = {
     "code.check": "Check one raw input by hand or with an independent method before another calculation.",
     "web.search": "Open a primary source instead of rephrasing the query.",
@@ -162,7 +208,7 @@ _PIVOT = {
 _DIAGNOSTIC_ADVICE = {
     6: "Six diagnostic turns. If ready, answer. Otherwise switch strategy and verify one "
        "assumption on a minimal example using an independent method.",
-    12: "Twelve diagnostic turns. Summarize what is known and isolate one decisive test. "
+    12: "Twelve diagnostic turns. Check the proposed result against every original rule. "
         "If blocked, report the gap or seek independent help.",
 }
 
@@ -194,6 +240,24 @@ class TaskState:
     pending: str = ""
     snapshots: int = 0
     diagnostic_turns: int = 0
+    bounds: set[tuple[int, str]] = field(default_factory=set)
+    strategy_sent: bool = False
+
+    def assumption_conflict(self, answer: str) -> bool:
+        if not self.enabled or not self.bounds or "code.check" not in self.recent:
+            return False
+        return bool(self.bounds.intersection(_asserted_bounds(_UPPER_BOUND, answer.lower())))
+
+    def ladder_advice(self) -> str:
+        if not self.enabled or self.strategy_sent or (self.pending and self.snapshots < 8):
+            return ""
+        if self.diagnostic_turns:
+            return "Switch strategy. " + _RECHECK
+        if self.observed or self.last_failure:
+            return ("Switch strategy. Identify the one missing fact. Use a different accessible "
+                    "source or method. If access is blocked, summarize what you can support "
+                    "and state the gap instead of retrying the blocked route.")
+        return ""
 
     def _record(self, signals: list[str], name: str, turn: int, *, failed: bool = False) -> bool:
         fresh = False
@@ -245,6 +309,7 @@ class TaskState:
             fresh |= self._record(signals, name, turn)
         if changed:
             self.stagnant = self.diagnostic_turns = 0
+            self.strategy_sent = False
             self.pending = ""
         if not sources:
             return False
@@ -255,6 +320,8 @@ class TaskState:
         self.stagnant = 0 if fresh else self.stagnant + 1
         tool = next(iter(sources)) if len(sources) == 1 else ""
         self.pending = _advice(self.stagnant, tool, self.diagnostic_turns)
+        if self.bounds and self.diagnostic_turns == 3:
+            self.pending = (self.pending + " " + _RECHECK).strip()
         # A single redundant observation amid useful work should not accumulate
         # on the ladder. Existing exact-repeat checks still apply immediately.
         return self.stagnant >= 2

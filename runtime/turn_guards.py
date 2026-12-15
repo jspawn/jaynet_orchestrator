@@ -362,7 +362,16 @@ class StallLadderGuard(PreTurnGuard):
                 or rs.stall_rung >= len(_STALL_RUNGS)
                 or rs.stall_turns < t.stall_after * (rs.stall_rung + 1)):
             return None
-        if rs.delegate_verified:
+        # The ladder accumulates stalls even across fresh observations.
+        # Replace its penultimate generic prompt when evidence advice has
+        # not yet reached the model, including after the snapshot cap.
+        pivot = ""
+        if rs.stall_rung == len(_STALL_RUNGS) - 2 and not rs.delegate_verified:
+            pivot = rs.task.ladder_advice()
+        if pivot:
+            rs.task.strategy_sent = True
+            _rung_text = "You still have not resolved the request. " + pivot
+        elif rs.delegate_verified:
             # Work done and verified — the generic "produce something" rungs
             # are wrong advice here; close the run instead (_STALL_WRAPUP).
             _rung_text = _STALL_WRAPUP
@@ -383,7 +392,7 @@ class StallLadderGuard(PreTurnGuard):
         _rung_text += await t.stuck_hit(
             f"no progress for {rs.stall_turns} turns")
         events = [("stall_check", {"rung": rs.stall_rung + 1,
-                                   "turns": rs.stall_turns})]
+                                   "turns": rs.stall_turns, "strategy": bool(pivot)})]
         rs.stall_rung += 1
         if (t.stall_hard_stop and rs.stall_rung >= len(_STALL_RUNGS)
                 and not (rs.delegated and rs.delegate_verified)):
@@ -544,6 +553,7 @@ class TaskStateGuard(PreTurnGuard):
         note = task.summary(rs, has_advice=bool(advice))
         task.pending = ""
         if advice:
+            task.strategy_sent = True
             note += "\n" + advice
         return PreTurnAction(message=note, events=[(self.name, {
             "observed": task.observed, "stagnant": task.stagnant,

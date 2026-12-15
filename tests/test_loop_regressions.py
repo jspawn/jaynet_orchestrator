@@ -5657,3 +5657,11 @@ def test_hex_validation_recovers_after_retry(tmp_path):
         _tc("todos", '{"requirements":[]}'), _final("FFAABBCC"), _final("AABBCC")])
     out = asyncio.run(rt.run("Return a 6-digit hex code without prefix.", work_root=str(tmp_path)))
     assert out["status"] == "ok" and out["answer"] == "AABBCC" and len(seen) == 3
+
+
+def test_bare_hex_retries_markdown(tmp_path):
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
+        _tc("todos", '{"requirements":[]}'), _final("**03A9CD**"), _final("03A9CD")])
+    out = asyncio.run(rt.run("Give me the RGB portion alone. Return a 6-digit hex code without prefix.",
+                             work_root=str(tmp_path)))
+    assert out["status"] == "ok" and out["answer"] == "03A9CD" and len(seen) == 3

@@ -213,6 +213,7 @@ EVENTS: dict[str, EventSpec] = {
         doc="the prompt itself nears the context window"),
     "stall_check": EventSpec(
         required={"rung": (int,), "turns": (int,)},
+        optional={"strategy": (bool,)},
         doc="stall ladder rung fired"),
     "stall_hard_stop": EventSpec(
         required={"armed": (bool,), "turns": (int,)},
@@ -230,6 +231,9 @@ EVENTS: dict[str, EventSpec] = {
         required={"guard": (str,), "bounces": (int,), "cap": (int,),
                   "fallback": (bool,)},
         doc="final-answer bounce cap reached; answer accepted"),
+    "assumption_check": EventSpec(
+        required={"reason": (str,)},
+        doc="recheck a possible change in constraint direction"),
     "output_validation": EventSpec(
         required={"issue": (str,), "retry": (bool,)},
         doc="candidate violates an explicit output constraint"),

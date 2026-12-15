@@ -62,6 +62,7 @@ META: dict[str, tuple[str, str]] = {
     "deliverable": ("agent.deliverable_check.enabled", "true"),
     "verify_delegate": ("agent.verify_delegate_check", "true"),
     "just_reply": ("agent.just_reply_check", "true"),
+    "assumption_check": ("agent.task_state", "true"),
     "output_validation": ("agent.output_validation (+ agent.output_spec_gate)", "true"),
     "procedure": ("agent.procedure_selector.enabled", "true"),
 }

@@ -5,6 +5,19 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.66.1 — 2026-12-15
+
+- **Answer-only requests.** JayNet checks the raw reply for extra prose,
+  labels and Markdown when the user asks for the answer alone. It also
+  checks for both fields in explicit two-part comma-separated answers.
+- **Constraint checks.** After three diagnostic turns, JayNet prompts
+  the model to test explicit minimum or exact quantities. If the answer
+  treats the same quantity as a maximum, the new `assumption_check`
+  guard can request one recheck.
+- **Stalled tasks.** The second stall warning now suggests a different
+  approach when the agent has gathered evidence or encountered a tool
+  failure and has yet to receive strategy advice.
+
 ## 1.66.0 — 2026-12-15
 
 - **Answer validation.** Explicit requests for hex width, exact length,

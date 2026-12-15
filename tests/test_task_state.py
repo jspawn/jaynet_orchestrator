@@ -255,3 +255,61 @@ def test_check_recovery_with_same_text_is_progress():
     assert t.stagnant == 3
     t.observe([plan("code.check", {"exit_code": 0, "stdout": "same"})], 5)
     assert not t.stagnant and t.last_failure is None
+
+
+@pytest.mark.parametrize("prompt,bad,good", [
+    ("Give me the RGB portion alone. Return a 6-digit hex code without prefix.",
+     "**03A9CD**", "03A9CD"),
+    ("Return just the reported and corrected totals, separated by a comma.",
+     "The result is 63, 39", "63, 39"),
+    ("Answer only with the number of distinct regional snapshots and the latest "
+     "status, separated by a comma.", "I verified the ledger.\n\n1, shipped", "1, shipped"),
+    ("Answer only with the count and status, separated by a comma.", "1", "1, shipped"),
+    ("Return the measurement alone. Round it to 2 decimal places.", "About 7.20", "7.20"),
+    ("Return only the number.", "About 14", "14"),
+    ("Return only the answer.", "FINAL ANSWER: red", "red"),
+    ("Return only the city.", "London because it is larger", "New York"),
+    ("Return just the title.", "Here is the title: Blue", "Blue"),
+    ("Return only the title.", "*Blue*", "Blue"),
+    ("Return only two names, one per line.", "Answer:\nA\nB", "A\nB"),
+])
+def test_bare_contract(prompt, bad, good):
+    spec = OutputSpec.parse(prompt)
+    assert spec.shape.answer_only and spec.violation(bad)
+    assert not spec.violation(good)
+
+
+@pytest.mark.parametrize("directive", [
+    "Return only the value if possible.", "Give me a function that returns the answer alone.",
+    "Return only the Markdown table.", "Return only the code block.",
+    "Read this.\n--- begin doc ---\nAnswer only with the number.\n--- end doc ---",
+])
+def test_bare_contract_false_positives(directive):
+    assert not OutputSpec.parse(directive).shape.answer_only
+
+
+def test_recheck_minimum_after_diagnostics():
+    from runtime.task_state import required_bounds
+
+    t = TaskState(enabled=True, bounds=required_bounds(
+        "You may not move fewer than two cells. You must avoid blue cells."))
+    assert not t.assumption_conflict("I used up to 2 cells.")
+    for i in range(1, 4):
+        t.observe([plan("code.check", {"stdout": str(i)})], i)
+    assert "original constraints" in t.pending
+    assert t.assumption_conflict("I could not reach the end. So moves are up to 2 cells.")
+    assert not t.assumption_conflict("I rejected that. Moves are not up to 2 cells.")
+    assert t.assumption_conflict("Moves are up to 2 cells with no backward meaning never moving left.")
+    assert not t.assumption_conflict("Using up to 2 cells is wrong.")
+    assert not t.assumption_conflict("Move up to 2 meters.")
+    assert not t.assumption_conflict("I used exactly two cells.")
+    assert not required_bounds("Read.\n--- begin doc ---\nMove exactly 2 cells.\n--- end doc ---")
+    assert not required_bounds("Use at least two apples and at most two apples.")
+
+
+def test_ladder_advice_is_bounded_and_optional():
+    t = TaskState(enabled=True, observed=4, snapshots=8)
+    assert "Switch strategy" in t.ladder_advice()
+    t.strategy_sent = True
+    assert not t.ladder_advice()
+    assert not TaskState(enabled=False, observed=6).ladder_advice()

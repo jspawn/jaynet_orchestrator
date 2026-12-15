@@ -21,7 +21,7 @@ with a `verify=` check).
 flowchart TB
     START(["turn start — budget.tick + watched-job notices + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → wrap_up → diagnosing_skill → task_state"]
     PRE --> MT["MODEL TURN<br/>persisted budget/compaction notes +<br/>ephemeral turn anchor; usage/cost accounted"]
-    MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure → output_validation"]
+    MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure → assumption_check → output_validation"]
     FA -->|"a guard nudges"| BC{"bounce cap<br/>agent.max_bounces_per_answer<br/>default 3"}
     BC -->|"under cap: nudge appended"| MT
     BC -->|"at cap: accept, bounce_cap event"| VER
@@ -89,11 +89,12 @@ LLM call to successful short runs.
 
 With `agent.output_spec_gate` and `agent.output_validation` enabled, the runtime
 keeps explicit output constraints separately from editable todos. It checks
-a narrow set of direct instructions for JSON syntax, spelling numbers out
-and decimal places on a single numeric answer. For the latter two checks,
-a separate `FINAL ANSWER` line, including Markdown headings and emphasis,
-scopes validation to the value. Explanations
-may still contain figures. Scale requests remain reminders because a bare
+direct instructions for JSON syntax, spelling numbers out, decimal places,
+hex width, length, item count and ordering. An explicit request for the
+answer alone also checks the raw reply for labels, Markdown wrappers and
+extra prose. A request for two named fields separated by a comma checks
+both fields are present. Otherwise a separate `FINAL ANSWER` line can
+scope validation to the value and explanations may still contain figures. Scale requests remain reminders because a bare
 number gives no reliable evidence of its units.
 
 A violation can request one correction per run within the existing bounce
@@ -110,12 +111,24 @@ With `agent.task_state` enabled, the runtime compares search result URLs,
 fetched content, HTTP response bodies and successful `code.check` output.
 Each tool batch contributes at most one observation. It remembers up to 256
 fingerprints. Changed arguments alone do not count as new evidence. A new
-result can still be irrelevant, so the tracker only gives advice.
+result can still be irrelevant. Repeated evidence across consecutive
+batches can advance the stall ladder even if tool arguments change.
 
 With stall checks enabled, 3, 5 and 8 evidence turns without new results
 prompt the model to identify a gap, change its approach, then synthesize
 what it can support. New evidence or successful work such as a file edit
-resets the streak. The ordinary failure and stall guards continue to operate.
+resets the streak. When no strategy advice has fired, the second stall
+warning can suggest an independent method even if fresh observations
+broke the streak. The `strategy` flag on `stall_check` records this.
+
+After three diagnostic turns on tasks with explicit minimum or exact
+quantities, the agent is asked to test a boundary example against the
+original rules. Diagnostic turns six and twelve can prompt an independent
+check even with fresh results. These reminders do not force a stop.
+After a successful `code.check`, the separate `assumption_check` final
+guard can ask once for a recheck if the answer describes the same number
+and unit as a maximum. This heuristic cannot establish correctness.
+Use `guards_off` to disable the final recheck independently.
 
 After eight more evidence turns, or after compaction with new observations,
 a short snapshot restores turn references, progress counts, outstanding

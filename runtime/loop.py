@@ -88,7 +88,7 @@ from .spawn_service import (  # noqa: F401  (re-exported for tests/slash path)
     _NestedConfirm,
 )
 from .stub_tool import RecordingStubTool
-from .task_state import OutputSpec
+from .task_state import OutputSpec, required_bounds
 from .tool_base import PARTIAL_SYNTHESIS_MARKER, ToolContext, ToolResult
 from .trace import Trace
 from .turn_guards import (  # noqa: F401  (_exec_failure re-exported for tests)
@@ -2421,6 +2421,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if _is_chat_mode(st.run_overrides):
             return
         rs.task.enabled = depth == 0 and bool(st.agent_cfg.get("task_state", True))
+        if rs.task.enabled and isinstance(user_message, str):
+            rs.task.bounds = required_bounds(user_message)
         if depth == 0 and st.output_spec_gate and isinstance(user_message, str):
             rs.task.spec = OutputSpec.parse(user_message)
         _goal_criterion = (st.run_overrides.get("goal") or {}).get("criterion")

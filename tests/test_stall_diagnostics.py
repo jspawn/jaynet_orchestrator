@@ -288,3 +288,38 @@ def test_extended_diagnostics_prompt_without_escalating():
     assert [e["data"]["diagnostic_turns"] for e in events
             if e["type"] == "task_state" and e["data"]["advice"]] == [6, 12]
     assert not any(e["type"] == "stall_check" for e in events)
+
+
+def test_ladder_prompts_even_when_fresh_results_break_streak():
+    class Read(_Stub):
+        async def execute(self, args, ctx):
+            self._log.append(self.name)
+            return ToolResult("ok", {"content": str(len(self._log))})
+
+    log = []
+    _, events, seen = _run(log, [Read("fs.read", log)],
+                           [_tc("fs.read", json.dumps({"path": f"x{i}"})) for i in range(6)]
+                           + [_final()])
+    pivots = [i for i, e in enumerate(events)
+              if e["type"] == "stall_check" and e["data"].get("strategy")]
+    stop = next(i for i, e in enumerate(events) if e["type"] == "stall_hard_stop")
+    assert len(pivots) == 1 and pivots[0] < stop
+    assert events[pivots[0]]["data"]["rung"] == 2
+    assert any("Switch strategy" in str(m["content"]) for m in seen[-1])
+
+
+def test_assumption_check_once_and_ablation(tmp_path):
+    for off in ([], ["assumption_check"], ["task_state"]):
+        log = []
+        rt, _ = _runtime(_Registry([_Stub("code.check", log, varying=True)]),
+                         _checks(3) + [_final("I used up to 2 steps."), _final("Exactly two steps.")])
+        events = []
+
+        async def collect(ev):
+            events.append(ev)
+
+        out = asyncio.run(rt.run("Take exactly two steps per turn.", work_root=str(tmp_path),
+                                 guards_off=off, on_event=collect))
+        checks = [e for e in events if e["type"] == "assumption_check"]
+        assert len(checks) == int(not off)
+        assert out["answer"] == ("I used up to 2 steps." if off else "Exactly two steps.")
