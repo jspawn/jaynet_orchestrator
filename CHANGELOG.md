@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.67.1 — 2026-12-15
+
+- **Eval integrity hardening.** Screen dict-shaped `arxiv.search` and
+  `arxiv.get` payloads, normalize double-encoded URLs and JSON-escaped
+  slashes consistently across `code.*` and `web.*`, cover `git.clone` /
+  `git.pull`, enforce integrity URL blocks on browser WebSockets and JS
+  popup redirects, and flag benchmark search queries in `eval-peek.py
+  --integrity`.
+- **Delegation reporting fixes.** Resolve brain preset names from raw
+  served model IDs (without misattributing fallbacks), honor configured
+  `trace.db_path` when reading historical delegation traces, omit empty
+  `sub_run_id` values on `tool_result` events so legacy fallback stays
+  intact, and normalize empty/NULL labels together.
+- **Eval Admin UI fixes.** Clear pinned run-history focus whenever the
+  brain filter changes or is cleared, and refresh Result Details
+  (including Delegation Effectiveness) when a running suite completes.
+
 ## 1.67.0 — 2026-12-15
 
 - **Eval integrity.** Eval runs restrict access to prior results and known

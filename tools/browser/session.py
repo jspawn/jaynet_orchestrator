@@ -170,6 +170,9 @@ async def install_ssrf_guard(context) -> None:
             await route.continue_()
 
     async def ws_guard(websocket):
+        if integrity and integrity.deny_url(websocket.url):
+            await websocket.close()
+            return
         host = urlparse(websocket.url).hostname
         if not host or await ssrf_refusal(host):
             await websocket.close()
@@ -182,9 +185,10 @@ async def install_ssrf_guard(context) -> None:
         await context.route_web_socket("**/*", ws_guard)
 
 
-async def install_redirect_guard(page):
+async def install_redirect_guard(page, *, integrity=None):
     """Validate redirects at Chromium's response stage; return an async cleanup."""
-    integrity = eval_integrity.ACTIVE.get()
+    if integrity is None:
+        integrity = eval_integrity.ACTIVE.get()
     cdp = await page.context.new_cdp_session(page)
     pending: set[asyncio.Task] = set()
 
@@ -251,11 +255,12 @@ async def install_redirect_guard(page):
 
 async def install_context_redirect_guards(context, page):
     """Guard the initial page and JavaScript-opened popups until context close."""
-    cleanups = [await install_redirect_guard(page)]
+    integrity = eval_integrity.ACTIVE.get()
+    cleanups = [await install_redirect_guard(page, integrity=integrity)]
     installing: set[asyncio.Task] = set()
 
     async def add_popup(popup) -> None:
-        cleanups.append(await install_redirect_guard(popup))
+        cleanups.append(await install_redirect_guard(popup, integrity=integrity))
 
     def on_page(popup) -> None:
         task = asyncio.create_task(add_popup(popup))

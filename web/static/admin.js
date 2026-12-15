@@ -3482,7 +3482,10 @@ judge_rubric: |
 async function loadEval(){
   _eval=await (await api("/api/admin/evals")).json();
   renderEval();
-  if($("#sub-studio-results").classList.contains("active")){ loadEvalStats(); loadEvalResults(); }
+  const evResultsActive=$("#sub-studio-results").classList.contains("active");
+  const evDetailsActive=$("#sub-studio-details").classList.contains("active");
+  if(evResultsActive||evDetailsActive) loadEvalStats();
+  if(evResultsActive) loadEvalResults();
   loadEvalProposals();
   pollEvalStatus();
   loadEvalSchedules();
@@ -4493,6 +4496,7 @@ function renderEvalBrainPicker(){
     const b=cb.getAttribute("data-evb");
     if(cb.checked){ if(!_evBrains.includes(b)) _evBrains.push(b); }
     else _evBrains=_evBrains.filter(x=>x!==b);
+    _evFocus=null;
     renderEvalBrainPicker();
     loadEvalStats(); loadEvalResults();
   });
@@ -4502,6 +4506,7 @@ function renderEvalBrainPicker(){
   chips.querySelectorAll("button[data-evrm]").forEach(rm=>rm.onclick=()=>{
     const b=rm.getAttribute("data-evrm");
     _evBrains=_evBrains.filter(x=>x!==b);
+    _evFocus=null;
     renderEvalBrainPicker();
     loadEvalStats(); loadEvalResults();
   });
@@ -4521,6 +4526,7 @@ $("#evBrainBtn").onclick=e=>{
 $("#evBrainSearch").oninput=renderEvalBrainPicker;
 $("#evBrainClear").onclick=()=>{
   _evBrains=[];
+  _evFocus=null;
   $("#evBrainSearch").value="";
   $("#evBrainMenu").hidden=true;
   renderEvalBrainPicker();

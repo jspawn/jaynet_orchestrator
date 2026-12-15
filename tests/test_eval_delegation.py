@@ -85,3 +85,58 @@ def test_legacy_traces_and_mixed_attempts(tmp_path, monkeypatch):
     assert mixed["specialist"] == "Multiple routes" and len(mixed["breakdown"]) == 2
     assert mixed["calls"] == 2 and mixed["completed"] == 1 and mixed["runs"] == 1
     store.close()
+
+
+def test_snapshot_resolves_served_id_to_preset_and_custom_trace_db(tmp_path):
+    cfg = {
+        "models": {
+            "slots": {"brain": "qwen4-27b"},
+            "presets": {
+                "qwen4-27b": {"alias": "local-orchestrator", "served_id": "Qwen4-27B"},
+                "backup-32b": {"alias": "local-specialist", "served_id": "Backup-32B"},
+            },
+        }
+    }
+    custom_trace = tmp_path / "custom-trace.db"
+    trace = Trace(custom_trace)
+    for rid, served in (("r-match", "Qwen4-27B"), ("r-prefixed", "openai/Qwen4-27B"),
+                        ("r-fallback", "Backup-32B")):
+        trace.log(rid, "model_turn", 1, {"served_model": served})
+        trace.log(rid, "run_finish", 2, {})
+    # Legacy single delegation with empty sub_run_id still resolves via subagent_finish
+    trace.log("r-legacy", "model_turn", 1, {"served_model": "Qwen4-27B"})
+    trace.log("r-child", "model_turn", 1, {"served_model": "Backup-32B"})
+    trace.log("r-legacy", "subagent_finish", 1, {"sub_run_id": "r-child", "name": "backup [coding]"})
+    trace.log("r-legacy", "tool_result", 1, {
+        "tool": "specialist.delegate", "args": {"strength": "coding"},
+        "status": "ok", "sub_run_id": "",
+    })
+    trace.log("r-legacy", "run_finish", 2, {})
+    trace.close()
+
+    def _snap(rid):
+        ctx = SimpleNamespace(
+            runtime=SimpleNamespace(trace=SimpleNamespace(db_path=custom_trace),
+                                    config=cfg, model="local-orchestrator"),
+            variant={"_benchmark_id": "b1", "harness": "full", "label": "full"},
+            run_ids=[rid], tools=None, disabled_tools=set(),
+        )
+        return __import__("json").loads(eval_delegation.snapshot(ctx, {}, "off"))
+
+    assert _snap("r-match")["brain"] == "qwen4-27b"
+    assert _snap("r-prefixed")["brain"] == "qwen4-27b"
+    assert _snap("r-fallback")["brain"] == "backup-32b"
+
+    # Custom trace_db works for legacy rows and normalizes "" / None labels together
+    store = EvalStore(tmp_path / "eval.db")
+    store.record_result(test_id="c1", passed=True, score=None, judge_model="off",
+                        judge_notes="", tokens=1, cost_usd=0, status="ok",
+                        elapsed_s=2, run_ids=["r-legacy"], transcript=[], brain="", benchmark=False)
+    store.record_result(test_id="c2", passed=False, score=None, judge_model="off",
+                        judge_notes="", tokens=1, cost_usd=0, status="ok",
+                        elapsed_s=2, run_ids=["r-legacy"], transcript=[], brain=None, benchmark=False)
+    rep = store.delegation_report(trace_db=custom_trace)
+    assert rep["unknown"] == 0 and rep["delegated"] == 2 and len(rep["routes"]) == 1
+    assert rep["routes"][0]["specialist"] == "Backup-32B"
+    assert rep["routes"][0]["label"] is None
+    store.close()

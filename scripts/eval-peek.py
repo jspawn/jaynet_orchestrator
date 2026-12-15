@@ -121,7 +121,12 @@ def _source_flags(payload: dict, policy: Integrity) -> set[str]:
     if not tool.startswith(("web.", "browser.", "arxiv.")):
         return set()
     if tool.endswith(".search"):
-        return {"search hit"} if policy.source(payload.get("result_preview", "")) else set()
+        hits: set[str] = set()
+        if policy.source(payload.get("args", {})):
+            hits.add("benchmark request")
+        if policy.source(payload.get("result_preview", "")):
+            hits.add("search hit")
+        return hits
     if policy.source(payload.get("args", {})):
         return {"benchmark request"}
     if policy.source(payload.get("result_preview", "")):

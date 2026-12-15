@@ -510,7 +510,10 @@ def register(app, s):
         brains = _parse_brains(brain)
         store = _store()
         try:
-            return store.delegation_report(time.time() - days * 86400 if days else None, brains)
+            trace_db = getattr(getattr(runtime, "trace", None), "db_path", None)
+            return store.delegation_report(
+                time.time() - days * 86400 if days else None, brains,
+                trace_db=trace_db)
         finally:
             store.close()
 

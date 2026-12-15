@@ -55,7 +55,7 @@ def _parent(events):
         legacy = children[0][4]
     return {"complete": any(e[0] == "run_finish" for e in events),
             "model": _model(events),
-            "calls": [{"child": child if child is not None else legacy,
+            "calls": [{"child": child or legacy,
                        "strength": str(strength or "Unspecified")[:100],
                        "ok": status == "ok"}
                       for _, _, status, strength, child, _ in calls]}
@@ -84,18 +84,47 @@ def _evidence(ids, traces):
             "calls": [c for rid in ids for c in traces[rid]["calls"]]}
 
 
+def _served_matches(served: str, target: str) -> bool:
+    return bool(served and target) and (served == target or served.endswith("/" + target))
+
+
+def _preset_for_served(config: dict | None, served: str | None, alias: str | None) -> str:
+    from runtime.preset_store import preset_name_for_alias
+    cfg = config or {}
+    if served:
+        direct = preset_name_for_alias(cfg, served)
+        if direct:
+            return direct
+    presets = ((cfg.get("models") or {}).get("presets") or {})
+    if alias:
+        from_alias = preset_name_for_alias(cfg, alias)
+        if from_alias:
+            preset = presets.get(from_alias)
+            sid = str(preset.get("served_id") or "") if isinstance(preset, dict) else ""
+            if not served or (sid and _served_matches(served, sid)):
+                return from_alias
+    if served:
+        matches = [
+            name for name, preset in presets.items()
+            if isinstance(preset, dict) and not preset.get("archived")
+            and _served_matches(served, str(preset.get("served_id") or ""))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return ""
+
+
 def snapshot(ctx, provenance, judge):
     """Persist routing before trace retention. Only match within one benchmark."""
     try:
         from runtime.eval_runner import _BRAIN_VARIANT_EXCLUDED
-        from runtime.preset_store import preset_name_for_alias
         path = getattr(getattr(ctx.runtime, "trace", None), "db_path", paths.TRACE_DB)
         data = _evidence(ctx.run_ids, read_traces(ctx.run_ids, path))
         if data is None:
             return None
         variant = ctx.variant or {}
         alias = variant.get("model") or getattr(ctx.runtime, "model", None)
-        data["brain"] = preset_name_for_alias(ctx.runtime.config, data["model"] or alias)
+        data["brain"] = _preset_for_served(ctx.runtime.config, data["model"], alias)
         data["harness"] = variant.get("harness", "full")
         if variant.get("_benchmark_id") and data["model"]:
             options = {k: v for k, v in variant.items() if k not in ("label", "reps", "harness")}
@@ -110,10 +139,10 @@ def snapshot(ctx, provenance, judge):
         return None
 
 
-def _observations(rows):
+def _observations(rows, trace_db=None):
     from runtime.eval_store import _parse_run_ids
     ids = {r["id"]: _parse_run_ids(r["run_ids"]) for r in rows if not r["delegation_json"]}
-    traces = read_traces([rid for group in ids.values() for rid in group], paths.TRACE_DB)
+    traces = read_traces([rid for group in ids.values() for rid in group], trace_db or paths.TRACE_DB)
     for row in rows:
         if row["delegation_json"]:
             try:
@@ -170,10 +199,10 @@ def _summary(route, entries, controls):
             **deltas}
 
 
-def report(rows):
+def report(rows, trace_db=None):
     groups, controls = defaultdict(list), defaultdict(list)
     unknown = delegated = baseline = 0
-    for row, data in _observations(rows):
+    for row, data in _observations(rows, trace_db=trace_db):
         if not data:
             unknown += 1
             continue
@@ -187,7 +216,7 @@ def report(rows):
         routes = {(c["specialist"], c["strength"]) for c in calls}
         specialist, strength = next(iter(routes)) if len(routes) == 1 else ("Multiple routes", "Mixed")
         brain = data.get("brain") or data.get("model") or "Unknown"
-        groups[brain, row["brain"], specialist or "Unknown", strength].append((row, data))
+        groups[brain, row["brain"] or None, specialist or "Unknown", strength].append((row, data))
     summaries = [_summary(route, entries, controls) for route, entries in groups.items()]
     return {"runs": len(rows), "unknown": unknown, "delegated": delegated, "controls": baseline,
             "routes": sorted(summaries, key=lambda r: r["pass_rate"])}

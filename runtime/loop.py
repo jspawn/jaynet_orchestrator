@@ -1037,9 +1037,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             plan["terminal_poll"] = _terminal_job_poll(name, result)
             await emit("tool_result", rs.budget.iterations, {
                 "tool": name,
-                **({"sub_run_id": str(result.result.get("sub_run_id") or "")}
+                **({"sub_run_id": str(result.result.get("sub_run_id"))}
                    if name in ("specialist.delegate", "code.delegate")
-                   and isinstance(result.result, dict) else {}),
+                   and isinstance(result.result, dict)
+                   and result.result.get("sub_run_id") else {}),
                 "args": args,
                 "status": result.status,
                 "error": result.error,

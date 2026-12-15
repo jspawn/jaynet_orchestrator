@@ -37,6 +37,16 @@ def _text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _normalize(value: object) -> str:
+    text = _text(value)
+    for _ in range(2):
+        decoded = unquote_plus(text)
+        if decoded == text:
+            break
+        text = decoded
+    return re.sub(r"\\+/", "/", text.casefold())
+
+
 @dataclass
 class Integrity:
     case_id: str
@@ -44,13 +54,7 @@ class Integrity:
     exposed: set[str] = field(default_factory=set)
 
     def source(self, value: object) -> bool:
-        text = _text(value)
-        for _ in range(2):
-            decoded = unquote_plus(text)
-            if decoded == text:
-                break
-            text = decoded
-        text = text.casefold().replace("\\/", "/")
+        text = _normalize(value)
         if self.case_id.startswith("gaia-"):
             key = self.case_id[5:].lower()
             if re.fullmatch(r"[0-9a-f]{8}", key) and key in text:
@@ -97,9 +101,10 @@ def before_call(name: str, args: dict) -> ToolResult | None:
         return None
     if internal_tool(name):
         state.blocked["internal"] += 1
-    elif name.startswith(("web.", "browser.", "arxiv.", "git.fetch")) and state.source(args):
+    elif (name.startswith(("web.", "browser.", "arxiv.", "git.fetch", "git.clone", "git.pull"))
+          and state.source(args)):
         state.blocked["request"] += 1
-    elif name.startswith("code.") and _SOURCE.search(unquote_plus(_text(args)).casefold()):
+    elif name.startswith("code.") and _SOURCE.search(_normalize(args)):
         state.blocked["request"] += 1
     else:
         return None
@@ -111,7 +116,7 @@ def screen_result(name: str, result: ToolResult) -> ToolResult:
     if state is None or result.status != "ok":
         return result
     data = result.result
-    if name in ("web.search", "arxiv.search") and isinstance(data, list):
+    if name == "web.search" and isinstance(data, list):
         kept = [item for item in data if not state.source(item)]
         if len(kept) != len(data):
             state.blocked["search_hits"] += len(data) - len(kept)
@@ -119,6 +124,15 @@ def screen_result(name: str, result: ToolResult) -> ToolResult:
                 return refusal(name)
             result = copy.copy(result)
             result.result = kept
+    elif name in ("arxiv.search", "arxiv.get") and isinstance(data, dict) and isinstance(data.get("papers"), list):
+        papers = data["papers"]
+        kept = [item for item in papers if not state.source(item)]
+        if len(kept) != len(papers):
+            state.blocked["search_hits"] += len(papers) - len(kept)
+            if not kept:
+                return refusal(name)
+            result = copy.copy(result)
+            result.result = {**data, "count": len(kept), "papers": kept}
     elif name.startswith(("web.", "browser.")) and isinstance(data, dict):
         # A different backend may already have fetched or saved a restricted
         # destination. Withhold its payload and exclude the run conservatively.

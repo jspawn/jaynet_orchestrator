@@ -410,14 +410,15 @@ class EvalStore:
         return (" WHERE " + " AND ".join(parts), tuple(args))
 
     def delegation_report(self, since_ts: float | None = None,
-                          brain: list[str] | None = None) -> dict:
+                          brain: list[str] | None = None, *,
+                          trace_db: str | Path | None = None) -> dict:
         from runtime.eval_delegation import report
         where, args = self._filters(since_ts, brain)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, test_id, brain, passed, elapsed_s, run_ids, delegation_json "
                 "FROM results" + where, args).fetchall()
-        return report(rows)
+        return report(rows, trace_db=trace_db)
 
     def overview(self, since_ts: float | None = None,
                  brain: str | list[str] | tuple[str, ...] | None = None) -> dict:
