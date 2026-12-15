@@ -16,7 +16,7 @@ Status: **v1.66.1** (semver, [changelog](CHANGELOG.md)) · License: MIT
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
 
-*Parallel local swarm in action — the brain dispatches 4 concurrent workers via `agent.fanout` (828 ms) and merges the results in one timeline.*
+*Parallel local swarm in action — the brain dispatches 4 concurrent workers via `agent.fanout` (5.4 s) and merges the results in one timeline.*
 
 ![Admin → Models → Presets — the preset catalog with measured VRAM footprints, per-row measure buttons, the strength registry and the boot model slots](screenshots/admin-presets.png)
 
