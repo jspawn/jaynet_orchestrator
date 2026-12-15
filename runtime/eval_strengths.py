@@ -25,7 +25,7 @@ CASE_STRENGTH_TAGS: dict[str, frozenset[str]] = {
         "code", "verify", "delegation", "refactor", "bugfix", "tb",
     }),
     "research": frozenset({
-        "web", "freshness", "research", "gaia", "deep-research",
+        "web", "freshness", "research", "browsecomp", "gaia", "deep-research",
     }),
     "reasoning": frozenset({
         "planning", "trap", "rlm", "long-context", "logic", "j-space",

@@ -2,25 +2,24 @@
 
 Convention (web/routes_plugins.py): plugin admin APIs live under
 /api/admin/plugins/<name>/api/, so the auth middleware's /api/admin gate
-applies — no per-route checks here. The endpoints reuse the bench.* tool
-classes directly (their execute() never touches ctx); long operations
-(fetch/import) run as ONE background task with a pollable job status.
+applies — no per-route checks here.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from runtime import paths
 from runtime.proc import spawn_background
 
 
 def _load_bench():
-    """Import the plugin's tools/bench.py ONCE per process (plugin modules are
-    loaded via spec_from_file_location, not as a package)."""
+    """Import the plugin's tools/bench.py ONCE per process."""
     name = "benchlab_plugin_tools"
     mod = sys.modules.get(name)
     if mod is None:
@@ -54,7 +53,7 @@ def register(app, s):
 
     async def _run(op: str, coro):
         if _JOB["state"] == "running":
-            coro.close()  # refused op: don't drop the coroutine unawaited
+            coro.close()
             raise HTTPException(status_code=409,
                                 detail="a benchlab operation is already running")
         _JOB.update(state="running", op=op, result=None, error=None)
@@ -81,16 +80,19 @@ def register(app, s):
     async def import_cases(request: Request):
         body = (await request.json()) or {}
         source = body.get("source")
-        if source not in ("terminal-bench", "gaia", "bfcl"):
+        if source not in ("terminal-bench", "browsecomp", "bfcl"):
             raise HTTPException(status_code=400,
-                                detail="source must be terminal-bench, gaia "
-                                       "or bfcl")
+                                detail="source must be terminal-bench, "
+                                       "browsecomp or bfcl")
         args: dict = {"source": source}
-        if body.get("mode") is not None:
-            args["mode"] = str(body["mode"])
         if isinstance(body.get("limit"), int):
             args["limit"] = body["limit"]
         if body.get("tasks"):
             args["tasks"] = [str(t) for t in body["tasks"]]
         return await _run(f"import-{source}",
                           bench.BenchImport().execute(args, None))
+
+    @app.post("/api/admin/plugins/benchlab/api/clean")
+    async def clean_legacy():
+        return await asyncio.to_thread(
+            bench.importer.prune_legacy_cases, paths.CUSTOM_EVALS_DIR)

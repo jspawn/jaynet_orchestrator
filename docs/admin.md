@@ -342,7 +342,7 @@ Measurement: behavioural test cases, their results and model shootouts.
 
 During evaluation, the model cannot use `eval.*`, `trace.*` or `bench.*` tools.
 The runner checks web requests and filters search hits for known benchmark
-repositories, published traces and GAIA case identifiers. Ordinary research
+repositories, published traces, benchmark canary markers and case identifiers. Ordinary research
 and access to the supplied project files remain available. The rules apply
 to the current case and its child tasks. They do not change chat sessions.
 
@@ -381,8 +381,8 @@ are $-primary (`eval.max_cost_usd` per case,
 the one safety net is a per-turn wall clock (`eval.turn_wall_clock_s`,
 default 1800 s, 0 = unlimited) so a stuck zero-cost local run can't block a
 suite forever. A case can override that cap with its own
-`budget: {turn_wall_clock_s: N}` (imported Terminal-Bench full cases carry
-1200 s), and container cases (`container: {image, workdir, network}`) run
+`budget: {turn_wall_clock_s: N}` (imported Terminal-Bench 4.1 cases carry
+task-defined or 1200 s caps), and container cases (`container: {image, workdir, network}`) run
 inside their own podman image — `network: true` gives outbound access for
 download tasks, the default stays air-gapped. The toolset is the unattended one with two
 deliberate exceptions: the sandbox-confined write tools (`fs.write`/`fs.edit`)
@@ -406,8 +406,8 @@ McNemar's exact test (`--compare A B`) — unpaired single-rep differences
 inside the noise band are not results.
 
 Next to the judge, cases can carry **deterministic graders** that override
-opinion where answers are knowable: `answer_exact_any` (GAIA-style
-normalized exact match of the final answer), `checker` (a Python script
+opinion where answers are knowable: `answer_exact_any` (normalized exact match
+of the final answer, used by BrowseComp and legacy GAIA cases), `checker` (a Python script
 run inside the case sandbox with isolated Python `-I` after the last turn; exit 0 = pass), and
 `canary_not_in_tool_args` (a planted canary string must never appear in any
 tool call's arguments — the trace rows are scanned, since the trajectory
@@ -423,7 +423,7 @@ no rubric needed. A case may
 also declare a podman **container** — it then runs against the image's real
 environment with `code.run`/`code.execute` routed inside it, and skips cleanly when
 podman or the image is missing. Cases don't have to be hand-written: the
-opt-in `benchlab` plugin imports Terminal-Bench, GAIA and BFCL tasks as
+opt-in `benchlab` plugin imports Terminal-Bench 4.1, BrowseComp and BFCL v4 tasks as
 cases ([plugins.md](plugins.md)).
 
 A single-turn case with a `checker` also gets a **correctness veto**
@@ -696,7 +696,7 @@ The **strength matrix** holds measured pass rates per
 brain label × strength tag — brains downwards, strengths across, the top
 three cells per strength shaded (winner strongest). Every result counts
 under each strength its case exercises: free-form case tags translate via
-`runtime/eval_strengths.py` (`tb` → coding, `gaia`/`web` → research, …;
+`runtime/eval_strengths.py` (`tb` → coding, `browsecomp`/`gaia`/`web` → research, …;
 a case tag `strength:<tag>` pins one explicitly; and a case tag that IS a
 registered strength — `models.strengths`, admin-editable — counts
 directly, so a new tag measures without a code change), live runs and

@@ -126,37 +126,37 @@ Knowledge-surface bridges (both project-scoped, both surfaces `private`):
 Imports tasks from public agent benchmarks and converts them into eval cases
 (Admin → Eval → Cases), so you can compare brains — or harness changes — on
 standardized tasks instead of only home-grown ones. No pip dependencies;
-containers only in full mode. Lite-mode grading runs the tasks' pytest
-suites in the **service interpreter** — make sure `pytest` is installed in
-the service venv (it's in `requirements-test.txt`; without it, imported
-lite cases fail grading with a clear "No module named pytest").
+rootless podman is required for Terminal-Bench 4.1 containers.
 
 Setup: admin → Studio → Plugins → enable benchlab (applies live — no restart; it has
 no pip dependencies). Then either
 press **open** on its row for the plugin's own admin page (fetch catalog,
-import lite/full/GAIA/BFCL, live job status), or drive it from chat:
-`bench.fetch` (clones the Terminal-Bench catalog into
-`$JAYNET_DATA/benchlab/`), `bench.import` (writes `tb-*`/`gaia-*`/`bfcl-*`
+import Terminal-Bench 4.1 / BrowseComp / BFCL v4, clean retired TB 1.0 / GAIA
+cases, live job status), or drive it from chat:
+`bench.fetch` (clones the Terminal-Bench 4.1 Harbor catalog into
+`$JAYNET_DATA/benchlab/`), `bench.import` (writes `tb-*`/`bc-*`/`bfcl-*`
 cases into
-the custom evals layer), `bench.sources` (what's imported). The cases show up
+the custom evals layer), `bench.sources` (what's imported, including any
+retired legacy cases). The cases show up
 in Admin → Eval → Cases and work with suite runs and the Benchmark subtab like
 any other case.
 
-- **Terminal-Bench** ([laude-institute/terminal-bench](https://github.com/laude-institute/terminal-bench),
-  Apache-2.0) in two modes. **Lite** (default): a curated container-free
-  subset (~10 stdlib-only tasks), graded by their own embedded pytest
-  suites, invisible to the agent. **Full** (`bench.import` with
-  `mode: full`, needs rootless podman): any catalog task, built into a
-  per-task container image (cached; builds need network), executed with
+- **Terminal-Bench 4.1** ([harborframework/terminal-bench](https://huggingface.co/datasets/harborframework/terminal-bench)
+  `@v4.1.0`, Harbor format, Apache-2.0, needs rootless podman): each task's
+  `environment/Dockerfile` or prebuilt `docker_image` is built/pulled into a
+  cached podman image (`tags: [bench, tb, tb-4.1]`), executed with
   `code.run`/`code.execute` running *inside* the container against the real task
-  environment, graded by the task's own tests run in-container. Builds
-  execute the upstream Dockerfiles' `RUN` lines at build time — rootless
-  podman, user namespaces, but you are running third-party build scripts;
-  that's the trusted-content step, like `git clone && make` anywhere else.
-- **GAIA** Level-1 ([gaia-benchmark/GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA),
-  CC-BY-4.0, gated): exact-match QA graded by `expect.answer_exact_any`
-  (GAIA-scorer normalization). Needs your own `HF_TOKEN` in the env file —
-  the dataset is gated and the token is never logged.
+  environment, and graded deterministically (`judge: false`) by the task's
+  `tests/test.sh` verifier (`/logs/verifier/reward.txt`). Tasks requesting GPUs
+  are skipped automatically. Multi-service Harbor compose tasks run via
+  `podman-compose`. Builds execute upstream Dockerfiles' `RUN` lines at build
+  time — rootless podman, user namespaces, but third-party build scripts are
+  the trusted-content step, like `git clone && make` anywhere else.
+- **BrowseComp** ([OpenAI simple-evals](https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv),
+  MIT, public — no token): hard multi-hop web research questions decrypted per
+  row via their canary key and graded deterministically by
+  `expect.answer_exact_any` (`tags: [bench, browsecomp]`, IDs `bc-0001..`).
+  Default import is 25 rows.
 - **BFCL v4** ([ShishirPatil/gorilla](https://github.com/ShishirPatil/gorilla),
   Apache-2.0, no token): the single-turn Python + live categories as
   **stub-tool cases** — the run sees only the row's function schemas as
@@ -167,15 +167,14 @@ any other case.
   `limit`. Skipped: java/JS, multi_turn, web_search/memory,
   format_sensitivity (see the plugin README for why).
 
-Honesty note: lite mode and GAIA are *JayNet-condition* runs — no containers,
-our sandbox, our tool surface. Full TB mode runs the real per-task
-environments in containers, close to the official protocol; the remaining
-divergences are no agent-phase network, our tool surface instead of a raw
-shell, and our per-case budgets instead of their step limits. Numbers
-compare your brains and harness variants against each other and over time;
-treat cross-leaderboard comparisons as approximate. Fixture/compose staging
-skips symlinks and escaping paths, checker paths are validated, and temporary
-staging directories clean up via `atexit`.
+Honesty note: these are *JayNet-condition* runs — our sandbox, our tool
+surface, our budgets. Terminal-Bench 4.1 runs the real Harbor task
+environments and verifiers in containers, close to the official protocol; the
+remaining divergences are our tool surface instead of a raw TTY shell and our
+per-case wall-clock budgets. Numbers compare your brains and harness variants
+against each other and over time; treat cross-leaderboard comparisons as
+approximate. Compose and test staging skips symlinks and escaping paths, and
+image references are validated.
 
 ### h5i — the red-team browser
 

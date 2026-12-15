@@ -209,7 +209,7 @@ such a run must keep reachable (`project_tools`), and react to file changes
 and project deletion — and a plugin crash inside a hook is isolated, never
 takes the loop down. Eight plugins ship: `graphify` (project graphs, with
 hooks, a skill and its own admin pane), `benchlab` (imports public
-agent benchmarks — Terminal-Bench, GAIA, BFCL v4 — as eval cases; tools only, no
+agent benchmarks — Terminal-Bench 4.1, BrowseComp, BFCL v4 — as eval cases; tools only, no
 hooks, disabled by default like every builtin), `h5i` (a policy-controlled
 browser lane — `browser.browse` — as an alternative to the Chrome/Playwright
 path), `jev` (decision-model request routing — measured verdict: stay
@@ -491,7 +491,7 @@ bind projects
 container** — the case then runs against the container's real environment
 with `code.run` routed inside it; missing podman or image skips the
 case, never fails it. And cases no longer have to be home-grown: the
-`benchlab` plugin imports Terminal-Bench and GAIA tasks, graded by their
+`benchlab` plugin imports Terminal-Bench 4.1, BrowseComp and BFCL v4 tasks, graded by their
 own tests ([plugins.md](plugins.md) for the honesty note on
 JayNet-condition numbers). In Eval → Cases, case rows click-select for the
 run bar and a confirmed **Run all** plays the whole library — the most

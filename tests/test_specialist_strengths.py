@@ -553,6 +553,8 @@ def test_case_strengths_mapping():
     assert case_strengths(["web", "freshness"]) == {"research"}
     assert case_strengths(["security", "injection"]) == {"security"}
     assert case_strengths(["bench", "tb"]) == {"coding"}
+    assert case_strengths(["bench", "tb", "tb-4.1"]) == {"coding"}
+    assert case_strengths(["bench", "browsecomp"]) == {"research"}
     assert case_strengths(["bench", "gaia"]) == {"research"}
     assert case_strengths(["code", "security"]) == {"coding", "security"}
     assert case_strengths(["bench", "gaia", "strength:reasoning"]) == {

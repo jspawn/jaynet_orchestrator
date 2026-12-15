@@ -242,7 +242,7 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   the suite with one rail disabled, so each guard's payoff is measured
   instead of assumed.
 - **benchlab** *(plugin)* — the opt-in plugin that imports *public agent
-  benchmarks* (Terminal-Bench, GAIA, BFCL v4) as eval cases. Distinct from the
+  benchmarks* (Terminal-Bench 4.1, BrowseComp, BFCL v4) as eval cases. Distinct from the
   Benchmark sub-tab above: benchlab supplies standardized cases; the
   Benchmark sub-tab compares brains over any suite.
 - **Flag** — a user marks a bad session (optionally including private

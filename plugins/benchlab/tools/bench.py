@@ -1,16 +1,16 @@
 """bench.* tools — import public agent-benchmark tasks as JayNet eval cases.
 
 Flow: bench.sources (what's available/imported) → bench.fetch (clone the
-Terminal-Bench catalog into the data-dir cache) → bench.import (write eval
-YAMLs to the custom evals dir) → run them in Eval / Benchmark.
+Terminal-Bench 4.1 Harbor catalog into the data-dir cache) → bench.import
+(write eval YAMLs to the custom evals dir) → run them in Eval / Benchmark.
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
-import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -20,9 +20,7 @@ from runtime.tool_base import Tool, ToolContext, ToolResult
 
 
 def _load_importer():
-    """Import the plugin's importer.py by file path, ONCE per process (plugin
-    modules are loaded via spec_from_file_location, not as a package — same
-    pattern as the graphify plugin's runner)."""
+    """Import the plugin's importer.py by file path, ONCE per process."""
     name = "benchlab_plugin_importer"
     mod = sys.modules.get(name)
     if mod is None:
@@ -54,40 +52,32 @@ def _tb_cache() -> Path:
     return paths.DATA / "benchlab" / "terminal-bench"
 
 
-def _tb_tasks_root() -> Path:
-    return _tb_cache() / importer.TB_TASKS_SUBDIR
+def _tb_tasks_root() -> Path | None:
+    return importer.find_tb_tasks_root(_tb_cache())
 
 
 class BenchSources(Tool):
     name = "bench.sources"
     read_only = True
     description = (
-        "List the agent-benchmark sources benchlab can import (terminal-bench, "
-        "gaia) and how many of their cases are already imported. No network. "
-        "Imported cases live in the custom evals dir and appear in Eval."
+        "List the agent-benchmark sources benchlab can import "
+        "(terminal-bench 4.1, browsecomp, bfcl) and how many of their cases "
+        "are already imported. No network. Imported cases live in the custom "
+        "evals dir and appear in Eval."
     )
     parameters = {"type": "object", "properties": {}, "required": []}
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
-        import yaml
-        counts = {"tb_lite": 0, "tb_full": 0, "gaia": 0, "bfcl": 0,
-                  "other": 0}
+        counts = {"tb": 0, "browsecomp": 0, "bfcl": 0, "legacy": 0, "other": 0}
         d = paths.CUSTOM_EVALS_DIR
         if d.is_dir():
             for f in sorted(d.glob("*.yaml")):
-                if f.stem.startswith("tb-"):
-                    # full-mode cases carry a top-level `container:` block —
-                    # parse the YAML; a text scan misfires on checker scripts
-                    # containing a column-0 "container:" line (audit D4)
-                    try:
-                        raw = yaml.safe_load(
-                            f.read_text(encoding="utf-8", errors="replace"))
-                    except yaml.YAMLError:
-                        raw = None
-                    full = isinstance(raw, dict) and bool(raw.get("container"))
-                    counts["tb_full" if full else "tb_lite"] += 1
-                elif f.stem.startswith("gaia-"):
-                    counts["gaia"] += 1
+                if importer.is_legacy_case(f):
+                    counts["legacy"] += 1
+                elif f.stem.startswith("tb-"):
+                    counts["tb"] += 1
+                elif f.stem.startswith("bc-"):
+                    counts["browsecomp"] += 1
                 elif f.stem.startswith("bfcl-"):
                     counts["bfcl"] += 1
                 else:
@@ -95,31 +85,30 @@ class BenchSources(Tool):
         return ToolResult(status="ok", tool_name=self.name, result={
             "sources": [
                 {"id": "terminal-bench",
-                 "about": "Terminal-Bench core tasks (Apache-2.0), fetched as "
-                          "a git clone by bench.fetch; imported container-free "
-                          "(mode lite, curated subset) or as podman-container "
-                          "cases (mode full, any task)",
-                 "needs": "network for bench.fetch; full mode also needs "
-                          "podman + network for image builds; no token",
-                 "imported_cases": counts["tb_lite"] + counts["tb_full"],
-                 "imported_lite": counts["tb_lite"],
-                 "imported_full": counts["tb_full"]},
-                {"id": "gaia",
-                 "about": "GAIA Level-1 validation (gated HF dataset) as "
-                          "exact-match cases via the HF HTTP API",
-                 "needs": "network + HF_TOKEN env var on the service",
-                 "imported_cases": counts["gaia"]},
+                 "about": f"Terminal-Bench 4.1 ({importer.TB_REPO_REF}, Harbor "
+                          "format, Apache-2.0): containerized terminal/coding "
+                          "tasks graded by Harbor's tests/test.sh + reward.txt "
+                          "(judge: off)",
+                 "needs": "git for bench.fetch; podman + network for image "
+                          "builds; no token",
+                 "imported_cases": counts["tb"]},
+                {"id": "browsecomp",
+                 "about": "OpenAI BrowseComp: hard multi-hop web research "
+                          "questions (canary XOR-decrypted at import) graded "
+                          "by normalized exact match",
+                 "needs": "network at import (public CSV); no token",
+                 "imported_cases": counts["browsecomp"]},
                 {"id": "bfcl",
                  "about": "Berkeley Function Calling Leaderboard v4 "
-                          "(Apache-2.0): the single-turn Python + live "
-                          "categories as stub-tool cases — the run sees only "
-                          "the row's function schemas; grading is "
-                          "deterministic argument matching (judge: off)",
+                          "(Apache-2.0): single-turn Python + live categories "
+                          "as stub-tool cases with deterministic argument "
+                          "matching (judge: off)",
                  "needs": "network at import (raw.githubusercontent.com); "
                           "no token",
                  "imported_cases": counts["bfcl"]},
             ],
             "custom_evals_dir": str(d),
+            "legacy_cases": counts["legacy"],
             "other_custom_cases": counts["other"],
             "note": "imported cases appear in Eval; compare brains in "
                     "the Benchmark tab",
@@ -131,19 +120,19 @@ class BenchFetch(Tool):
     admin_only = True
     requires_confirmation = True
     description = (
-        "Download the Terminal-Bench task catalog: a shallow git clone of "
-        "laude-institute/terminal-bench (~170 MB) into the benchlab cache "
-        "under the JayNet data dir (uses network; re-run updates it with git "
-        "pull). Returns the task count and the container-free candidates "
-        "(solvable with python3 stdlib + basic shell). Does NOT import "
-        "anything — run bench.import afterwards."
+        "Download the Terminal-Bench 4.1 Harbor catalog (shallow git clone of "
+        "harborframework/terminal-bench@v4.1.0 into the benchlab cache under "
+        "the JayNet data dir; replaces any older TB 1.0 clone). Returns task "
+        "counts and host-compatible candidates. Does NOT import anything — "
+        "run bench.import afterwards."
     )
     parameters = {
         "type": "object",
         "properties": {
             "source": {"type": "string", "enum": ["terminal-bench"],
-                       "description": "Only terminal-bench is fetchable; gaia "
-                                      "is pulled on demand by bench.import."},
+                       "description": "Only terminal-bench is fetchable; "
+                                      "browsecomp and bfcl download on demand "
+                                      "during bench.import."},
             "tasks": {"type": "array", "items": {"type": "string"},
                       "description": "Optional allowlist of task directory "
                                      "names to report on (default: all)."},
@@ -157,45 +146,64 @@ class BenchFetch(Tool):
                               error="only source 'terminal-bench' is fetchable")
         cache = _tb_cache()
         cache.parent.mkdir(parents=True, exist_ok=True)
-        if (cache / ".git").is_dir():
-            cmd = ["git", "-C", str(cache), "pull", "--ff-only"]
-        else:
-            cmd = ["git", "clone", "--depth", "1", importer.TB_REPO_URL,
-                   str(cache)]
-        try:
-            rc, out, _ = await proc_run(cmd, merge_stderr=True,
-                                        timeout=_GIT_TIMEOUT_S)
-        except TimeoutError:
+        err = await self._sync_repo(cache)
+        if err:
             return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"git timed out after {_GIT_TIMEOUT_S}s")
-        except OSError as e:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"git failed to start: {e}")
-        if rc != 0:
-            tail = out.decode("utf-8", errors="replace")[-500:]
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"git failed (exit {rc}): {tail}")
-        root = _tb_tasks_root()
-        scan = importer.scan_tb_catalog(root)
+                              error=err)
+        root = importer.find_tb_tasks_root(cache)
+        scan = importer.scan_tb_catalog(root) if root is not None else {}
         if not scan:
             return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"clone succeeded but no tasks found under "
-                                    f"{importer.TB_TASKS_SUBDIR}/ — upstream "
-                                    f"layout may have changed")
+                              error="clone succeeded but no Harbor task.toml "
+                                    "tasks found — upstream layout may have "
+                                    "changed")
         allow = [str(t) for t in (args.get("tasks") or [])]
         if allow:
-            scan = {n: r for n, r in scan.items() if n in set(allow)}
-        clean = [n for n, reasons in scan.items() if not reasons]
-        curated = [t for t in importer.CURATED_TB_TASKS if t in scan]
+            scan = {n: info for n, info in scan.items() if n in set(allow)}
+        ready = [n for n, info in scan.items() if not info.get("skip_reason")]
+        skipped = {n: info["skip_reason"] for n, info in scan.items()
+                   if info.get("skip_reason")}
         return ToolResult(status="ok", tool_name=self.name, result={
             "cache": str(cache),
+            "ref": importer.TB_REPO_REF,
             "tasks_total": len(scan),
-            "container_free_candidates": clean,
-            "curated_default_import_set": curated,
-            "note": "bench.import defaults to the curated audited subset; the "
-                    "raw candidate list is heuristic — review before importing "
-                    "beyond it",
+            "ready_tasks": ready,
+            "skipped_tasks": skipped,
+            "note": "run bench.import(source='terminal-bench') to build "
+                    "podman images and write eval cases",
         })
+
+    async def _sync_repo(self, cache: Path) -> str | None:
+        if (cache / ".git").is_dir():
+            rc, out, _ = await proc_run(
+                ["git", "-C", str(cache), "remote", "get-url", "origin"],
+                merge_stderr=True, timeout=30)
+            origin = out.decode("utf-8", errors="replace").strip() if rc == 0 else ""
+            if origin != importer.TB_REPO_URL:
+                shutil.rmtree(cache)
+        if (cache / ".git").is_dir():
+            cmds = [
+                ["git", "-C", str(cache), "fetch", "--depth", "1", "origin",
+                 importer.TB_REPO_REF],
+                ["git", "-C", str(cache), "checkout", "-f", "FETCH_HEAD"],
+            ]
+        else:
+            cmds = [[
+                "git", "clone", "--depth", "1", "--branch",
+                importer.TB_REPO_REF, importer.TB_REPO_URL, str(cache),
+            ]]
+        for cmd in cmds:
+            try:
+                rc, out, _ = await proc_run(cmd, merge_stderr=True,
+                                            timeout=_GIT_TIMEOUT_S)
+            except TimeoutError:
+                return f"git timed out after {_GIT_TIMEOUT_S}s"
+            except OSError as e:
+                return f"git failed to start: {e}"
+            if rc != 0:
+                tail = out.decode("utf-8", errors="replace")[-500:]
+                return f"git failed (exit {rc}): {tail}"
+        return None
 
 
 class BenchImport(Tool):
@@ -204,44 +212,30 @@ class BenchImport(Tool):
     requires_confirmation = True
     description = (
         "Convert benchmark tasks into eval cases written to the custom evals "
-        "dir — they appear in Eval (run them there or via the "
-        "Benchmark tab). terminal-bench: uses the local clone from bench.fetch. "
-        "mode lite (default): the audited container-free subset, no network, "
-        "no podman. mode full: ANY task — builds each task's Dockerfile into "
-        "a cached podman image (needs podman + network for the builds) and "
-        "the case runs inside that container, close to the official "
-        "Terminal-Bench protocol. gaia: downloads Level-1 validation rows + "
-        "attachments over the network and needs HF_TOKEN in the service "
-        "environment (gated dataset; the token is never logged). bfcl: "
-        "downloads the single-turn Python + live v4 categories from the "
-        "gorilla repo (Apache-2.0, no token) and converts rows into "
-        "stub-tool cases graded by deterministic argument matching "
-        "(judge: off). Re-import "
-        "overwrites only the tb-*/gaia-*/bfcl-* cases it owns; other files are "
-        "untouched. Not for leaderboard-official numbers — these are "
-        "JayNet-condition runs."
+        "dir — they appear in Eval (run them there or via the Benchmark tab). "
+        "terminal-bench: builds Harbor Terminal-Bench 4.1 podman images from "
+        "the local bench.fetch clone and grades deterministically via Harbor's "
+        "tests/test.sh + /logs/verifier/reward.txt (judge: off). browsecomp: "
+        "downloads OpenAI's BrowseComp CSV (no token), decrypts rows with "
+        "their canary, and writes exact-match research cases (ids bc-NNNN). "
+        "bfcl: downloads BFCL v4 single-turn Python + live categories (no "
+        "token) as stub-tool cases. Re-import overwrites only the "
+        "tb-*/bc-*/bfcl-* cases it owns."
     )
     parameters = {
         "type": "object",
         "properties": {
-            "source": {"type": "string", "enum": ["terminal-bench", "gaia",
-                                                  "bfcl"],
+            "source": {"type": "string",
+                       "enum": ["terminal-bench", "browsecomp", "bfcl"],
                        "description": "Which benchmark to import."},
-            "mode": {"type": "string", "enum": ["lite", "full"],
-                     "description": "terminal-bench only: lite (default) = "
-                                    "curated container-free subset; full = "
-                                    "any task, run inside its own podman "
-                                    "container (builds images; needs podman "
-                                    "and network)."},
             "tasks": {"type": "array", "items": {"type": "string"},
                       "description": "terminal-bench: task directory names "
-                                     "(lite default: the curated container-free "
-                                     "subset; full default: every task in the "
-                                     "catalog). gaia: ignored."},
+                                     "(default: every task in the catalog)."},
             "limit": {"type": "integer",
                       "description": "Cap how many cases are imported "
-                                     "(gaia default 50; terminal-bench default "
-                                     "is the whole selected set)."},
+                                     "(browsecomp default 25; bfcl default 15 "
+                                     "per category; terminal-bench default "
+                                     "is the selected set)."},
         },
         "required": ["source"],
     }
@@ -249,23 +243,95 @@ class BenchImport(Tool):
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         source = args.get("source")
         if source == "terminal-bench":
-            mode = str(args.get("mode") or "lite")
-            if mode == "full":
-                return await asyncio.to_thread(self._import_tb_full, args)
-            if mode != "lite":
-                return ToolResult(status="error", result=None,
-                                  tool_name=self.name,
-                                  error="mode must be 'lite' or 'full'")
             return await asyncio.to_thread(self._import_tb, args)
-        if source == "gaia":
-            return await self._import_gaia(args)
+        if source == "browsecomp":
+            return await self._import_browsecomp(args)
         if source == "bfcl":
             return await self._import_bfcl(args)
         return ToolResult(status="error", result=None, tool_name=self.name,
-                          error="source must be 'terminal-bench', 'gaia' or "
-                                "'bfcl'")
+                          error="source must be 'terminal-bench', "
+                                "'browsecomp' or 'bfcl'")
 
-    # -- BFCL (gorilla repo over HTTP, no token) --
+    # -- Terminal-Bench 4.1 (Harbor containers) --
+
+    def _import_tb(self, args: dict) -> ToolResult:
+        root = _tb_tasks_root()
+        if root is None or not root.is_dir():
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error="no Terminal-Bench 4.1 catalog in cache — "
+                                    "run bench.fetch first")
+        if shutil.which("podman") is None:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error="Terminal-Bench 4.1 requires podman "
+                                    "(rootless is fine)")
+        names = [str(t) for t in (args.get("tasks") or [])]
+        if not names:
+            names = sorted(d.name for d in root.iterdir()
+                           if d.is_dir() and (d / "task.toml").is_file())
+        limit = args.get("limit")
+        if isinstance(limit, int) and limit > 0:
+            names = names[:limit]
+        stage_root = paths.DATA / "benchlab" / "tests"
+        compose_root = paths.DATA / "benchlab" / "compose"
+        cases, skipped = [], []
+        images = {"built": 0, "pulled": 0, "cached": 0}
+        for n in names:
+            try:
+                task_dir = _task_dir(root, n)
+                info = importer.parse_tb_task(task_dir)
+                if info["gpus"] > 0:
+                    raise importer.SkipTask(
+                        f"task requires {info['gpus']} container GPU(s)")
+                base = importer.tb_image_tag(task_dir)
+                images[importer.build_tb_image(task_dir, base)] += 1
+                staged = importer.stage_tb_tests(task_dir, stage_root)
+                image = base
+                if not (staged / "test.sh").is_file():
+                    deps = importer.test_deps(
+                        {f.relative_to(staged).as_posix(): f.read_text(
+                            encoding="utf-8", errors="replace")
+                         for f in staged.rglob("*.py")})
+                    image = importer.build_test_layer(base, deps)
+                compose_stage, client_service = None, "main"
+                if importer.tb_compose_dir(task_dir) is not None:
+                    compose_stage, client_service = importer.stage_tb_compose(
+                        task_dir, compose_root)
+                cases.append(importer.tb_task_to_case(
+                    task_dir, image, staged,
+                    compose_stage=compose_stage, client_service=client_service))
+            except importer.SkipTask as e:
+                skipped.append({"task": n, "reason": str(e)})
+        result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
+        result["skipped"] = skipped
+        result["images"] = images
+        result["tests_staged_under"] = str(stage_root)
+        result["note"] = (
+            "Terminal-Bench 4.1 container cases are in Eval (tag tb-4.1); "
+            "each runs inside its own podman container and grades "
+            "deterministically via Harbor's tests/test.sh + reward.txt "
+            "(judge: off).")
+        return ToolResult(status="ok", tool_name=self.name, result=result)
+
+    # -- BrowseComp (public OpenAI CSV, no token) --
+
+    async def _import_browsecomp(self, args: dict) -> ToolResult:
+        limit = args.get("limit")
+        limit = limit if isinstance(limit, int) and limit > 0 \
+            else importer.BROWSECOMP_DEFAULT_LIMIT
+        try:
+            cases, skipped = await asyncio.to_thread(
+                importer.browsecomp_cases, limit)
+        except RuntimeError as e:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=str(e))
+        result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
+        result["skipped"] = skipped
+        result["note"] = (
+            "BrowseComp cases are in Eval now (tag browsecomp); grading is "
+            "normalized exact match on the FINAL ANSWER marker.")
+        return ToolResult(status="ok", tool_name=self.name, result=result)
+
+    # -- BFCL v4 (gorilla repo over HTTP, no token) --
 
     async def _import_bfcl(self, args: dict) -> ToolResult:
         limit = args.get("limit")
@@ -276,132 +342,7 @@ class BenchImport(Tool):
         result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
         result["skipped"] = skipped
         result["note"] = (
-            "cases are in Eval now (tag bfcl); each run sees "
-            "ONLY the row's function schemas as stub tools, grading is "
-            "deterministic BFCL-style argument matching (judge: off — no "
-            "judge spend, no judge noise)")
-        return ToolResult(status="ok", tool_name=self.name, result=result)
-
-    # -- terminal-bench (local clone, no network) --
-
-    def _import_tb(self, args: dict) -> ToolResult:
-        root = _tb_tasks_root()
-        if not root.is_dir():
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error="no Terminal-Bench catalog in the cache — "
-                                    "run bench.fetch first (it clones the repo)")
-        names = [str(t) for t in (args.get("tasks")
-                                  or importer.CURATED_TB_TASKS)]
-        limit = args.get("limit")
-        if isinstance(limit, int) and limit > 0:
-            names = names[:limit]
-        cases, skipped = [], []
-        for n in names:
-            try:
-                cases.append(importer.tb_task_to_case(
-                    _task_dir(root, n), seed_extra=importer.TB_SEED_EXTRA.get(n, ())))
-            except importer.SkipTask as e:
-                skipped.append({"task": n, "reason": str(e)})
-        result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
-        result["skipped"] = skipped
-        result["note"] = ("cases are in Eval now; grading is a "
-                          "deterministic pytest checker per case")
-        return ToolResult(status="ok", tool_name=self.name, result=result)
-
-    # -- terminal-bench FULL mode (podman images; builds need network) --
-
-    def _import_tb_full(self, args: dict) -> ToolResult:
-        import shutil
-        root = _tb_tasks_root()
-        if not root.is_dir():
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error="no Terminal-Bench catalog in the cache — "
-                                    "run bench.fetch first (it clones the repo)")
-        if shutil.which("podman") is None:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error="full mode needs podman (rootless is "
-                                    "fine) — lite mode works without it")
-        names = [str(t) for t in (args.get("tasks") or [])]
-        if not names:
-            names = sorted(d.name for d in root.iterdir()
-                           if d.is_dir() and (d / "task.yaml").is_file())
-        limit = args.get("limit")
-        if isinstance(limit, int) and limit > 0:
-            names = names[:limit]
-        stage_root = paths.DATA / "benchlab" / "tests"
-        compose_root = paths.DATA / "benchlab" / "compose"
-        cases, skipped = [], []
-        images = {"built": 0, "cached": 0}
-        for n in names:
-            try:
-                task_dir = _task_dir(root, n)
-                base = importer.tb_image_tag(task_dir)
-                images[importer.build_tb_image(task_dir, base)] += 1
-                staged = importer.stage_tb_tests(task_dir, stage_root)
-                # pytest + the tests' own deps go on top as a thin layer
-                # (official TB installs them via run-tests.sh); the layer tag
-                # hashes the deps, so only this seconds-cheap layer rebuilds
-                # when they change, never the base image.
-                deps = importer.test_deps(
-                    {f.relative_to(staged).as_posix(): f.read_text(
-                        encoding="utf-8", errors="replace")
-                     for f in staged.rglob("*.py")})
-                layer = importer.build_test_layer(base, deps)
-                # Multi-service tasks: stage a COPY of the compose context
-                # with fully-qualified sibling image names, pre-pulled —
-                # short names don't resolve (and the resolution PROMPT hangs)
-                # on hosts without short-name aliasing.
-                compose_stage = None
-                if importer.tb_compose_dir(task_dir) is not None:
-                    compose_stage = importer.stage_tb_compose(task_dir,
-                                                              compose_root)
-                cases.append(importer.tb_task_to_case_full(
-                    task_dir, layer, staged, compose_stage=compose_stage))
-            except importer.SkipTask as e:
-                skipped.append({"task": n, "reason": str(e)})
-        result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
-        result["skipped"] = skipped
-        result["images"] = images
-        result["tests_staged_under"] = str(stage_root)
-        result["note"] = (
-            "container cases are in Eval now (tag tb-full); each "
-            "runs inside its own podman image (with outbound network, like "
-            "official Terminal-Bench) and grades via the task's own "
-            "run-tests.sh inside the container (plain pytest + test deps as "
-            "fallback). Images are cached — re-imports only rebuild changed "
-            "tasks or changed test deps.")
-        return ToolResult(status="ok", tool_name=self.name, result=result)
-
-    # -- GAIA (HF HTTP API, token from env) --
-
-    async def _import_gaia(self, args: dict) -> ToolResult:
-        token = os.environ.get("HF_TOKEN")
-        if not token:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=importer.GAIA_TOKEN_HELP)
-        limit = args.get("limit")
-        limit = limit if isinstance(limit, int) and limit > 0 else 50
-        try:
-            rows = await asyncio.to_thread(
-                importer.fetch_gaia_rows, token, limit)
-        except RuntimeError as e:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=str(e))
-        cases, skipped = [], []
-        for row in rows:
-            fname = str(row.get("file_name") or "").strip()
-            attachment = None
-            try:
-                if fname:
-                    fpath = str(row.get("file_path") or fname)
-                    attachment = await asyncio.to_thread(
-                        importer.fetch_gaia_attachment, token, fpath)
-                cases.append(importer.gaia_row_to_case(row, attachment, fname))
-            except (importer.SkipTask, RuntimeError) as e:
-                skipped.append({"task_id": str(row.get("task_id") or "?"),
-                                "reason": str(e)})
-        result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
-        result["skipped"] = skipped
-        result["note"] = ("cases are in Eval now; grading is "
-                          "normalized exact match on the FINAL ANSWER marker")
+            "cases are in Eval now (tag bfcl); each run sees ONLY the row's "
+            "function schemas as stub tools, grading is deterministic "
+            "BFCL-style argument matching (judge: off)")
         return ToolResult(status="ok", tool_name=self.name, result=result)

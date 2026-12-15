@@ -19,7 +19,7 @@ Scorers (--scorers, default kw,clm):
 
 Ground truth (labels are by case FAMILY; some tb cases are mislabeled —
 noise is symmetric, it hits all scorers):
-  gaia-*            → research        tb-*              → coding
+  bc-* / gaia-*     → research        tb-*              → coding
   harness cases     → explicit map    tb security-flav. → security (kw hit)
   hand-labeled chat → see HAND_LABELED (incl. keyword traps: "what is a CVE")
 
@@ -249,7 +249,7 @@ def load_cases(limit: int | None):
         prompt = first_user(doc)
         if not prompt:
             continue
-        if tid.startswith("gaia-"):
+        if tid.startswith(("bc-", "gaia-")):
             gt = "research"
         elif tid in TB_MULTISTEP:
             gt = "multi-step"

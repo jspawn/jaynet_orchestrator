@@ -34,27 +34,29 @@
 <body>
 <main>
   <h1><span class="tag">◆</span> benchlab <span class="muted" style="font-size:12px">JayNet plugin</span></h1>
-  <p class="muted">Import public agent-benchmark tasks as eval cases, then run them in
+  <p class="muted">Import modern public agent-benchmark tasks as eval cases, then run them in
      <a href="/admin#eval/eval">Eval</a> or the Benchmark subtab.
-     Imported cases land in the custom evals dir (ids <code>tb-*</code> / <code>gaia-*</code>).</p>
+     Imported cases land in the custom evals dir (ids <code>tb-*</code> / <code>bc-*</code> / <code>bfcl-*</code>).</p>
 
   <div class="panel">
     <div class="row">
-      <button id="fetchBtn">1 · Fetch Terminal-Bench catalog</button>
-      <button id="liteBtn">2 · Import TB lite (curated)</button>
-      <button id="fullBtn">Import TB full (podman)</button>
+      <button id="fetchBtn">1 · Fetch Terminal-Bench 4.1</button>
+      <button id="tbBtn">2 · Import TB 4.1 (podman)</button>
+      <label class="muted">limit <input id="tbLimit" type="number" value="25" min="1" max="500"></label>
       <span class="muted">·</span>
-      <button id="gaiaBtn">Import GAIA</button>
-      <label class="muted">limit <input id="gaiaLimit" type="number" value="50" min="1" max="200"></label>
+      <button id="bcBtn">Import BrowseComp</button>
+      <label class="muted">limit <input id="bcLimit" type="number" value="25" min="1" max="200"></label>
       <span class="muted">·</span>
       <button id="bfclBtn">Import BFCL v4</button>
       <label class="muted">per category <input id="bfclLimit" type="number" value="15" min="1" max="400"></label>
+      <span class="muted">·</span>
+      <button id="cleanBtn">Clean legacy TB 1.0 / GAIA</button>
     </div>
     <p class="muted" style="font-size:12px;margin-bottom:0">
-      fetch clones ~170 MB (network). lite is container-free. full builds podman images
-      (network, long first run). GAIA needs HF_TOKEN in the service environment.
-      BFCL pulls the single-turn Python + live categories from GitHub (no token,
-      stub-tool cases, deterministic grading).</p>
+      Terminal-Bench 4.1 clones the Harbor dataset (<code>v4.1.0</code>) and builds podman images
+      (skips GPU-only tasks; deterministic <code>tests/test.sh</code> + <code>reward.txt</code> grading).
+      BrowseComp pulls OpenAI's public CSV (no token, canary XOR-decrypted at import).
+      BFCL v4 pulls single-turn Python + live categories from GitHub (no token).</p>
   </div>
 
   <div class="panel" id="jobPanel" hidden>
@@ -82,15 +84,15 @@ async function call(path,opts){
 async function overview(){
   try{
     const d=await call("/overview");
-    $("#src tbody").innerHTML=d.sources.map(s=>{
-      let counts=String(s.imported_cases);
-      if(s.imported_lite!==undefined) counts+=" ("+s.imported_lite+" lite / "+s.imported_full+" full)";
-      return "<tr><td><b>"+esc(s.id)+"</b></td><td class='muted'>"+esc(s.about)+"</td>"+
-             "<td class='muted'>"+esc(s.needs)+"</td><td>"+esc(counts)+"</td></tr>";
-    }).join("");
+    $("#src tbody").innerHTML=d.sources.map(s=>
+      "<tr><td><b>"+esc(s.id)+"</b></td><td class='muted'>"+esc(s.about)+"</td>"+
+      "<td class='muted'>"+esc(s.needs)+"</td><td>"+esc(s.imported_cases)+"</td></tr>"
+    ).join("");
     $("#src tbody").insertAdjacentHTML("beforeend",
-      "<tr><td colspan='4' class='muted'>other custom cases: "+esc(d.other_custom_cases)+" — "+esc(d.note)+"</td></tr>");
+      "<tr><td colspan='4' class='muted'>legacy TB 1.0 / GAIA cases: "+esc(d.legacy_cases||0)+
+      " · other custom cases: "+esc(d.other_custom_cases)+" — "+esc(d.note)+"</td></tr>");
     $("#dirLine").textContent="custom evals: "+d.custom_evals_dir;
+    $("#cleanBtn").hidden=!(d.legacy_cases>0);
   }catch(e){
     $("#src tbody").innerHTML="<tr><td class='err'>"+esc(e.message)+"</td></tr>";
   }
@@ -126,20 +128,34 @@ async function start(op,path,body){
   },1500);
 }
 $("#fetchBtn").onclick=()=>start("fetch","/fetch");
-$("#liteBtn").onclick=()=>start("import-lite","/import",{source:"terminal-bench",mode:"lite"});
-$("#fullBtn").onclick=()=>{
-  if(confirm("Full mode builds a podman image per task (network, can take a long first run). Continue?"))
-    start("import-full","/import",{source:"terminal-bench",mode:"full"});
+$("#tbBtn").onclick=()=>{
+  const n=parseInt($("#tbLimit").value)||25;
+  if(confirm("Import up to "+n+" Terminal-Bench 4.1 tasks (builds/pulls podman images; can take a while on first run). Continue?"))
+    start("import-tb","/import",{source:"terminal-bench",limit:n});
 };
-$("#gaiaBtn").onclick=()=>{
-  const n=parseInt($("#gaiaLimit").value)||50;
-  if(confirm("GAIA Level-1 needs HF_TOKEN in the service environment and downloads "+n+" rows (+attachments) over the network. Continue?"))
-    start("import-gaia","/import",{source:"gaia",limit:n});
+$("#bcBtn").onclick=()=>{
+  const n=parseInt($("#bcLimit").value)||25;
+  if(confirm("BrowseComp downloads OpenAI's public CSV (no token), decrypts "+n+" research tasks, and writes exact-match eval cases. Continue?"))
+    start("import-browsecomp","/import",{source:"browsecomp",limit:n});
 };
 $("#bfclBtn").onclick=()=>{
   const n=parseInt($("#bfclLimit").value)||15;
   if(confirm("BFCL v4 downloads the single-turn Python + live categories from GitHub ("+n+" rows per category × 8 categories) and writes stub-tool cases. Continue?"))
     start("import-bfcl","/import",{source:"bfcl",limit:n});
+};
+$("#cleanBtn").onclick=async()=>{
+  if(!confirm("Remove retired GAIA and pre-4.1 Terminal-Bench YAMLs from the custom evals dir?")) return;
+  setButtons(false);
+  try{
+    const res=await call("/clean",{method:"POST"});
+    $("#jobPanel").hidden=false;
+    $("#jobState").textContent="clean done";$("#jobState").className="ok";
+    $("#job").textContent=JSON.stringify(res,null,1);
+    overview();
+  }catch(e){
+    $("#jobPanel").hidden=false;
+    $("#jobState").textContent="clean failed: "+e.message;$("#jobState").className="err";
+  }finally{setButtons(true);}
 };
 // Resume the status view if a job is still running from an earlier visit.
 (async()=>{try{const j=await call("/job");

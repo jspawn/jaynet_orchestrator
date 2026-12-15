@@ -388,9 +388,9 @@ Shipped by bundled plugins — live only while the plugin is enabled (Admin → 
 
 | Tool | Description | Flags |
 |---|---|---|
-| `bench.fetch` | Download the Terminal-Bench task catalog: a shallow git clone of laude-institute/terminal-bench (~170 MB) into the benchlab cache… | confirm |
+| `bench.fetch` | Download the Terminal-Bench 4.1 Harbor catalog (shallow git clone of harborframework/terminal-bench@v4.1.0 into the benchlab cache… | confirm |
 | `bench.import` | Convert benchmark tasks into eval cases written to the custom evals dir — they appear in Eval (run them there or via the Benchmark… | confirm |
-| `bench.sources` | List the agent-benchmark sources benchlab can import (terminal-bench, gaia) and how many of their cases are already imported. No n… |  |
+| `bench.sources` | List the agent-benchmark sources benchlab can import (terminal-bench 4.1, browsecomp, bfcl) and how many of their cases are alread… |  |
 
 ### clm (plugin: clm)
 

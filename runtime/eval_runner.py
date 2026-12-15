@@ -910,11 +910,15 @@ def _container_start_compose(case: EvalCase, workdir: str,
     agent_logs_dir.mkdir()
     override = aux / "compose-override.yaml"
     override.write_text(yaml.safe_dump(
-        {"services": {client: {"volumes":
-                               [f"{work_root}:{workdir}:rw"]}}},
+        {"services": {client: {
+            "image": image,
+            "container_name": f"{project}_client",
+            "volumes": [f"{work_root}:{workdir}:rw"],
+        }}},
         sort_keys=False), encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
            "HOME": os.environ.get("HOME", ""),
+           "MAIN_IMAGE_NAME": image,
            "T_BENCH_TASK_DOCKER_CLIENT_IMAGE_NAME": image,
            "T_BENCH_TASK_DOCKER_CLIENT_CONTAINER_NAME": f"{project}_client",
            "T_BENCH_TEST_DIR": "/tests",
