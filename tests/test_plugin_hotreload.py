@@ -159,3 +159,54 @@ async def test_plugin_toggle_invalidates_openapi_schema(web_app, web_client,
         assert app.openapi_schema is None              # invalidated
         await c.post("/api/admin/plugins/hotplug/toggle", json={"enabled": True})
         assert app.openapi_schema is None
+
+
+@pytest.mark.asyncio
+async def test_plugin_ui_served_traversal_and_scan_cache(web_app, web_client,
+                                                         hot_plugin, monkeypatch):
+    from runtime import plugins as plugin_loader
+    (hot_plugin / "ui" / "app.js").write_text("console.log(1)")
+    calls = {"n": 0}
+    orig = plugin_loader.scan
+
+    def counting(config):
+        calls["n"] += 1
+        return orig(config)
+
+    monkeypatch.setattr(plugin_loader, "scan", counting)
+    app = web_app()
+    async with web_client(app) as c:
+        assert (await c.get("/api/admin/plugins")).status_code == 200
+        base = calls["n"]
+        r = await c.get("/api/admin/plugins/hotplug/ui/")
+        assert r.status_code == 200 and "hot ui" in r.text
+        r = await c.get("/api/admin/plugins/hotplug/ui/app.js")
+        assert r.status_code == 200 and "console.log" in r.text
+        assert calls["n"] == base
+        assert (await c.get("/api/admin/plugins/nope/ui/")).status_code == 404
+        assert (await c.get("/api/admin/plugins/hotplug/ui/%2e%2e/plugin.yaml")).status_code in (400, 404)
+        assert (await c.get("/api/admin/plugins/hotplug/ui/missing.txt")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unavailable_builtin_plugin_toggle_and_unknown_404(
+        web_app, web_client, tmp_path, monkeypatch):
+    builtin = tmp_path / "builtin"
+    pdir = builtin / "depplug"
+    pdir.mkdir(parents=True)
+    (pdir / "plugin.yaml").write_text(
+        "name: depplug\nversion: '1.0'\ndescription: needs dep\n"
+        "dependencies: [nonexistent_pkg_xyz_987]\n")
+    monkeypatch.setattr(paths, "PLUGINS_BUILTIN_DIR", builtin)
+    monkeypatch.setattr(paths, "PLUGINS_DIR", tmp_path / "installed")
+    app = web_app()
+    async with web_client(app) as c:
+        r = await c.get("/api/admin/plugins")
+        assert r.status_code == 200
+        p = {x["name"]: x for x in r.json()["plugins"]}["depplug"]
+        assert p["origin"] == "builtin" and p["enabled"] is False and p["state"] == "disabled"
+        r = await c.post("/api/admin/plugins/depplug/toggle", json={"enabled": True})
+        assert r.status_code == 200 and "restart" in r.json()["note"]
+        p = {x["name"]: x for x in (await c.get("/api/admin/plugins")).json()["plugins"]}["depplug"]
+        assert p["enabled"] is True and p["state"] == "unavailable" and p["missing"]
+        assert (await c.post("/api/admin/plugins/nope/toggle", json={"enabled": True})).status_code == 404

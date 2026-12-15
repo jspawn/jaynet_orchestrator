@@ -436,3 +436,35 @@ async def test_export_missing_404_and_bad_pack_400(studio, web_client):
                          files={"file": ("x.jaypack", b"not a zip",
                                          "application/zip")})
         assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_plugin_pack_installs_via_studio_import(web_app, web_client,
+                                                      tmp_path, monkeypatch):
+    import io
+
+    from runtime import jaypack, paths
+    builtin = tmp_path / "builtin"
+    installed = tmp_path / "installed"
+    (builtin / "packplug" / "tools").mkdir(parents=True)
+    installed.mkdir()
+    (builtin / "packplug" / "plugin.yaml").write_text(
+        "name: packplug\nversion: '1.0'\ndescription: pack test\n")
+    (builtin / "packplug" / "tools" / "x.py").write_text("# code\n")
+    monkeypatch.setattr(paths, "PLUGINS_BUILTIN_DIR", builtin)
+    monkeypatch.setattr(paths, "PLUGINS_DIR", installed)
+    data = jaypack.build_pack("plugin", "packplug")
+    assert jaypack.inspect_pack(data)["kind"] == "plugin"
+    app = web_app()
+    async with web_client(app) as c:
+        r = await c.post("/api/admin/studio/import",
+                         files={"file": ("packplug.jayplugin", io.BytesIO(data),
+                                         "application/zip")})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ok"] and body["kind"] == "plugin" and body["needs_restart"] is True
+        assert (installed / "packplug" / "plugin.yaml").is_file()
+        r = await c.post("/api/admin/studio/import",
+                         files={"file": ("packplug.jayplugin", io.BytesIO(data),
+                                         "application/zip")})
+        assert r.status_code == 409

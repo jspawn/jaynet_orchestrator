@@ -557,3 +557,62 @@ def test_update_requirements_with_note_succeeds_without_todo_items():
     })
     assert res["status"] == "ok"
     assert tl.requirements == []
+
+
+def test_initial_batch_update_preserves_identity_and_atomic_rollback():
+    # Reversed caller IDs must not swap statuses
+    tl = TodoList()
+    res = tl.apply({"action": "update", "items": [
+        {"id": 2, "title": "Scan", "status": "done"},
+        {"id": 1, "title": "Write", "status": "pending"},
+    ]})
+    assert res["status"] == "ok"
+    assert {it["title"]: it["status"] for it in res["items"]} == {"Scan": "done", "Write": "pending"}
+
+    # Duplicate titles on initial creation get distinct items; later ambiguous update rejected
+    tl_dup = TodoList()
+    res_dup = tl_dup.apply({"action": "update", "items": [
+        {"title": "Check", "status": "done"}, {"title": "Check", "status": "pending"},
+    ]})
+    assert res_dup["status"] == "ok" and [(it["id"], it["status"]) for it in res_dup["items"]] == [
+        (1, "done"), (2, "pending")]
+    err_amb = tl_dup.apply({"action": "update", "title": "Check", "status": "failed"})
+    assert err_amb["status"] == "error" and "ambiguous" in err_amb["error"]
+    assert [it["status"] for it in tl_dup.items] == ["done", "pending"]
+
+    # Conflicting id vs title rejected without mutation; sequential IDs succeed
+    err_conflict = tl.apply({"action": "update", "items": [
+        {"id": 2, "title": "Scan", "status": "failed"},
+        {"id": 1, "title": "Write", "status": "done"},
+    ]})
+    assert err_conflict["status"] == "error" and "conflicting identity" in err_conflict["error"]
+    assert {it["title"]: it["status"] for it in tl.items} == {"Scan": "done", "Write": "pending"}
+    assert tl.apply({"action": "update", "items": [
+        {"id": 1, "title": "Scan", "status": "done"},
+        {"id": 2, "title": "Write", "status": "done"},
+    ]})["status"] == "ok"
+
+    # Initial seeding checks_due + atomic rollback preserving check transition on retry
+    tl_init = TodoList()
+    res_init = tl_init.apply({"action": "update", "items": [
+        {"title": "Scan", "status": "done", "check": "true"}, {"title": "Write"},
+    ]})
+    assert res_init["status"] == "ok" and len(res_init.get("checks_due") or []) == 1
+    tl2 = TodoList()
+    tl2.apply({"action": "set", "items": [{"title": "Scan"}, {"title": "Write"}]})
+    tl2.apply({"action": "update", "id": 1, "note": "prior-note"})
+    bad = tl2.apply({"action": "update", "items": [
+        {"title": "Scan", "status": "done", "check": "true", "note": "should-rollback"},
+        {"title": "Write"},
+    ]})
+    assert bad["status"] == "error" and tl2.items[0]["status"] == "pending"
+    assert tl2.items[0]["info"] == ["prior-note"] and "check" not in tl2.items[0]
+    retry = tl2.apply({"action": "update", "items": [
+        {"title": "Scan", "status": "done", "check": "true"},
+        {"title": "Write", "status": "pending"},
+    ]})
+    assert retry["status"] == "ok" and len(retry.get("checks_due") or []) == 1
+    again = tl2.apply({"action": "update", "items": [
+        {"title": "Scan", "status": "done"}, {"title": "Write", "status": "pending"},
+    ]})
+    assert again["status"] == "ok" and not again.get("checks_due")

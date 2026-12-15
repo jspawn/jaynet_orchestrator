@@ -97,16 +97,6 @@ def test_benchmark_rows_excluded_by_default_selectable_by_label(tmp_path):
     s.close()
 
 
-def test_legacy_rows_default_to_live_view(tmp_path):
-    # Rows recorded before the benchmark column existed migrate to 0 —
-    # they stay in the default live view.
-    s = EvalStore(tmp_path / "eval.db")
-    row = _rec(s, "t", _NOW, True, brain="v1-t0")      # no benchmark kw
-    assert row["benchmark"] == 0
-    assert s.kpis()["runs"] == 1
-    s.close()
-
-
 def test_run_case_variant_records_benchmark_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
     rt = _FakeRuntime(["hello", "hello"])
@@ -656,4 +646,53 @@ def test_deterministic_judge_off_excluded_from_avg_score_and_multi_brain(tmp_pat
     # results() supports multi-brain filter
     res = s.results(brain="occamy-a,occamy-b")
     assert len(res) == 4 and all(r["brain"] in {"occamy-a", "occamy-b"} for r in res)
+    s.close()
+
+
+def test_overview_pairs_within_window_and_label(tmp_path):
+    s = EvalStore(tmp_path / "eval.db")
+    _rec(s, "one", 1, True, brain="a")
+    _rec(s, "one", 2, False, brain="a")
+    _rec(s, "one", 3, True, brain="b")
+    for i in range(60):
+        _rec(s, "repeat", 3, i != 59, brain="a")
+    _rec(s, "repeat", 4, True, brain="a", status="invalid")
+    _rec(s, "repeat", 5, True, brain="a", benchmark=True)
+    extra = _rec(s, "repeat", 6, True, brain="a")
+    with s._lock, s._conn:
+        s._conn.execute("UPDATE results SET fallback='other' WHERE id=?", (extra["id"],))
+    live = s.overview(2)
+    assert live["excluded"] == 2
+    assert len(live["cases"]) == 3
+    pairs = [c for c in live["cases"] if c["previous"] is not None]
+    assert len(pairs) == 1
+    assert (pairs[0]["previous"], pairs[0]["latest"], pairs[0]["passes"]) == (1, 0, 59)
+    selected = s.overview(2, brain="a")["cases"]
+    assert len(selected) == 2
+    assert (selected[0]["previous"], selected[0]["latest"]) == (0, 1)
+    assert [r["ts"] for r in s.results(limit=3, live_only=True)] == [6, 4, 3]
+    assert s.overview(7) == {"cases": [], "excluded": 0}
+    assert s.trend("repeat", since_ts=4) == []
+    assert s.results(unlabelled=True) == []
+    live_cmp = s.compare(1, 3, 3, 6, live_only=True)
+    assert live_cmp[1]["a_runs"] == live_cmp[1]["b_runs"] == 60
+    assert s.compare(1, 3, 3, 6, brain=["a"])[1]["b_runs"] == 61
+    s.close()
+
+
+def test_resolution_time_uses_measured_valid_passes(tmp_path):
+    s = EvalStore(tmp_path / "eval.db")
+    _rec(s, "task", 1, True, elapsed=0, brain="a")
+    _rec(s, "task", 2, False, elapsed=90, brain="a")
+    _rec(s, "task", 3, True, elapsed=48, brain="a")
+    _rec(s, "task", 4, True, elapsed=36, brain="a")
+    _rec(s, "task", 5, True, elapsed=12, brain="a", status="invalid")
+    _rec(s, "task", 6, False, elapsed=5, brain="b")
+    _rec(s, "task", 7, True, elapsed=0, brain="b")
+    by_label = {c["brain"]: c for c in s.overview()["cases"]}
+    assert (by_label["a"]["previous_s"], by_label["a"]["latest_s"]) == (48, 36)
+    assert by_label["b"]["previous_s"] is by_label["b"]["latest_s"] is None
+    cells = s.compare_brains(["a", "b"])[0]["per_brain"]
+    assert cells["a"]["avg_resolution_s"] == 42
+    assert cells["b"]["avg_resolution_s"] is None
     s.close()

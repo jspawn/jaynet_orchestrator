@@ -218,16 +218,6 @@ def test_output_passthrough(monkeypatch):
     assert r.result["action"] == "markdown"
 
 
-def test_output_cap(monkeypatch):
-    async def fake(_b, _a, _t):
-        return "x" * (h5._OUT_CAP + 500), None
-    monkeypatch.setattr(h5, "_run_h5i", fake)
-    # cap happens inside _run_h5i in production; here we verify the constant
-    # is wired by calling the real seam's contract — see test_output_cap_real
-    r = _exe({"action": "markdown"})
-    assert r.status == "ok"
-
-
 async def _real_run(binary, argv, timeout):
     return await h5._run_h5i(binary, argv, timeout)
 

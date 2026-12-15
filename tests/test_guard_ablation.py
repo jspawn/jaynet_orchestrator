@@ -11,7 +11,7 @@ from conftest import run
 from runtime import eval_runner
 from runtime.eval_store import EvalStore
 from tests.test_eval_harness import _case, _FakeRuntime, _judge_ok
-from tests.test_loop_regressions import _final, _Registry, _runtime
+from tests.test_loop_regressions import _final, _Registry, _runtime, _tc
 
 
 def _events():
@@ -139,3 +139,74 @@ def test_deliverable_ablation_still_pins_the_answer():
     rt, _ = _runtime(_Registry([]), [_final("the pinned answer")])
     out = asyncio.run(rt.run("answer me", guards_off=["deliverable"]))
     assert out["status"] == "ok" and out["answer"] == "the pinned answer"
+
+
+# ---- guard_fired telemetry across all three guard phases ------------------
+
+def test_guard_fired_telemetry_all_three_phases(tmp_path):
+    import json
+
+    from runtime.tool_base import ToolResult
+    from tools.fs.ops import FsRead
+
+    def _collect():
+        ev = []
+
+        async def cap(e):
+            ev.append(e)
+        return ev, cap
+
+    def _fired(events, name):
+        return [e for e in events
+                if e["type"] == "guard_fired" and e["data"]["name"] == name]
+
+    # 1. pre_turn (stall_check)
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    rt, _ = _runtime(_Registry([], real={"fs.read": FsRead()}), [
+        _tc("fs.read", json.dumps({"path": "a.txt"})),
+        _tc("fs.read", json.dumps({"path": "b.txt"})),
+        _final("done"),
+    ])
+    ev1, cap1 = _collect()
+    assert asyncio.run(rt.run("inspect", work_root=str(tmp_path), on_event=cap1))["status"] == "ok"
+    f1 = _fired(ev1, "stall_check")
+    leg1 = [e for e in ev1 if e["type"] == "stall_check"]
+    assert len(f1) == 1 and len(leg1) == 1
+    assert f1[0]["data"] == {"name": "stall_check", "phase": "pre_turn", "turn": f1[0]["iteration"]}
+    assert ev1.index(leg1[0]) < ev1.index(f1[0])
+
+    # 2. post_tool (failure_streak)
+    class _CrashRun:
+        private = False
+        name = "code.run"
+        def needs_confirmation(self, args, ctx): return False
+        def to_openai_schema(self):
+            return {"type": "function", "function": {"name": self.name, "description": "", "parameters": {}}}
+        async def execute(self, args, ctx):
+            return ToolResult(status="ok", result={"ok": False, "exit_code": 1, "stderr": "boom"})
+
+    rt2, seen2 = _runtime(_Registry([], real={"code.run": _CrashRun()}), [
+        _tc("code.run", json.dumps({"command": "try 1"})),
+        _tc("code.run", json.dumps({"command": "try 2"})),
+        _tc("code.run", json.dumps({"command": "try 3"})),
+        _final("done"),
+    ])
+    ev2, cap2 = _collect()
+    assert asyncio.run(rt2.run("run it", work_root=str(tmp_path), on_event=cap2))["status"] == "ok"
+    f2 = _fired(ev2, "failure_streak")
+    assert len(f2) == 1
+    assert f2[0]["data"] == {"name": "failure_streak", "phase": "post_tool", "turn": f2[0]["iteration"]}
+    assert any("same error signature" in str(m.get("content"))
+               for msgs in seen2 for m in msgs if m.get("role") == "tool")
+
+    # 3. final_answer (empty)
+    rt3, _ = _runtime(_Registry([]), [_final(""), _final("done")])
+    ev3, cap3 = _collect()
+    out3 = asyncio.run(rt3.run("hi", on_event=cap3))
+    assert out3["status"] == "ok" and out3["answer"] == "done"
+    f3 = _fired(ev3, "empty")
+    leg3 = [e for e in ev3 if e["type"] == "empty_final"]
+    assert len(f3) == 1 and len(leg3) == 1
+    assert f3[0]["data"] == {"name": "empty", "phase": "final_answer", "turn": f3[0]["iteration"]}
+    assert ev3.index(leg3[0]) < ev3.index(f3[0])

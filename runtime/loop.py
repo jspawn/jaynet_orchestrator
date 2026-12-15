@@ -40,7 +40,7 @@ import yaml
 
 from runtime.env import env
 
-from . import brain_overlays, cloud_gate, protocol
+from . import brain_overlays, cloud_gate, eval_integrity, protocol
 from .budget import BudgetExceeded
 from .context_compaction import compact_messages as _compact_messages_detailed
 from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
@@ -1033,9 +1033,13 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         for plan in plans:
             tc = plan["tc"]; name = plan["name"]
             args = plan["args"]; result = plan["result"]
+            eval_integrity.mark_refusal(plan, result)
             plan["terminal_poll"] = _terminal_job_poll(name, result)
             await emit("tool_result", rs.budget.iterations, {
                 "tool": name,
+                **({"sub_run_id": str(result.result.get("sub_run_id") or "")}
+                   if name in ("specialist.delegate", "code.delegate")
+                   and isinstance(result.result, dict) else {}),
                 "args": args,
                 "status": result.status,
                 "error": result.error,
@@ -3486,6 +3490,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             return 180.0
 
     async def _execute_tool(self, name: str, args: dict, ctx: ToolContext) -> ToolResult:
+        if refusal := eval_integrity.before_call(name, args):
+            return refusal
         tool = self.registry.get(name)
         if tool is None:
             return ToolResult(status="error", result=None, tool_name=name,
@@ -3527,7 +3533,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             result.private = (result.status == "ok"
                               or result.result is not None
                               or bool(result.images))
-        return result
+        return eval_integrity.screen_result(name, result)
 
     def _is_cloud_call(self, name: str, args: dict,
                        config: dict | None = None) -> bool:

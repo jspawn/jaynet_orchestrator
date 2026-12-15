@@ -140,3 +140,37 @@ async def test_send_immediately_cancels_in_flight_prewarm(
         await client.post("/api/chat", json={"message": "please handle this task"})
         await asyncio.wait_for(cancelled.wait(), timeout=2)
     assert result["status"] == "started"
+
+
+@pytest.mark.asyncio
+async def test_prewarm_includes_owner_skills_and_instructions(
+        web_app, tmp_path, monkeypatch):
+    from runtime import paths
+    from runtime import prewarm as prewarm_mod
+    from runtime.skills import skills_cache_clear
+    from tools.skill.load import SkillLoad
+
+    monkeypatch.setattr(paths, "USER_CUSTOM_DIR", tmp_path / "user-custom")
+    sk_dir = tmp_path / "user-custom" / "alice" / "skills" / "my-special-skill"
+    sk_dir.mkdir(parents=True)
+    (sk_dir / "SKILL.md").write_text(
+        "---\nname: my-special-skill\ndescription: Custom Alice skill\n---\nAlways use Alice steps.\n",
+        encoding="utf-8",
+    )
+    skills_cache_clear()
+
+    app = web_app()
+    rt = app.state.runtime
+    rt.registry.register_instance(SkillLoad())
+    msgs, _ = await prewarm_mod.prepare_turn(
+        rt, model=rt.model, think=False, requested=None,
+        is_admin=False, disabled=set(),
+        owner="alice",
+        user_instructions={"about": "Embedded Rust engineer", "style": "ultra terse"},
+        project_instructions="Always follow MISRA guidelines",
+    )
+    sys_prompt = msgs[0]["content"]
+    assert "Embedded Rust engineer" in sys_prompt
+    assert "ultra terse" in sys_prompt
+    assert "Always follow MISRA guidelines" in sys_prompt
+    assert "my-special-skill" in sys_prompt

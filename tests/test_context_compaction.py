@@ -171,3 +171,57 @@ def test_image_elision_counts_serialized_character_savings():
     assert stats["saved_chars"] == before - after
     assert stats["estimated_saved_tokens"] == stats["saved_chars"] // 4
     assert messages[1]["content"][1] == image
+    assert compact_messages(messages, CFG)["compacted"] == 0   # idempotent
+
+
+# ---- salience pinning & context.stage -------------------------------------
+
+def test_salience_pin_protects_old_result_and_ignores_out_of_range():
+    from runtime.loop import _compact_messages
+
+    def _msgs():
+        m = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        for i in range(6):
+            m.append({"role": "assistant", "content": "", "tool_calls": []})
+            m.append({"role": "tool", "name": f"t{i}", "tool_call_id": str(i),
+                      "content": "A" * 5000})
+        return m
+
+    cfg = {"enabled": True, "max_result_chars": 2000, "keep_last": 2}
+    m = _msgs()
+    oldest = next(i for i, x in enumerate(m) if x["role"] == "tool")
+    _compact_messages(m, cfg, pinned={oldest})
+    assert '"__compacted__"' not in m[oldest]["content"]
+    assert len(m[oldest]["content"]) > 2000
+
+    m2 = _msgs()
+    assert _compact_messages(m2, cfg, pinned={999, -1}) > 0
+
+
+def test_context_stage_idempotent_and_validation(tmp_path):
+    from runtime.tool_base import ToolContext
+    from tools.agent.stage import ContextStage
+
+    ctx = ToolContext(request_id="t", budget=None, config={}, work_root=str(tmp_path))
+    tool = ContextStage()
+
+    r = asyncio.run(tool.execute({"text": "hello world", "name": "My Dump!"}, ctx))
+    assert r.status == "ok"
+    p = r.result["path"]
+    assert p.startswith(str(tmp_path)) and "/staged/" in p
+    assert p.endswith(".txt") and "My-Dump" in p
+    assert r.result["chars"] == 11 and "don't read it" in r.result["note"]
+    assert open(p).read() == "hello world"
+
+    a = asyncio.run(tool.execute({"text": "same"}, ctx))
+    b = asyncio.run(tool.execute({"text": "same"}, ctx))
+    c = asyncio.run(tool.execute({"text": "other"}, ctx))
+    assert a.result["path"] == b.result["path"] and c.result["path"] != a.result["path"]
+
+    assert asyncio.run(tool.execute({"text": "  "}, ctx)).status == "error"
+    big = asyncio.run(tool.execute({"text": "x" * 5_000_001}, ctx))
+    assert big.status == "error" and "too large" in big.error
+
+    no_ws = ToolContext(request_id="t", budget=None, config={"tools": {"fs": {}}})
+    err = asyncio.run(tool.execute({"text": "x"}, no_ws))
+    assert err.status == "error" and "workspace" in err.error

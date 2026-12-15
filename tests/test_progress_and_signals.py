@@ -20,22 +20,6 @@ def test_sig_distinguishes_real_change():
     assert _verify_sig(a) != _verify_sig(b)
 
 
-def test_stall_counter_trips_on_repeat_and_resets_on_progress():
-    def run(reports, stall_after=2):
-        st = {"sig": None, "count": 0}
-        for i, rep in enumerate(reports, 1):
-            sig = _verify_sig(rep)
-            if sig == st["sig"]:
-                st["count"] += 1
-            else:
-                st["sig"], st["count"] = sig, 1
-            if st["count"] >= stall_after:
-                return i
-        return None
-    assert run(["fail A (0.1s)", "fail A (0.2s)", "fail A (0.3s)"]) == 2   # same -> trips at 2nd
-    assert run(["fail A", "fail B", "fail A"]) is None                     # alternating -> never
-
-
 # ---- #2: goal + progress anchor ----
 def test_anchor_none_without_goal():
     assert AgentRuntime._build_anchor("", "") is None

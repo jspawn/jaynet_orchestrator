@@ -305,3 +305,36 @@ async def test_slash_chain_renders_clean_markdown(env_app, monkeypatch):
     assert "Rendered: Hi world" in out
     assert "echo-chain" in out
     assert "```json" not in out
+
+
+def test_user_library_concurrent_writes_and_corrupt_quarantine(tmp_path, monkeypatch):
+    import threading
+
+    from runtime import paths
+    from runtime import user_library as ulib
+
+    monkeypatch.setattr(paths, "USER_CUSTOM_DIR", tmp_path / "user-custom")
+
+    errors = []
+
+    def worker(i: int):
+        try:
+            ulib.save_prompt("alice", f"prompt-{i}", title=f"Prompt {i}", template=f"Body {i}")
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(ulib.list_prompts("alice")) == 10
+
+    # Corrupt file is quarantined rather than silently wiped
+    pfile = tmp_path / "user-custom" / "alice" / "prompts.json"
+    pfile.write_text("{not valid json!!!", encoding="utf-8")
+    assert ulib.list_prompts("alice") == []
+    quarantined = list(pfile.parent.glob("prompts.json.corrupt.*"))
+    assert len(quarantined) == 1
+    assert "{not valid json!!!" in quarantined[0].read_text(encoding="utf-8")

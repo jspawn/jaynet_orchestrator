@@ -92,6 +92,10 @@ def _wire(monkeypatch, tmp_path, *, vram_reads, mem_reads, probe="ok",
         monkeypatch.setattr(MM, "_probe", _p)
     monkeypatch.setattr(MM, "ServeStart", _FakeServe)
     _FakeServe.calls = []
+
+    async def _fast_sleep(_s):
+        return None
+    monkeypatch.setattr(MM.asyncio, "sleep", _fast_sleep)
     # No real /proc scan in tests — default: no pids found → the
     # MemAvailable delta fallback path (ram_source "memavailable-delta").
     monkeypatch.setattr(MM, "_server_pids_by_port", lambda port: [])
@@ -296,3 +300,54 @@ def test_measured_round_trips_export_import(tmp_path):
     jaypack.install_pack(data, roots=roots2)
     row = ps_mod.PresetStore(db2).get("demo")
     assert row["measured"] == measured
+
+
+def test_cancel_during_settling_and_baseline_failure_restore_evicted(monkeypatch, tmp_path):
+    ctx = _ctx(tmp_path)
+    calls, _ = _wire(monkeypatch, tmp_path, vram_reads=[], mem_reads=[])
+
+    async def cancel_sleep(_secs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(MM.asyncio, "sleep", cancel_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(MM.ModelMeasure().execute({"preset": "specialist"}, ctx))
+    assert calls["restore"] == [PLAN] and calls["stop_serve"] == []
+
+    # Baseline VRAM read failure still restores evicted models without stopping unstarted server
+    calls2, _ = _wire(monkeypatch, tmp_path, vram_reads=[], mem_reads=[])
+
+    async def boom_used(_ctx):
+        raise RuntimeError("rocm-smi failed")
+
+    monkeypatch.setattr(MM.ModelMeasure, "_used_map", staticmethod(boom_used))
+    res = asyncio.run(MM.ModelMeasure().execute({"preset": "specialist"}, ctx))
+    assert res.status == "error" and "rocm-smi failed" in (res.error or "")
+    assert calls2["restore"] == [PLAN] and calls2["stop_serve"] == []
+
+
+def test_cancel_during_probe_still_restores_even_when_shutdown_fails(monkeypatch, tmp_path):
+    ctx = _ctx(tmp_path)
+    order: list[str] = []
+    _wire(monkeypatch, tmp_path,
+          vram_reads=[[{"index": 0, "used_gib": 1.0}, {"index": 1, "used_gib": 0.5}]],
+          mem_reads=[64.0])
+
+    async def failing_stop(_ctx, _rec):
+        order.append("stop")
+        raise RuntimeError("stop failed")
+
+    async def rec_restore(_ctx, stopped):
+        order.append("restore")
+        assert stopped == PLAN
+        return ["restored"]
+
+    async def cancel_load(self, *args, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(MM.MC, "_stop_serve_record", failing_stop)
+    monkeypatch.setattr(MM.MC, "restore_evicted", rec_restore)
+    monkeypatch.setattr(MM.ModelMeasure, "_load_and_measure", cancel_load)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(MM.ModelMeasure().execute({"preset": "specialist"}, ctx))
+    assert order == ["stop", "restore"]

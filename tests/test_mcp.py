@@ -198,3 +198,70 @@ def test_sdk_broken_install_does_not_leak_raw_error(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", broken_mcp)
     with pytest.raises(client.McpError, match="failed to import"):
         client._sdk()
+
+
+@pytest.mark.asyncio
+async def test_personal_mcp_tool_and_cache_isolation(tmp_path, monkeypatch):
+    import types
+
+    from runtime import paths
+    from runtime import user_library as ulib
+    from runtime.tool_base import ToolContext
+    from tools.mcp import client as mcp_client
+    from tools.mcp.user_mcp import UserMcpCall, UserMcpList
+
+    monkeypatch.setattr(paths, "USER_CUSTOM_DIR", tmp_path / "user-custom")
+    mcp_client.reset_cache()
+
+    ulib.save_user_mcp("alice", "docs", url="https://alice.example.com/mcp")
+    ulib.save_user_mcp("bob", "docs", url="https://bob.example.com/mcp")
+
+    ctx_alice = ToolContext(request_id="a1", config={}, budget=None, owner="alice")
+    ctx_bob = ToolContext(request_id="b1", config={}, budget=None, owner="bob")
+
+    # Non-admin tool lists only owner's servers; call requires confirmation
+    assert UserMcpCall.requires_confirmation is True
+    listed = await UserMcpList().execute({}, ctx_alice)
+    assert listed.status == "ok"
+    assert [s["name"] for s in listed.result["servers"]] == ["docs"]
+    assert listed.result["servers"][0]["url"] == "https://alice.example.com/mcp"
+
+    # SSRF guard blocks private/loopback URLs if tampered on disk
+    ulib.save_user_mcp("alice", "local-bad", url="http://127.0.0.1:9999/mcp")
+    blocked = await UserMcpCall().execute(
+        {"server": "local-bad", "tool": "ping"}, ctx_alice)
+    assert blocked.status == "error"
+
+    # Cache keys include owner + URL so Alice & Bob never share cached tools
+    fetches = []
+
+    class _FakeSession:
+        def __init__(self, url: str):
+            self.url = url
+
+        async def list_tools(self):
+            fetches.append(self.url)
+            t = types.SimpleNamespace(
+                name=f"tool_from_{self.url}", description="", inputSchema={})
+            return types.SimpleNamespace(tools=[t])
+
+    async def fake_with_session(server_cfg, timeout, fn):
+        return await fn(_FakeSession(server_cfg["url"]))
+
+    async def allow_ssrf(_host):
+        return None
+
+    monkeypatch.setattr(mcp_client, "_with_session", fake_with_session)
+    monkeypatch.setattr("tools.mcp.user_mcp.ssrf_refusal", allow_ssrf)
+
+    la = await UserMcpList().execute({"server": "docs"}, ctx_alice)
+    lb = await UserMcpList().execute({"server": "docs"}, ctx_bob)
+    assert la.status == "ok" and lb.status == "ok"
+    assert la.result["tools"][0]["name"] == "tool_from_https://alice.example.com/mcp"
+    assert lb.result["tools"][0]["name"] == "tool_from_https://bob.example.com/mcp"
+    assert len(fetches) == 2
+
+    # Updating Alice's URL bypasses stale cache immediately
+    ulib.save_user_mcp("alice", "docs", url="https://alice-v2.example.com/mcp")
+    la2 = await UserMcpList().execute({"server": "docs"}, ctx_alice)
+    assert la2.result["tools"][0]["name"] == "tool_from_https://alice-v2.example.com/mcp"

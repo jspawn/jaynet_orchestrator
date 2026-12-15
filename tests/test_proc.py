@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 import time
 
 import pytest
@@ -252,3 +253,46 @@ def test_reap_uses_capped_stream_reader(monkeypatch):
     monkeypatch.setattr(P, "_read_capped", capped)
     run(P._reap(_Proc(), output_cap=10))
     assert caps == [10]
+
+
+@pytest.mark.asyncio
+async def test_communicate_capped_bounds_memory_and_kills_pgroup(tmp_path):
+    from runtime.proc import communicate_capped
+    from runtime.serving import pid_alive
+    p = await asyncio.create_subprocess_exec(
+        sys.executable, "-c",
+        "import sys; sys.stdout.write('A'*20000 + 'TAIL_MARKER\\n'); sys.stdout.flush()",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    out, err, timed_out = await communicate_capped(p, timeout=10, cap=2048)
+    assert not timed_out and b"[earlier output truncated" in out
+    assert len(out) <= 2048 + 128 and b"TAIL_MARKER" in out and err == b""
+
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    p2 = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        out2, _, timed_out2 = await communicate_capped(p2, timeout=0.6, cap=1024)
+        assert timed_out2 is True and out2 == b""
+        if pid_file.exists():
+            gc_pid = int(pid_file.read_text().strip())
+            for _ in range(20):
+                if not pid_alive(gc_pid):
+                    break
+                await asyncio.sleep(0.05)
+            assert not pid_alive(gc_pid)
+    finally:
+        try:
+            os.killpg(p2.pid, signal.SIGKILL)
+        except OSError:
+            pass

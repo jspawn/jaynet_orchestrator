@@ -45,21 +45,14 @@ def _serve(monkeypatch, html):
     monkeypatch.setattr(sf.WebFetch, "_fetch_direct", direct)
 
 
-def test_extract_main_text_drops_boilerplate():
-    text = sf.extract_main_text(_BOILER_HTML)
-    assert text is not None
-    assert "local models first" in text.lower()
-    for junk in ("cookie", "impressum", "Products"):
-        assert junk not in text
-
-
 def test_execute_prefers_trafilatura(monkeypatch, _no_ssrf):
     _serve(monkeypatch, _BOILER_HTML)
     res = _fetch(_BOILER_HTML)
     assert res.status == "ok"
     assert res.result["via"] == "trafilatura"
     assert "local models first" in res.result["content"].lower()
-    assert "cookie" not in res.result["content"]
+    for junk in ("cookie", "impressum", "Products"):
+        assert junk not in res.result["content"]
 
 
 def test_execute_falls_back_to_tagstrip(monkeypatch, _no_ssrf):

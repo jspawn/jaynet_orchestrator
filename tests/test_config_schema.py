@@ -229,3 +229,167 @@ async def test_admin_config_strengths_roundtrip(web_app, web_client):
         assert "zz-test" not in reg and "coding" in reg
         assert UserStore(app.state.runtime.config["web"]["users_db"]
                          ).get_config_overrides() == {}
+
+
+# ---- Config path portability & static container strip (Audit B3/C1) ---------
+
+def _path_cfg(**over):
+    base = {
+        "skills": {"dir": "skills"},
+        "trace": {"db_path": "trace.db"},
+        "web": {"chats_db": "chats.db", "uploads_dir": "uploads"},
+        "tools": {"code": {"python": ".venv/bin/python",
+                           "workdir": "code-sandbox"}},
+        "processes": {"brain": {"command": "scripts/start-model.sh brain"}},
+    }
+    base.update(over)
+    return base
+
+
+def _patch_roots(tmp_path, monkeypatch):
+    from runtime import paths
+    home, data = tmp_path / "home", tmp_path / "data"
+    monkeypatch.setattr(paths, "HOME", home)
+    monkeypatch.setattr(paths, "DATA", data)
+    return home, data
+
+
+def test_fallback_roots_use_checkout_and_user_home(monkeypatch, tmp_path):
+    import importlib.util
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("JAYNET_HOME", "ORCH_HOME", "JAYNET_DATA", "ORCH_DATA"):
+        monkeypatch.delenv(key, raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "_jaynet_paths_fallback", ROOT / "runtime" / "paths.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.HOME == ROOT
+    assert module.DATA == tmp_path / "jaynet-data"
+
+
+def test_relative_and_absolute_paths_resolve_against_roots(tmp_path, monkeypatch):
+    from runtime.config_loader import load_config, resolve_paths
+    home, data = _patch_roots(tmp_path, monkeypatch)
+    cfg = resolve_paths(_path_cfg())
+    assert cfg["skills"]["dir"] == str(home / "skills")
+    assert cfg["trace"]["db_path"] == str(data / "trace.db")
+    assert cfg["web"]["chats_db"] == str(data / "chats.db")
+    assert cfg["web"]["uploads_dir"] == str(data / "uploads")
+    assert cfg["tools"]["code"]["python"] == str(home / ".venv/bin/python")
+    assert cfg["tools"]["code"]["workdir"] == str(data / "code-sandbox")
+    assert cfg["processes"]["brain"]["command"] == f"{home}/scripts/start-model.sh brain"
+
+    abs_cfg = resolve_paths(_path_cfg(
+        skills={"dir": "/opt/skills"},
+        trace={"db_path": "/var/lib/jaynet/trace.db"},
+        processes={"brain": {"command": "/usr/local/bin/start.sh brain"}}))
+    assert abs_cfg["skills"]["dir"] == "/opt/skills"
+    assert abs_cfg["trace"]["db_path"] == "/var/lib/jaynet/trace.db"
+    assert abs_cfg["processes"]["brain"]["command"] == "/usr/local/bin/start.sh brain"
+
+    assert resolve_paths(None) is None and resolve_paths([]) == [] and resolve_paths({}) == {}
+    edge = resolve_paths({"skills": {}, "trace": {"db_path": None},
+                          "processes": {"x": {"command": "python -m app"},
+                                        "y": "not-a-dict", "z": {"restart": True}}})
+    assert edge["skills"] == {} and edge["trace"]["db_path"] is None
+    assert edge["processes"]["x"]["command"] == "python -m app"
+
+    p = tmp_path / "runtime.yaml"
+    p.write_text(yaml.safe_dump({
+        "models": {"presets_db": "presets.db"},
+        "tools": {"serve": {"dispatcher": "scripts/start-model.sh", "state_dir": "serve"},
+                  "test": {"project_root": "."}},
+    }))
+    loaded = load_config(p)
+    assert loaded["models"]["presets_db"] == str(data / "presets.db")
+    assert loaded["tools"]["serve"]["dispatcher"] == str(home / "scripts/start-model.sh")
+    assert loaded["tools"]["serve"]["state_dir"] == str(data / "serve")
+    assert loaded["tools"]["test"]["project_root"] == str(home)
+
+
+def test_shipped_config_resolves_to_absolute_paths():
+    from runtime import paths
+    from runtime.config_loader import load_config
+    cfg = load_config(ROOT / "config" / "runtime.yaml")
+    home, data = paths.HOME, paths.DATA
+    assert cfg["skills"]["dir"] == str(home / "skills")
+    assert cfg["chains"]["dir"] == str(home / "chains")
+    assert cfg["models"]["presets_db"] == str(data / "presets.db")
+    assert cfg["trace"]["db_path"] == str(data / "trace.db")
+    for key, rel in (("chats_db", "chats.db"), ("users_db", "users.db"),
+                     ("uploads_dir", "uploads"), ("outputs_dir", "outputs"),
+                     ("projects_dir", "projects"), ("chat_scratch_dir", "chat-scratch")):
+        assert cfg["web"][key] == str(data / rel), key
+    tools = cfg["tools"]
+    assert tools["ops"]["venv_bin"] == str(home / ".venv/bin")
+    assert tools["ops"]["project_root"] == str(home)
+    assert tools["code"]["python"] == str(home / ".venv/bin/python")
+    assert tools["code"]["workdir"] == str(data / "code-sandbox")
+    assert tools["schedule"]["store"] == str(data / "schedules.json")
+    assert tools["serve"]["state_dir"] == str(data / "serve")
+    assert tools["serve"]["dispatcher"] == str(home / "scripts/start-model.sh")
+    assert tools["serve"]["default_cwd"] == str(data / "work")
+    assert tools["rag"]["db_path"] == str(data / "rag.db")
+    assert tools["research"]["db_path"] == str(data / "research.db")
+    assert tools["test"]["python"] == str(home / ".venv/bin/python")
+    assert tools["test"]["project_root"] == str(home)
+    assert tools["test"]["workdir_root"] == str(data / "test-runs")
+    for entry in cfg["processes"].values():
+        assert entry["command"].startswith(str(home / "scripts") + "/")
+    assert cfg["tools"]["serve"]["env_setup"] == ""
+    assert cfg["models"]["binaries"] == {}
+
+
+def test_load_config_and_runtime_strip_static_container_binding(tmp_path, monkeypatch):
+    from runtime.config_loader import load_config
+    from runtime.loop import AgentRuntime
+    _patch_roots(tmp_path, monkeypatch)
+    f = tmp_path / "runtime.yaml"
+    f.write_text(
+        "tools:\n  code:\n    container: {id: evil, workdir: /app}\n"
+        "    timeout_s: 30\n", encoding="utf-8")
+    cfg = load_config(f)
+    assert "container" not in cfg["tools"]["code"]
+    assert cfg["tools"]["code"]["timeout_s"] == 30
+
+    config = tmp_path / "config" / "runtime.yaml"
+    config.parent.mkdir()
+    full = load_config(ROOT / "config" / "runtime.yaml")
+    full["tools"]["code"]["container"] = {"id": "yaml-evil"}
+    full["orchestrator"]["system_prompt"] = str(ROOT / "prompts" / "orchestrator-gate.md")
+    full["trace"]["db_path"] = str(tmp_path / "trace.db")
+    config.write_text(yaml.safe_dump(full))
+    runtime = AgentRuntime(config, config_overrides={
+        "tools.code.container": {"id": "admin-evil"}})
+    assert "container" not in runtime.config["tools"]["code"]
+
+
+# ---- Boot-time unknown top-level section warnings (runtime/config_check) --
+
+def test_config_check_shipped_and_typos(caplog):
+    import logging
+
+    from runtime.config_check import KNOWN_SECTIONS, warn_unknown_sections
+
+    logger = logging.getLogger("test.config_check")
+    cfg = yaml.safe_load((ROOT / "config" / "runtime.yaml").read_text())
+    assert set(cfg) <= KNOWN_SECTIONS
+    with caplog.at_level(logging.WARNING, logger="test.config_check"):
+        assert warn_unknown_sections(cfg, logger) == []
+        assert warn_unknown_sections(None, logger) == []
+        assert warn_unknown_sections([], logger) == []
+        assert warn_unknown_sections({}, logger) == []
+    assert not caplog.records
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="test.config_check"):
+        assert warn_unknown_sections({"orchestrator": {}, "proceses": {}}, logger) == ["proceses"]
+    msg = caplog.records[0].getMessage()
+    assert "unknown config section 'proceses'" in msg
+    assert "did you mean 'processes'?" in msg
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="test.config_check"):
+        assert warn_unknown_sections({"zzz_custom": {}}, logger) == ["zzz_custom"]
+    assert "did you mean" not in caplog.records[0].getMessage()

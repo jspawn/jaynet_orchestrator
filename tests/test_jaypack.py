@@ -320,3 +320,18 @@ def test_clash_then_overwrite(roots):
 def test_not_a_zip(roots):
     with pytest.raises(JaypackError, match="not a zip"):
         jaypack.inspect_pack(b"definitely not a zip")
+
+
+def test_jaypack_rejects_sibling_payload():
+    import io
+    import zipfile
+
+    import yaml
+    manifest = {"kind": "plugin", "name": "good", "version": "1"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("jaypack.yaml", yaml.safe_dump(manifest))
+        z.writestr("payload/good/plugin.yaml", "name: good\n")
+        z.writestr("payload/other/plugin.yaml", "name: other\n")
+    with pytest.raises(JaypackError, match="outside plugin 'good'"):
+        jaypack.inspect_pack(buf.getvalue())

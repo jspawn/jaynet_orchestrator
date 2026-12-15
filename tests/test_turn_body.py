@@ -163,3 +163,17 @@ def test_system_first_skips_empty_system_messages():
     assert b["messages"][0] == {"role": "system", "content": "base"}
     assert b["messages"][1] == {"role": "user", "content": "[System note]\nguard"}
     assert b["messages"][2] == {"role": "user", "content": "work"}
+
+
+def test_sampler_body_whitelist_and_empty_passthrough():
+    from runtime.loop import _sampler_body
+
+    assert _sampler_body(None) == {}
+    assert _sampler_body({}) == {}
+    assert _sampler_body({"temperature": 0.8, "top_p": 0.95, "top_k": None,
+                          "bogus": 1, "seed": 0}) == {
+        "temperature": 0.8, "top_p": 0.95, "seed": 0}
+    assert _sampler_body({"temperature": 0.2, "top_k": 40, "repeat_penalty": 1.1,
+                          "min_p": 0.05, "presence_penalty": 0.5}) == {
+        "temperature": 0.2, "top_k": 40, "repeat_penalty": 1.1,
+        "min_p": 0.05, "presence_penalty": 0.5}

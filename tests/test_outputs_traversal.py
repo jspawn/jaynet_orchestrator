@@ -232,3 +232,29 @@ async def test_delete_chat_cannot_delete_other_users_output(tmp_path, web_app, w
         r = await c.delete("/api/chats/c3")
     assert r.status_code == 200
     assert (outputs / rid).exists()            # victim's output untouched
+
+
+def test_deliver_skips_nested_symlink_escaping_source_root(tmp_path):
+    import os
+    import tarfile
+
+    from runtime.outputs import stage_and_bundle
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP-SECRET")
+    ws = tmp_path / "ws"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "sub" / "ok.txt").write_text("fine")
+    (ws / "inner.txt").write_text("x")
+    os.symlink(secret, ws / "sub" / "leak")
+    os.symlink("inner.txt", ws / "keeplink")
+    outputs = tmp_path / "outputs"
+    m = stage_and_bundle(outputs, "run1", None, [str(ws)], None, 10 * 1024 * 1024)
+    assert m["kind"] == "targz"
+    staged = outputs / "run1" / "files" / "ws"
+    assert (staged / "sub" / "ok.txt").read_text() == "fine"
+    assert not (staged / "sub" / "leak").exists()
+    assert (staged / "keeplink").is_symlink()
+    with tarfile.open(outputs / "run1" / "delivery.tar.gz") as tar:
+        blob = b"".join(tar.extractfile(mem).read()
+                        for mem in tar.getmembers() if mem.isfile())
+    assert b"TOP-SECRET" not in blob

@@ -26,6 +26,7 @@ import shutil
 from contextlib import suppress
 from urllib.parse import urljoin, urlparse
 
+from runtime import eval_integrity
 from tools.web.search_fetch import ssrf_refusal
 
 LOCK = asyncio.Lock()
@@ -146,8 +147,13 @@ async def install_ssrf_guard(context) -> None:
     Chromium's response stage. Non-http(s) URLs (about:blank, data:, blob:) have
     no network target and pass through.
     """
+    integrity = eval_integrity.ACTIVE.get()
+
     async def guard(route, request):
         url = request.url
+        if integrity and integrity.deny_url(url):
+            await route.abort()
+            return
         scheme = urlparse(url).scheme.lower()
         if scheme not in ("http", "https"):
             if scheme in ("data", "about", "blob"):
@@ -178,6 +184,7 @@ async def install_ssrf_guard(context) -> None:
 
 async def install_redirect_guard(page):
     """Validate redirects at Chromium's response stage; return an async cleanup."""
+    integrity = eval_integrity.ACTIVE.get()
     cdp = await page.context.new_cdp_session(page)
     pending: set[asyncio.Task] = set()
 
@@ -205,7 +212,8 @@ async def install_redirect_guard(page):
                 parsed = urlparse(target)
                 blocked = False
                 if parsed.scheme in ("http", "https"):
-                    blocked = not parsed.hostname or bool(await ssrf_refusal(parsed.hostname))
+                    blocked = (not parsed.hostname or bool(integrity and integrity.deny_url(target))
+                               or bool(await ssrf_refusal(parsed.hostname)))
                 elif parsed.scheme not in ("data", "about", "blob"):
                     blocked = True
                 if blocked:

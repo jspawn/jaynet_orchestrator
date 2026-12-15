@@ -552,3 +552,105 @@ def test_auto_delegate_non_jspace_unchanged(tmp_path, monkeypatch):
     reports = [m["content"] for turns in seen for m in turns
                if "Blocked-call streak" in (m.get("content") or "")]
     assert reports and "loop guard, not the brain" not in reports[-1]
+
+
+# ---- run.badge tool & badge-watch nudge (when gate ablated) ---------------
+
+def test_run_badge_sanitises_caps_and_reports_display(ctx):
+    from tools.agent.badge import RunBadge
+
+    events = []
+
+    async def emit(t, d):
+        events.append((t, d))
+
+    res = asyncio.run(RunBadge().execute(
+        {"label": "  j-space:   loop\nnow"}, ctx(emit=emit)))
+    assert res.status == "ok" and events == [("badge", {"label": "j-space: loop now"})]
+
+    res2 = asyncio.run(RunBadge().execute({"label": "x" * 80}, ctx(emit=emit)))
+    assert res2.status == "ok" and len(res2.result["label"]) == 40
+    asyncio.run(RunBadge().execute({"label": ""}, ctx(emit=emit)))
+    assert events[-1] == ("badge", {"label": ""})
+
+    res3 = asyncio.run(RunBadge().execute({"label": "j-space: full"}, ctx()))
+    assert res3.status == "ok" and res3.result == {"label": "j-space: full", "displayed": False}
+
+
+def test_j_space_skill_discoverable():
+    from pathlib import Path
+
+    from runtime.skills import load_skill
+
+    repo = Path(__file__).resolve().parent.parent
+    payload = load_skill(str(repo / "skills"), "j-space", custom_dir="/nonexistent")
+    assert payload is not None and payload["name"] == "j-space"
+    files = payload.get("files") or {}
+    assert any(p.endswith("modules/capacity.md") for p in files)
+    assert any(p.endswith("scripts/workspace-ledger.md") for p in files)
+
+
+def test_badge_watch_nudge_when_gate_ablated(tmp_path):
+    import json
+
+    from runtime.skills import skills_cache_clear
+    from tests.test_loop_regressions import _Registry as _LoopRegistry
+    from tests.test_loop_regressions import _runtime as _loop_runtime
+
+    skill_md = "---\nname: j-space\nrequires_badge: true\ndescription: test badge skill\n---\nBadge.\n"
+
+    class _ExecStub:
+        private = False
+        def __init__(self, name, read_only=False):
+            self.name = name
+            self.read_only = read_only
+        def needs_confirmation(self, args, ctx): return False
+        def to_openai_schema(self):
+            return {"type": "function", "function": {"name": self.name, "description": "", "parameters": {}}}
+        async def execute(self, args, ctx):
+            return ToolResult(status="ok", result={"ok": True})
+
+    def _run_watch(sub, script, md):
+        d = tmp_path / sub / "skills" / "j-space"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(md)
+        skills_cache_clear()
+        reg = _LoopRegistry([], real={
+            "skill.load": _ExecStub("skill.load", read_only=True),
+            "run.badge": _ExecStub("run.badge"),
+            "fs.write": _ExecStub("fs.write"),
+        })
+        rt, seen = _loop_runtime(reg, script)
+        rt.config["skills"] = {"dir": str(tmp_path / sub / "skills")}
+        return rt, seen
+
+    def _hints(seen):
+        return {m["content"] for msgs in seen for m in msgs
+                if m.get("role") == "tool" and isinstance(m.get("content"), str)
+                and "badge the run" in m["content"]}
+
+    rt, seen = _run_watch("unbadged", [
+        _tc("skill.load", json.dumps({"name": "j-space"})),
+        _tc("fs.write", json.dumps({"path": "a.py", "content": "x"})),
+        _tc("fs.write", json.dumps({"path": "b.py", "content": "y"})),
+        _final("done"),
+    ], skill_md)
+    out = asyncio.run(rt.run("use the j-space skill", guards_off=["jspace_badge_gate"]))
+    assert out["status"] == "ok" and len(_hints(seen)) == 1
+
+    rt2, seen2 = _run_watch("badged", [
+        _tc("skill.load", json.dumps({"name": "j-space"})),
+        _tc("run.badge", json.dumps({"label": "j-space: loop"})),
+        _tc("fs.write", json.dumps({"path": "a.py", "content": "x"})),
+        _final("done"),
+    ], skill_md)
+    assert asyncio.run(rt2.run("use the j-space skill"))["status"] == "ok"
+    assert _hints(seen2) == set()
+
+    rt3, seen3 = _run_watch("noflag", [
+        _tc("skill.load", json.dumps({"name": "j-space"})),
+        _tc("fs.write", json.dumps({"path": "a.py", "content": "x"})),
+        _final("done"),
+    ], skill_md.replace("requires_badge: true\n", ""))
+    assert asyncio.run(rt3.run("use the j-space skill"))["status"] == "ok"
+    assert _hints(seen3) == set()

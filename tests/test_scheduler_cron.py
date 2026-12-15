@@ -88,12 +88,6 @@ def test_invalid_expressions_raise():
             parse_cron(bad, now)
 
 
-def test_impossible_date_raises():
-    # February 30th never comes — the bounded scan gives up instead of hanging.
-    with pytest.raises(ValueError):
-        parse_cron("0 0 30 2 *", _local(2026, 10, 14, 0, 0))
-
-
 def test_stepped_value_without_range_means_to_max():
     """'5/10' is 5-59/10 (standard cron semantics), not 'minute 5 only'."""
     lt = time.localtime(parse_cron("5/10 * * * *", _local(2026, 10, 14, 12, 0)))

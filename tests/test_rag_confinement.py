@@ -74,3 +74,25 @@ def test_rag_index_dedup_skips_embed_and_storage(ctx, project, tmp_path, monkeyp
     # Same text into a DIFFERENT collection is not a duplicate.
     r3 = run(RagIndex().execute({"collection": "other", "path": "notes.txt"}, c))
     assert r3.status == "ok" and r3.result["chunks_indexed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rag_indexing_bounded_and_marks_truncated(tmp_path, monkeypatch):
+    from runtime.tool_base import ToolContext
+    from tools.rag import store as rag_store
+    big_txt = tmp_path / "giant.txt"
+    big_txt.write_text("word " * 1000, encoding="utf-8")
+    monkeypatch.setattr(rag_store, "_MAX_RAG_CHARS", 300)
+    monkeypatch.setattr(rag_store, "_MAX_RAG_CHUNKS", 5)
+
+    async def fake_embed(texts, _ctx):
+        return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    monkeypatch.setattr(rag_store, "_embed", fake_embed)
+    ctx = ToolContext(
+        request_id="rag1",
+        config={"tools": {"rag": {"db_path": str(tmp_path / "rag.db")}}},
+        budget=None, work_root=str(tmp_path), owner="alice",
+    )
+    res = await rag_store.RagIndex().execute({"collection": "docs", "path": "giant.txt"}, ctx)
+    assert res.status == "ok" and res.result["truncated"] is True and res.result["chunks_indexed"] <= 5

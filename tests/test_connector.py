@@ -194,3 +194,103 @@ def test_non_2xx_is_error(tmp_path, fake_http, monkeypatch):
     res = run(t.execute({"lat": 1, "lon": 2}, _ctx()))
     assert res.status == "error"
     assert "503" in res.error
+
+
+# ---- Path-param quoting and streaming byte cap (Audit S11) ------------------
+
+_GEO_DOC = {
+    "name": "custom.geo",
+    "base_url": "https://api.example.ch",
+    "request": {"method": "GET", "path": "/v1/city/{city}"},
+    "params": {"city": {"type": "string", "required": True}},
+}
+
+
+class _StreamResponse:
+    def __init__(self, status, chunks):
+        self.status_code = status
+        self._chunks = chunks
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        gen = getattr(self, "_gen", None)
+        if gen is not None:
+            await gen.aclose()
+        return False
+
+    def aiter_bytes(self):
+        async def gen():
+            for c in self._chunks:
+                yield c
+        self._gen = gen()
+        return self._gen
+
+
+class _StreamClient:
+    calls: list = []
+    next_status = 200
+    next_chunks: list = [b"BODY"]
+
+    def __init__(self, timeout=None):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def stream(self, method, url, **kw):
+        self.calls.append({"method": method, "url": url, **kw})
+        return _StreamResponse(self.next_status, self.next_chunks)
+
+
+@pytest.fixture
+def stream_http(monkeypatch):
+    _StreamClient.calls = []
+    _StreamClient.next_status = 200
+    _StreamClient.next_chunks = [b"BODY"]
+    monkeypatch.setattr("tools.connector.httpx.AsyncClient", _StreamClient)
+    return _StreamClient
+
+
+def test_path_param_is_url_quoted(tmp_path, stream_http):
+    _write(tmp_path, "geo", _GEO_DOC)
+    t = load_connectors(tmp_path)[0]
+    res = run(t.execute({"city": "a/b?x=1#f"}, _ctx()))
+    assert res.status == "ok"
+    assert stream_http.calls[0]["url"] == (
+        "https://api.example.ch/v1/city/a%2Fb%3Fx%3D1%23f")
+
+
+def test_query_params_pass_through_for_httpx_to_encode(tmp_path, stream_http):
+    doc = dict(_GEO_DOC, request={"method": "GET", "path": "/v1/search"},
+               params={"q": {"type": "string", "required": True}})
+    _write(tmp_path, "geo", doc)
+    t = load_connectors(tmp_path)[0]
+    res = run(t.execute({"q": "a&b=c"}, _ctx()))
+    assert res.status == "ok"
+    call = stream_http.calls[0]
+    assert call["url"] == "https://api.example.ch/v1/search"
+    assert call["params"] == {"q": "a&b=c"}
+
+
+def test_oversize_streamed_response_rejected_early(tmp_path, stream_http):
+    from tools.connector import _MAX_RESPONSE_BYTES
+    pulled = []
+
+    def big():
+        for i in range(4):
+            pulled.append(i)
+            yield b"x" * (4 * 1024 * 1024)
+
+    stream_http.next_chunks = big()
+    _write(tmp_path, "geo", _GEO_DOC)
+    t = load_connectors(tmp_path)[0]
+    res = run(t.execute({"city": "x"}, _ctx()))
+    assert res.status == "error" and "8 MB cap" in res.error
+    assert pulled == [0, 1, 2]
+    stream_http.next_chunks = [b"x" * _MAX_RESPONSE_BYTES]
+    assert run(t.execute({"city": "x"}, _ctx())).status == "ok"

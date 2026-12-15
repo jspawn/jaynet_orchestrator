@@ -36,6 +36,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 try:
@@ -151,6 +152,10 @@ _BINARY_RESPONSE_ERROR = (
     "use web.request(save_path=...) to download it "
     "(for PDFs, download with save_path and read with doc.read, or use browser.pdf)"
 )
+
+
+class _ExcludedSource(Exception):
+    """An evaluation tried to follow a redirect to benchmark material."""
 
 
 class BinaryResponse(Exception):
@@ -591,6 +596,8 @@ class WebFetch(Tool):
 
         try:
             html = await self._fetch_direct(url, timeout)
+        except _ExcludedSource:
+            return eval_integrity.refusal(self.name)
         except BinaryResponse as e:
             return ToolResult(status="error", result=None, error=str(e))
         except SsrfRefused as e:
@@ -651,6 +658,8 @@ class WebFetch(Tool):
         async with httpx.AsyncClient(
                 timeout=timeout, headers=fetch_headers_for(url)) as client:
             for _ in range(_MAX_REDIRECTS + 1):
+                if eval_integrity.excluded_url(url):
+                    raise _ExcludedSource
                 host = urlparse(url).hostname or ""
                 reason = await ssrf_refusal(host)
                 if reason:

@@ -278,14 +278,3 @@ def test_check_inherits_the_guard_and_documents_exec_work(ctx):
     r = run(CodeCheck().execute({"command": "python3 << 'EOF'\nx=1\nEOF",
                                  "language": "python"}, ctx()))
     assert r.status == "error" and "language=bash" in r.error
-
-
-def test_descriptions_tell_the_truth_about_python_cwd():
-    from tools.code.check import CodeCheck
-    # Live burn: './solution.json' FileNotFoundError — python snippets
-    # chdir to ORCH_EXEC_WORK, the descriptions used to claim cwd IS the
-    # project root for everything.
-    assert "ORCH_EXEC_WORK" in CodeRun.description
-    assert "absolute" in CodeRun.description.lower()
-    assert "ORCH_EXEC_WORK" in CodeCheck.description
-    assert "ABSOLUTE path" in CodeCheck.description

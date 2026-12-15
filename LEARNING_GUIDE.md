@@ -1187,5 +1187,5 @@ ablation says prove it.
 
 ---
 
-*Theory companion for JayNet v1.66.x. Operations live in [docs/](docs/);
+*Theory companion for JayNet v1.67.x. Operations live in [docs/](docs/);
 the product story in [README.md](README.md).*

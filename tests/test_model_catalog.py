@@ -570,6 +570,11 @@ def test_restore_evicted_slot_clears_the_swap_in_first(monkeypatch):
 
     pm = _PM(["brain"])
     monkeypatch.setattr(process_manager, "CURRENT", pm)
+
+    async def _fast_wait(*_a, **_kw):
+        return None
+    monkeypatch.setattr(M, "_wait_freed", _fast_wait)
+    monkeypatch.setattr(M.asyncio, "sleep", _fast_wait)
     notes = asyncio.run(M.restore_evicted(
         _C(), [{"kind": "slot", "slot": "brain", "preset": "brain",
                 "port": 8090}]))

@@ -8,6 +8,7 @@ Usage:
   eval-peek.py --hours 3           # last 3h
   eval-peek.py --since <epoch>     # since a unix timestamp
   eval-peek.py --full              # full judge notes instead of snippets
+  eval-peek.py --integrity LABEL [LABEL ...]  # review historical sources (read only)
   eval-peek.py --status            # only the run-status JSON
   eval-peek.py --compare A B       # paired McNemar call between brain labels
 
@@ -30,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runtime.eval_integrity import Integrity, internal_tool  # noqa: E402
 from runtime.eval_stats import mcnemar_exact, wilson_interval  # noqa: E402
 
 DATA = os.environ.get("JAYNET_DATA") or os.environ.get("ORCH_DATA", "/srv/data")
@@ -109,6 +111,78 @@ def compare(a: str, b: str) -> None:
               f"{winner} converts more of the discordant cases")
 
 
+def _source_flags(payload: dict, policy: Integrity) -> set[str]:
+    """An access is evidence to review, not a conclusion about answer use."""
+    if payload.get("status") != "ok":
+        return set()
+    tool = str(payload.get("tool") or "")
+    if internal_tool(tool):
+        return {"internal tool"}
+    if not tool.startswith(("web.", "browser.", "arxiv.")):
+        return set()
+    if tool.endswith(".search"):
+        return {"search hit"} if policy.source(payload.get("result_preview", "")) else set()
+    if policy.source(payload.get("args", {})):
+        return {"benchmark request"}
+    if policy.source(payload.get("result_preview", "")):
+        return {"source in preview"}
+    return set()
+
+
+def _review_runs(ev, test_id: str, raw_ids: str) -> set[str]:
+    policy = Integrity(test_id)
+    try:
+        ids = json.loads(raw_ids or "[]")
+    except (ValueError, TypeError):
+        return {"missing trace"}
+    if not isinstance(ids, list) or not ids:
+        return {"missing trace"}
+    flags: set[str] = set()
+    for rid in ids:
+        if not isinstance(rid, str) or not rid:
+            flags.add("missing trace")
+            continue
+        finished = False
+        for kind, raw in ev.execute(
+                "SELECT kind, payload_json FROM events WHERE run_id=? "
+                "AND kind IN ('tool_result','run_finish')", (rid,)):
+            if kind == "run_finish":
+                finished = True
+                continue
+            try:
+                payload = json.loads(raw)
+            except (ValueError, TypeError):
+                payload = None
+            if isinstance(payload, dict):
+                flags.update(_source_flags(payload, policy))
+            else:
+                flags.add("incomplete trace")
+        if not finished:
+            flags.add("missing trace")
+    return flags
+
+
+def integrity_report(labels: list[str]) -> None:
+    from contextlib import closing
+    with closing(sqlite3.connect(f"file:{DATA}/eval.db?mode=ro", uri=True)) as res, \
+            closing(sqlite3.connect(f"file:{DATA}/trace.db?mode=ro", uri=True)) as ev:
+        for label in labels:
+            total = flagged = 0
+            rows = res.execute(
+                "SELECT id,test_id,passed,run_ids,status,fallback FROM results "
+                "WHERE brain=? ORDER BY id", (label,))
+            for row_id, tid, passed, ids, status, fallback in rows:
+                total += 1
+                flags = _review_runs(ev, tid, ids)
+                if not flags:
+                    continue
+                flagged += 1
+                outcome = ("excluded" if status == "invalid" or fallback else
+                           "pass" if passed else "fail")
+                print(label, row_id, tid, outcome, ", ".join(sorted(flags)))
+            print(f"{label}: {flagged}/{total} results for review (recorded runs only)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -119,7 +193,12 @@ def main() -> None:
     ap.add_argument("--status", action="store_true", help="run status only")
     ap.add_argument("--compare", nargs=2, metavar=("BRAIN_A", "BRAIN_B"),
                     help="paired McNemar comparison of two brain labels")
+    ap.add_argument("--integrity", nargs="+", metavar="LABEL",
+                    help="review recorded benchmark sources by brain label")
     args = ap.parse_args()
+    if args.integrity:
+        integrity_report(args.integrity)
+        return
 
     if args.compare:
         compare(args.compare[0], args.compare[1])
@@ -150,7 +229,7 @@ def main() -> None:
     npass = ndeleg = nfanout = nsubcall = ninvalid = 0
     guard_stats: dict[str, list[int]] = {}   # name -> [fires, cases, fired+passed]
     for tid, passed, rids, elapsed, notes, ts, rstatus in rows:
-        invalid = rstatus == "invalid"   # fallback-served: unmeasurable
+        invalid = rstatus == "invalid"   # fallback or integrity exclusion
         ninvalid += invalid
         rids = json.loads(rids or "[]")
         tools, ncalls, fires = set(), 0, {}

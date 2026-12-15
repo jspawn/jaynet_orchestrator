@@ -3481,7 +3481,10 @@ judge_rubric: |
 `;
 async function loadEval(){
   _eval=await (await api("/api/admin/evals")).json();
-  renderEval(); loadEvalResults(); loadEvalProposals(); pollEvalStatus();
+  renderEval();
+  if($("#sub-studio-results").classList.contains("active")){ loadEvalStats(); loadEvalResults(); }
+  loadEvalProposals();
+  pollEvalStatus();
   loadEvalSchedules();
   evalHandover();
 }
@@ -3715,9 +3718,9 @@ function renderEvalStatus(d){
   $("#evRunLast").textContent=(!d.running&&d.last)
     ?((d.last.cancelled?"cancelled — ":"")+(d.last.benchmark
       ?("last benchmark: "+(d.last.suites||0)+" suites · "+(d.last.passed||0)+" passed · "+
-        (d.last.failed||0)+" failed · $"+(d.last.cost_usd||0).toFixed(4))
+        (d.last.failed||0)+" failed"+(d.last.invalid?(" · "+d.last.invalid+" invalid"):"")+" · $"+(d.last.cost_usd||0).toFixed(4))
       :("last suite: "+(d.last.ran||0)+" ran · "+(d.last.passed||0)+" passed · "+
-        (d.last.failed||0)+" failed"+(d.last.invalid?(" · "+d.last.invalid+" invalid (fallback)"):"")+" · $"+(d.last.cost_usd||0).toFixed(4)))):"";
+        (d.last.failed||0)+" failed"+(d.last.invalid?(" · "+d.last.invalid+" invalid"):"")+" · $"+(d.last.cost_usd||0).toFixed(4)))):"";
 }
 $("#evRunCancel").onclick=async()=>{
   const r=await api("/api/admin/evals/cancel",{method:"POST"});
@@ -3753,42 +3756,103 @@ async function pollEvalStatus(){
   }catch(e){ if(_evTimer){ clearInterval(_evTimer); _evTimer=null; } }
 }
 
-// -- results + trend --
+// -- matched results + on-demand history --
 function _evBrainParam(){ return _evBrains.join(","); }
+let _evCases=[], _evFocus=null, _evHistoryRequest=0, _evStatsRequest=0;
+function resolutionDelta(before,after){
+  const pct=Math.round(1000*(after-before)/before)/10;
+  return (pct>0?"+":"")+pct+"%";
+}
+function resolutionSeconds(s){
+  return s.toFixed(s<1?2:1)+"s";
+}
+function renderMatchedResults({cases,excluded}){
+  _evCases=cases;
+  const pairs=cases.filter(c=>c.previous!=null);
+  const timed=pairs.filter(c=>c.previous&&c.latest&&c.previous_s>0&&c.latest_s>0);
+  const mean=key=>timed.length?timed.reduce((sum,c)=>sum+c[key],0)/timed.length:null;
+  const before=mean("previous_s"), after=mean("latest_s");
+  const rate=field=>(100*pairs.filter(c=>c[field]).length/pairs.length).toFixed(1)+"%";
+  const cards=[
+    ["Matched pass rate",pairs.length?rate("previous")+" → "+rate("latest"):"—",
+      "Share passing on the previous and latest valid runs. Each case and brain pair counts once."],
+    ["Regressions",pairs.length?pairs.filter(c=>c.previous&&!c.latest).length:"—",
+      "Passed, then failed. Rerun these first."],
+    ["Recoveries",pairs.length?pairs.filter(c=>!c.previous&&c.latest).length:"—",
+      "Failed, then passed. Repeat to confirm the fix."],
+    ["Avg. time to resolution",timed.length?resolutionSeconds(before)+" → "+resolutionSeconds(after):"—",
+      timed.length?resolutionDelta(before,after)+" across "+timed.length+" timed "+(timed.length===1?"pair":"pairs")+
+        " passing both runs. Mean time includes judging.":"Needs two timed passes in a row for the same case and brain."]
+  ];
+  $("#evKpis").innerHTML=cards.map(([name,value,hint])=>
+    `<div class="stat"><div class="k">${name}</div><div class="v">${value}</div><div class="muted">${hint}</div></div>`).join("");
+  $("#evCoverage").textContent=pairs.length+" of "+cases.length+" case and brain pairs matched · "+
+    cases.reduce((sum,c)=>sum+c.runs,0)+" valid runs · "+excluded+" invalid or fallback runs excluded. "+
+    (pairs.length?"Single runs are listed below.":"Run the same case and brain twice in this window to compare.");
+  renderMatchedRows();
+}
+function renderMatchedRows(){
+  const q=$("#evCaseSearch").value.trim().toLowerCase(), filter=$("#evOutcome").value;
+  const rows=_evCases.filter(c=>{
+    if(!(c.test_id+" "+(c.brain||"")).toLowerCase().includes(q)) return false;
+    if(filter==="fail") return !c.latest;
+    if(filter==="regressed") return c.previous&&!c.latest;
+    if(filter==="recovered") return c.previous===0&&c.latest;
+    if(filter==="mixed") return c.passes>0&&c.passes<c.runs;
+    if(filter==="single") return c.runs===1;
+    return true;
+  });
+  const rank=c=>c.latest?2:c.previous?0:1;
+  rows.sort((a,b)=>rank(a)-rank(b));
+  const outcome=v=>v==null?"—":v?'<span style="color:var(--ok)">Pass</span>':'<span style="color:var(--err)">Fail</span>';
+  $("#evMatchedRows").innerHTML=rows.map((c,i)=>
+    '<tr><td><button data-history="'+i+'">'+esc(c.test_id)+'</button><small>'+esc(c.brain||"Unlabelled")+
+    "</small></td><td>"+outcome(c.previous)+" → "+outcome(c.latest)+"</td><td>"+c.passes+" / "+c.runs+
+    '</td><td class="muted">'+new Date(c.last_ts*1000).toLocaleString()+"</td></tr>"
+  ).join("")||'<tr><td colspan="4" class="muted">No matching valid results</td></tr>';
+  $("#evMatchedRows").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    _evFocus=rows[b.dataset.history];
+    const history=$("#evHistory");
+    if(history.open) loadEvalResults();
+    else history.open=true;
+    history.querySelector("summary").focus();
+    history.scrollIntoView({block:"center"});
+  });
+}
+$("#evCaseSearch").oninput=renderMatchedRows;
+$("#evOutcome").onchange=renderMatchedRows;
+$("#evHistoryClear").onclick=()=>{ _evFocus=null; loadEvalResults(); };
+$("#evHistory").ontoggle=loadEvalResults;
 async function loadEvalResults(){
-  const qs=new URLSearchParams();
-  if(_evSel) qs.set("test_id",_evSel);
-  qs.set("days",String(_evDays));
-  const bp=_evBrainParam();
+  const seq=++_evHistoryRequest;
+  if(_evFocus && _evBrains.length && !_evBrains.includes(_evFocus.brain)) _evFocus=null;
+  $("#evHistoryScope").textContent=_evFocus?" · "+_evFocus.test_id+" · "+(_evFocus.brain||"Unlabelled"):"";
+  $("#evHistoryClear").hidden=!_evFocus;
+  if(!$("#evHistory").open) return;
+  const qs=new URLSearchParams({days:String(_evDays)});
+  if(_evFocus) qs.set("test_id",_evFocus.test_id);
+  if(!_evBrains.length) qs.set("live_only","true");
+  const bp=_evFocus?_evFocus.brain:_evBrainParam();
   if(bp) qs.set("brain",bp);
-  const d=await (await api("/api/admin/evals/results?"+qs.toString())).json();
-  $("#evResultRows").innerHTML=(d.results||[]).map(r=>{
-    const det=(r.judge_model||"")==="none (judge: off)";
-    const sc=(r.score!=null&&!det)?Number(r.score).toFixed(1):"—";
-    return "<tr><td class='muted'>"+new Date(r.ts*1000).toLocaleString()+"</td>"+
-      "<td>"+esc(r.test_id)+"</td>"+
-      "<td class='muted' style='font-size:12px'>"+esc(r.brain||"—")+"</td>"+
-      "<td>"+(r.passed?"<span class='pill st up'>pass</span>":"<span class='pill st down'>fail</span>")+"</td>"+
-      "<td>"+sc+"</td>"+
-      "<td class='muted' style='font-size:12px'>"+esc(r.judge_model||"—")+"</td>"+
-      "<td class='muted' style='max-width:380px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' title='"+esc(r.judge_notes||"")+"'>"+esc((r.judge_notes||"").slice(0,120))+"</td>"+
-      "<td class='muted'>$"+(r.cost_usd||0).toFixed(4)+"</td></tr>";
-  }).join("") || '<tr><td colspan="8" class="muted">no results yet</td></tr>';
-  loadEvalTrend();
+  else if(_evFocus) qs.set("unlabelled","true");
+  const el=$("#evResultRows");
+  el.textContent="Loading…";
+  try{
+    const res=await api("/api/admin/evals/results?"+qs);
+    const d=await res.json();
+    if(seq!==_evHistoryRequest) return;
+    if(!res.ok){ el.textContent=studioDetail(d); return; }
+    el.innerHTML=d.results.map(r=>{
+      const excluded=r.status==="invalid"||r.fallback;
+      const score=r.score!=null&&r.judge_model!=="none (judge: off)"?" · score "+r.score.toFixed(1):"";
+      return "<details><summary>"+new Date(r.ts*1000).toLocaleString()+" · "+esc(r.test_id)+" · "+
+        esc(r.brain||"Unlabelled")+" · <b>"+(excluded?"Excluded":r.passed?"Pass":"Fail")+"</b></summary>"+
+        '<div class="muted">'+esc(r.status||"")+(r.fallback?" · "+esc(r.fallback):"")+" · "+
+        esc(r.judge_model||"No judge")+score+" · $"+(r.cost_usd||0).toFixed(4)+" · "+(r.elapsed_s||0).toFixed(1)+
+        "s · "+(r.tokens||0)+' tokens</div><div class="ev-notes">'+esc(r.judge_notes||"")+"</div></details>";
+    }).join("")||"No runs in this selection.";
+  }catch{ if(seq===_evHistoryRequest) el.textContent="Could not load run history."; }
 }
-async function loadEvalTrend(){
-  const el=$("#evTrend");
-  if(!_evSel){ el.textContent="select a case to see its pass-rate trend"; return; }
-  const bp=_evBrainParam();
-  const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(_evSel)+
-    (bp?"?brain="+encodeURIComponent(bp):""))).json();
-  const t=d.trend||[];
-  if(!t.length){ el.textContent="no runs recorded for '"+_evSel+"' yet"; return; }
-  const pass=t.filter(x=>x.passed).length;
-  el.innerHTML=esc(_evSel)+" · last "+t.length+" runs · "+Math.round(100*pass/t.length)+"% pass · "+
-    t.map(x=>x.passed?"<span style='color:var(--ok)'>✓</span>":"<span style='color:var(--err)'>✗</span>").join(" ");
-}
-$("#evRefreshResults").onclick=loadEvalResults;
 
 // -- proposals inbox --
 async function loadEvalProposals(){
@@ -4255,9 +4319,13 @@ document.querySelectorAll(".evBmArchived").forEach(cb=>cb.onchange=()=>{
   document.querySelectorAll(".evBmArchived").forEach(x=>x.checked=cb.checked);
   loadBenchCompare(); loadStrengthMatrix();
 });
+let _evBmSeq=0;
 async function loadBenchCompare(){
+  const seq=++_evBmSeq;
+  $("#evBmWinner").style.display=$("#evBmTable").style.display="none";
   const keep=[...$("#evBmPick").querySelectorAll("input:checked")].map(i=>i.value);
   const r=await api("/api/admin/evals/benchmark/brains"); const j=await r.json();
+  if(seq!==_evBmSeq) return;
   _bmCurrent=new Set(j.current_labels||[]);
   const pick=$("#evBmPick"); pick.innerHTML="";
   const all=j.brains||[];
@@ -4274,56 +4342,66 @@ async function loadBenchCompare(){
   const hidden=all.length-brains.length;
   if(hidden>0) pick.insertAdjacentHTML("beforeend",
     `<span class="muted" style="font-size:11px">(${hidden} archived hidden)</span>`);
+  await evBmCompare();
+}
+function matchedBenchmark(rows,sel){
+  const shared=rows.filter(row=>sel.every(b=>row.per_brain[b]?.runs>0));
+  const timed=shared.filter(row=>sel.every(b=>row.per_brain[b].avg_resolution_s>0));
+  const times=sel.map(b=>timed.length?
+    timed.reduce((sum,row)=>sum+row.per_brain[b].avg_resolution_s,0)/timed.length:null);
+  // Round to the displayed precision before deciding whether the lead is unique.
+  const rates=sel.map(b=>({b,pct:shared.length?
+    (100*shared.reduce((sum,row)=>sum+row.per_brain[b].pass_rate,0)/shared.length).toFixed(1):null}));
+  const ranked=[...rates].sort((a,b)=>b.pct-a.pct);
+  return {shared,rates,times,timedCount:timed.length,win:shared.length&&ranked[0].pct!==ranked[1].pct?ranked[0]:null};
 }
 async function evBmCompare(){
+  const seq=++_evBmSeq;
   const sel=[...$("#evBmPick").querySelectorAll("input:checked")].map(i=>i.value);
-  const tbl=$("#evBmTable"), empty=$("#evBmEmpty");
-  if(sel.length<2){ tbl.style.display="none";
-    empty.textContent=sel.length?"pick at least two variants":"";
-    return; }
-  const r=await api("/api/admin/evals/benchmark/compare?brains="+encodeURIComponent(sel.join(",")));
+  const tbl=$("#evBmTable"), empty=$("#evBmEmpty"), wdiv=$("#evBmWinner");
+  tbl.style.display=wdiv.style.display="none";
+  if(sel.length<2){ empty.textContent="Pick at least two variants."; return; }
+  empty.textContent="Comparing…";
+  const r=await api("/api/admin/evals/benchmark/compare?brains="+encodeURIComponent(sel.join(","))).catch(()=>null);
+  if(!r){ if(seq===_evBmSeq) empty.textContent="Could not load comparison."; return; }
   const j=await r.json().catch(()=>({}));
+  if(seq!==_evBmSeq) return;
   if(!r.ok){ empty.textContent=studioDetail(j); return; }
   const rows=j.cases||[];
+  const {shared,rates,times,timedCount,win}=matchedBenchmark(rows,sel);
+  empty.textContent=shared.length+" of "+rows.length+" cases shared across all selected labels. "+
+    (shared.length?"Each case counts once. The matched rate is the mean of the shared cases’ pass rates. "+
+      (win?"":"Tie at the displayed precision."):"Run the same cases on every variant to compare.");
+  if(!rows.length) return;
   $("#evBmHead").innerHTML="<th>Case</th>"+sel.map(b=>"<th>"+esc(b)+"</th>").join("");
-  const cell=c=>c?((c.pass_rate*100).toFixed(0)+"% · "+(c.avg_score==null?"–":c.avg_score.toFixed(1))+
-    '<br><span class="muted" style="font-size:11px">'+c.runs+" runs · $"+c.avg_cost_usd.toFixed(4)+
-    " · "+c.avg_elapsed_s.toFixed(0)+"s · "+(Math.round((c.avg_tokens||0)/100)/10)+"k tok · "+
-    Math.round((c.delegation_rate||0)*100)+"% deleg"+
+  const timeRow='<tr><td><b>Avg. time to resolution</b><br><small class="muted">'+timedCount+
+    (timedCount===1?" case":" cases")+' with timed passes for every variant</small></td>'+
+    times.map((t,i)=>t==null?"<td>—</td>":"<td><b>"+resolutionSeconds(t)+'</b> <small class="muted">'+
+      (i?resolutionDelta(times[0],t):"baseline")+"</small></td>").join("")+"</tr>";
+  if(timedCount) empty.textContent+=" Time averages successful runs per case, including judging. Changes are relative to the first column.";
+  const cell=c=>c?.runs?'<details><summary>'+(c.pass_rate*100).toFixed(1)+"% · "+c.runs+
+    (c.runs===1?" run":" runs")+'</summary><span class="muted">'+
+    (c.avg_score==null?"":"Score "+c.avg_score.toFixed(1)+" · ")+
+    "$"+c.avg_cost_usd.toFixed(4)+" · "+c.avg_elapsed_s.toFixed(1)+"s all runs · "+Math.round(c.avg_tokens||0)+" tokens · "+
+    Math.round((c.delegation_rate||0)*100)+"% delegated"+
     (c.avg_cache_hit_ratio==null?"":" · "+Math.round(c.avg_cache_hit_ratio*100)+"% cache")+
-    "</span>"):'<span class="muted">—</span>';
-  // overall row: mean pass rate / mean score over the cases each variant ran
-  const overalls=sel.map(b=>{
-    const cs=rows.map(r=>r.per_brain[b]).filter(Boolean);
-    if(!cs.length) return {b,pr:null,sc:null};
-    const scs=cs.filter(c=>c.avg_score!=null);
-    const chr=cs.filter(c=>c.avg_cache_hit_ratio!=null);
-    return {b, pr:cs.reduce((a,c)=>a+c.pass_rate,0)/cs.length,
-            sc:scs.length?scs.reduce((a,c)=>a+c.avg_score,0)/scs.length:null,
-            tok:cs.reduce((a,c)=>a+(c.avg_tokens||0),0)/cs.length,
-            deleg:cs.reduce((a,c)=>a+(c.delegation_rate||0),0)/cs.length,
-            cache:chr.length?chr.reduce((a,c)=>a+c.avg_cache_hit_ratio,0)/chr.length:null};
-  });
-  $("#evBmRows").innerHTML=rows.map(row=>"<tr><td>"+esc(row.test_id)+"</td>"+
-    sel.map(b=>"<td>"+cell(row.per_brain[b])+"</td>").join("")+"</tr>").join("");
-  $("#evBmRows").innerHTML+="<tr><td><b>overall</b></td>"+overalls.map(o=>
-    o.pr==null?"<td>—</td>":"<td><b>"+(o.pr*100).toFixed(0)+"% · "+
-    (o.sc==null?"–":o.sc.toFixed(1))+'</b><br><span class="muted" style="font-size:11px">'+
-    (Math.round(o.tok/100)/10)+"k tok · "+Math.round(o.deleg*100)+"% deleg"+
-    (o.cache==null?"":" · "+Math.round(o.cache*100)+"% cache")+"</span></td>").join("")+"</tr>";
-  // Benchmark-informed routing: crown the winner and offer a one-click
-  // slot assignment (human-gated — the shootout's point is picking a brain).
-  const win=overalls.filter(o=>o.pr!=null)
-    .sort((x,y)=>(y.pr-x.pr)||((y.sc||0)-(x.sc||0)))[0];
-  const wdiv=$("#evBmWinner");
-  if(!win||!rows.length){ wdiv.style.display="none"; }
-  else{
+    (c.avg_resolution_s>0?" · "+resolutionSeconds(c.avg_resolution_s)+" on passes":"")+"</span></details>":"—";
+  const included=new Set(shared);
+  const unmatched=rows.filter(row=>!included.has(row));
+  const renderRow=row=>"<tr><td>"+esc(row.test_id)+"</td>"+
+    sel.map(b=>"<td>"+cell(row.per_brain[b])+"</td>").join("")+"</tr>";
+  $("#evBmRows").innerHTML=(shared.length?"<tr><td><b>Matched pass rate</b></td>"+rates.map(o=>
+    "<td><b>"+o.pct+"%</b></td>").join("")+"</tr>"+timeRow:"")+shared.map(renderRow).join("")+
+    (unmatched.length?'<tr><td class="muted" colspan="'+(1+sel.length)+'">Excluded from comparison · missing runs</td></tr>'+
+      unmatched.map(renderRow).join(""):"");
+  tbl.style.display="";
+  if(win){
+    if(!_presets) _presets=await (await api("/api/admin/presets")).json();
+    if(seq!==_evBmSeq) return;
     wdiv.style.display="";
-    wdiv.innerHTML="★ <b>"+esc(win.b)+"</b> leads ("+(win.pr*100).toFixed(0)+"%"+
-      (win.sc!=null?" · "+win.sc.toFixed(1):"")+") — route it: preset "+
+    wdiv.innerHTML="<b>"+esc(win.b)+"</b> leads on shared cases ("+win.pct+"%) · preset "+
       '<select id="evBmWinPreset"></select> → slot <select id="evBmWinSlot"></select> '+
       '<button id="evBmWinApply">assign</button> <span class="note" id="evBmWinNote"></span>';
-    if(!_presets) _presets=await (await api("/api/admin/presets")).json();
     const ps=_presets.presets||[];
     // best-effort preselect: the preset whose litellm alias IS the winner label
     const match=ps.find(p=>p.alias===win.b);
@@ -4343,8 +4421,7 @@ async function evBmCompare(){
       if(r2.ok) _presets=await (await api("/api/admin/presets")).json();
     };
   }
-  empty.textContent=rows.length?"":"no recorded runs for the picked variants";
-  tbl.style.display=rows.length?"":"none";
+
 }
 $("#evBmRefresh").onclick=loadBenchCompare;
 async function loadStrengthMatrix(){
@@ -4453,7 +4530,6 @@ document.addEventListener("click",e=>{
   const wrap=$("#evBrainPicker"), menu=$("#evBrainMenu");
   if(wrap&&menu&&!menu.hidden&&!wrap.contains(e.target)) menu.hidden=true;
 });
-function evStatCard(k,v){return '<div class="stat"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>';}
 // Small inline-SVG line chart: values 0..100, null = gap. No libraries.
 function evSvgChart(width,height,labels,series){
   const pad=26,n=labels.length,w=width-pad-8,h=height-pad-14;
@@ -4479,17 +4555,86 @@ function evSvgChart(width,height,labels,series){
   });
   return s+"</svg>";
 }
+function renderDelegations(d){
+  const table=$("#evDelegationTable"), rows=$("#evDelegationRows");
+  table.hidden=!d.routes.length;
+  $("#evDelegationNote").textContent=d.delegated+" delegated runs out of "+d.runs+" valid · "+
+    d.unknown+" missing traces · "+d.controls+" brain-only controls. "+
+    (d.controls?"":"Select both benchmark labels to compare against brain only.");
+  const signed=value=>{
+    const rounded=Math.round(value*1000)/10;
+    return (rounded>0?"+":"")+rounded;
+  };
+  const change=(value,count,unit)=>{
+    if(value==null) return "—";
+    return signed(value)+unit+'<small>'+count+(count===1?" case":" cases")+"</small>";
+  };
+  rows.innerHTML=d.routes.map((r,i)=>{
+    const attempts=r.breakdown.length>1?r.breakdown.map(a=>esc(a.model)+" · "+esc(a.strength)+
+      " · "+a.completed+"/"+a.calls+" calls OK").join("<br>")+"<hr>":"";
+    const label=r.label&&r.label!==r.brain?"<small>"+esc(r.label)+"</small>":"";
+    const cases=r.cases.map(c=>esc(c.id)+" · "+c.passes+"/"+c.runs+" passed"+
+      (c.gain==null?"":" · "+signed(c.gain)+" pp vs brain only")).join("<br>");
+    return "<tr><td>"+esc(r.brain)+label+"</td><td>"+esc(r.specialist)+"<small>"+esc(r.strength)+
+      '</small></td><td><button aria-expanded="false" aria-controls="evRoute'+i+'">'+r.cases.length+
+      ' ▾</button><small>'+r.runs+(r.runs===1?" run":" runs")+"</small></td><td>"+r.completed+"/"+r.calls+
+      "</td><td>"+(100*r.pass_rate).toFixed(1)+"%</td><td>"+change(r.gain,r.matched," pp")+
+      "</td><td>"+change(r.time_change,r.timed,"%")+'</td></tr><tr hidden id="evRoute'+i+
+      '"><td colspan="7" class="ev-routes">'+attempts+cases+"</td></tr>";
+  }).join("");
+  rows.querySelectorAll("button").forEach(btn=>btn.onclick=()=>{
+    const row=document.getElementById(btn.getAttribute("aria-controls"));
+    row.hidden=!row.hidden;
+    btn.setAttribute("aria-expanded",String(!row.hidden));
+  });
+}
+async function loadDelegations(seq,bp){
+  $("#evDelegationTable").hidden=true;
+  $("#evDelegationNote").textContent="Checking delegation traces…";
+  const q=new URLSearchParams({days:String(_evDays)});
+  if(bp) q.set("brain",bp);
+  try{
+    const res=await api("/api/admin/evals/delegations?"+q);
+    if(!res.ok) throw new Error("delegations unavailable");
+    const data=await res.json();
+    if(seq===_evStatsRequest) renderDelegations(data);
+  }catch{
+    if(seq===_evStatsRequest) $("#evDelegationNote").textContent="Could not load delegation evidence. Try Refresh.";
+  }
+}
 async function loadEvalStats(){
-  const bp=_evBrainParam();
-  const d=await (await api("/api/admin/evals/stats?days="+_evDays+
-    (bp?"&brain="+encodeURIComponent(bp):""))).json();
+  const seq=++_evStatsRequest, bp=_evBrainParam();
+  if($("#sub-studio-details").classList.contains("active")) loadDelegations(seq,bp);
+  if($("#evCmpRows").dataset.brains!==bp){
+    $("#evCmpRows").replaceChildren();
+    $("#evCmpRows").dataset.brains=bp;
+  }
+  let d;
+  try{
+    const res=await api("/api/admin/evals/stats?days="+_evDays+(bp?"&brain="+encodeURIComponent(bp):""));
+    d=await res.json();
+    if(!res.ok || !d.overview) throw new Error("stats unavailable");
+  }catch{
+    if(seq!==_evStatsRequest) return;
+    _evCases=[];
+    renderMatchedRows();
+    $("#evKpis").replaceChildren();
+    $("#evCaseStatRows").replaceChildren();
+    $("#evStatsNote").textContent="";
+    $("#evCoverage").textContent="Could not load results. Try Refresh.";
+    return;
+  }
+  if(seq!==_evStatsRequest) return;
+  renderMatchedResults(d.overview);
   const k=d.kpis||{}, pcs=d.per_case||[];
   const jm=k.judge_models||[];
   const noteEl=$("#evStatsNote");
+  noteEl.title="";
   if(jm.length>1){
     noteEl.className="note";
     noteEl.style.color="var(--warn)";
-    noteEl.textContent="mixed judges: "+jm.join(", ")+" (0–10 scales may shift)";
+    noteEl.textContent="Mixed judges may affect results";
+    noteEl.title=jm.join(", ");
   }else if(jm.length===1){
     noteEl.className="note muted";
     noteEl.style.color="";
@@ -4499,23 +4644,6 @@ async function loadEvalStats(){
     noteEl.style.color="";
     noteEl.textContent="";
   }
-  const flaky=pcs.filter(c=>c.runs>1).sort((a,b)=>b.flakiness-a.flakiness)[0];
-  $("#evKpis").innerHTML=[
-    ["Pass rate",k.pass_rate!=null?Math.round(100*k.pass_rate)+"%":"—"],
-    ["Avg score (judged)",k.avg_score!=null?k.avg_score.toFixed(1):"—"],
-    ["Runs",k.runs||0],
-    ["Total cost","$"+(k.total_cost_usd||0).toFixed(4)],
-    ["Cost / pass",k.cost_per_pass!=null?"$"+k.cost_per_pass.toFixed(4):"—"],
-    ["Flakiest case",flaky?(esc(flaky.test_id)+" · "+Math.round(100*flaky.flakiness)+"%"):"—"],
-    ["Judge fallbacks",k.judge_fallbacks||0],
-    ["Crashes",k.crashes||0],
-  ].map(([a,b])=>evStatCard(a,b)).join("");
-  const days=(d.series||[]);
-  $("#evSeriesChart").innerHTML=days.length
-    ?evSvgChart(720,180,days.map(x=>x.day),[
-      {color:"var(--ok)",values:days.map(x=>x.pass_rate!=null?100*x.pass_rate:null)},
-      {color:"var(--warn)",values:days.map(x=>x.avg_score!=null?10*x.avg_score:null)}])
-    :'<span class="muted" style="font-size:12px">no runs in this window</span>';
   $("#evCaseStatRows").innerHTML=pcs.map(c=>
     "<tr data-evstat='"+esc(c.test_id)+"' style='cursor:pointer'>"+
     "<td><b>"+esc(c.test_id)+"</b></td>"+
@@ -4536,8 +4664,8 @@ async function toggleCaseStatTrend(tr){
   if(next&&next.classList.contains("ev-stat-detail")){ next.remove(); return; }   // collapse
   document.querySelectorAll(".ev-stat-detail").forEach(x=>x.remove());
   const bp=_evBrainParam();
-  const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(id)+
-    (bp?"?brain="+encodeURIComponent(bp):""))).json();
+  const d=await (await api("/api/admin/evals/trend/"+encodeURIComponent(id)+"?days="+_evDays+
+    (bp?"&brain="+encodeURIComponent(bp):""))).json();
   const t=d.trend||[];
   const row=document.createElement("tr");
   row.className="ev-stat-detail";
@@ -4565,8 +4693,11 @@ $("#evCmpGo").onclick=async()=>{
   const aF=$("#evCmpAFrom").value,aT=$("#evCmpATo").value,bF=$("#evCmpBFrom").value,bT=$("#evCmpBTo").value;
   if(!aF||!aT||!bF||!bT){ note($("#evCmpNote"),"fill all four dates",false); return; }
   const q=new URLSearchParams({a_from:aF,a_to:aT,b_from:bF,b_to:bT});
+  const bp=_evBrainParam();
+  if(bp) q.set("brain",bp); else q.set("live_only","true");
   const r=await api("/api/admin/evals/compare?"+q);
   const j=await r.json().catch(()=>({}));
+  if(bp!==_evBrainParam()) return;
   if(!r.ok){ note($("#evCmpNote"),typeof j.detail==="string"?j.detail:"error",false); return; }
   const pct=v=>v==null?"—":Math.round(100*v)+"%";
   $("#evCmpRows").innerHTML=(j.cases||[]).map(c=>

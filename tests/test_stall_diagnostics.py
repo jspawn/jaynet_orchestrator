@@ -323,3 +323,45 @@ def test_assumption_check_once_and_ablation(tmp_path):
         checks = [e for e in events if e["type"] == "assumption_check"]
         assert len(checks) == int(not off)
         assert out["answer"] == ("I used up to 2 steps." if off else "Exactly two steps.")
+
+
+def test_research_synthesis_nudge_fires_once_and_respects_skips():
+    from types import SimpleNamespace
+
+    from runtime.budget import Budget
+    from runtime.run_state import RunState
+    from runtime.turn_guards import ResearchSynthesisGuard, ToolCallView
+
+    def _mk_state():
+        return RunState(budget=Budget(
+            max_iterations=10, max_wall_clock_s=0.0,
+            max_cost_usd=0.0, max_total_tokens=0))
+
+    def _mk_guard(available=True):
+        registry = SimpleNamespace(get=lambda name: object() if available else None)
+        tctx = SimpleNamespace(
+            lg_cfg={"research_delegate_after": 2}, depth=0,
+            runtime=SimpleNamespace(registry=registry))
+        return ResearchSynthesisGuard(tctx)
+
+    call = ToolCallView(name="web.search", args={},
+                        result=ToolResult(status="ok", result={}))
+
+    rs = _mk_state()
+    rs.web_calls = 2
+    guard = _mk_guard()
+    hint = asyncio.run(guard.check(rs, call))
+    assert "specialist.delegate(strength='research')" in hint
+    assert "Include the gathered evidence" in hint
+    assert "do not restart the research from scratch" in hint
+    rs.web_calls = 3
+    assert asyncio.run(guard.check(rs, call)) is None
+
+    rs_del = _mk_state()
+    rs_del.web_calls = 2
+    rs_del.delegated = True
+    assert asyncio.run(_mk_guard().check(rs_del, call)) is None
+
+    rs_unavail = _mk_state()
+    rs_unavail.web_calls = 2
+    assert asyncio.run(_mk_guard(available=False).check(rs_unavail, call)) is None

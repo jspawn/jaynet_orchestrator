@@ -5,6 +5,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).parents[1] / "scripts" / "saber-serve.sh"
 
 
@@ -159,168 +161,73 @@ def test_saber_container_runtime_remains_explicit_fallback(tmp_path):
     assert "native:" not in calls
 
 
-def test_saber_flashnext_uses_native_launcher_without_27b_tp_args(tmp_path):
+@pytest.mark.parametrize("model,launcher,extra_args", [
+    ("flashnext", "serve_flashnext_native.sh", ["--fn-vision", "lazy"]),
+    ("inkling", "serve_inkling_native.sh", ["--ink-prefix-cache", "2"]),
+    ("occamy", "serve_occamy_native.sh", ["--spec-depth", "1"]),
+    ("ripple", "ripple_serve_native.sh", ["--max-rows", "64"]),
+    ("kolibri", "kolibri_serve_native.sh", ["--max-rows", "16"]),
+    ("daisyrose", "serve_daisyrose_native.sh", ["--engine-budget-mib", "30500"]),
+    ("qwen4", "serve_qwen4_native.sh", ["--no-capture"]),
+])
+def test_saber_model_uses_native_launcher_without_27b_tp_args(
+        tmp_path, model, launcher, extra_args):
     repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "serve_flashnext_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
+    native = repo / "tools" / launcher
+    native.write_text(f"""#!/usr/bin/env bash
+HOST=${{HOST:-127.0.0.1}}
 set -u
-printf 'flashnext:%s\\n' "$*" >> "$FAKE_LOG"
+printf '{model}:%s\\n' "$*" >> "$FAKE_LOG"
 """)
     native.chmod(0o755)
     env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "flashnext",
+    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": model,
                 "HIP_DEVICES": "0,1"})
     result = subprocess.run(
-        [str(SCRIPT), "--fn-vision", "lazy"], env=env,
+        [str(SCRIPT), *extra_args], env=env,
         capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
-    assert "flashnext:--no-build --fn-vision lazy" in log.read_text()
+    expected = f"{model}:--no-build {' '.join(extra_args)}"
+    assert expected in log.read_text()
     assert "--tp" not in log.read_text()
 
 
-def test_saber_inkling_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "serve_inkling_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'inkling:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "inkling",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--ink-prefix-cache", "2"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "inkling:--no-build --ink-prefix-cache 2" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_saber_occamy_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "serve_occamy_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'occamy:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "occamy",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--spec-depth", "1"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "occamy:--no-build --spec-depth 1" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_saber_ripple_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "ripple_serve_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'ripple:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "ripple",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--max-rows", "64"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "ripple:--no-build --max-rows 64" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_saber_kolibri_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "kolibri_serve_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'kolibri:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "kolibri",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--max-rows", "16"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "kolibri:--no-build --max-rows 16" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_saber_daisyrose_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "serve_daisyrose_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'daisyrose:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "daisyrose",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--engine-budget-mib", "30500"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "daisyrose:--no-build --engine-budget-mib 30500" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_saber_qwen4_uses_native_launcher_without_27b_tp_args(tmp_path):
-    repo, bindir = _fake_native(tmp_path)
-    native = repo / "tools" / "serve_qwen4_native.sh"
-    native.write_text("""#!/usr/bin/env bash
-HOST=${HOST:-127.0.0.1}
-set -u
-printf 'qwen4:%s\\n' "$*" >> "$FAKE_LOG"
-""")
-    native.chmod(0o755)
-    env, log = _env(tmp_path, repo, bindir)
-    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "qwen4",
-                "HIP_DEVICES": "0,1"})
-    result = subprocess.run(
-        [str(SCRIPT), "--no-capture"], env=env,
-        capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "qwen4:--no-build --no-capture" in log.read_text()
-    assert "--tp" not in log.read_text()
-
-
-def test_build_tools_default_native_and_keep_container_fallback():
-    build = (Path(__file__).parents[1] / "scripts" / "build_tools.sh").read_text()
-    assert 'local mode="${SABER_BUILD:-native}"' in build
-    assert "SABER_BUILD=container" in build
-    assert "cargo build --release -p saber-cli" in build
-    assert 'export SABER_RUNTIME="${mode}"' in build
-
-
-def test_native_compatibility_wrappers_delegate_to_unified_checkout():
+@pytest.mark.parametrize("wrapper,launcher", [
+    ("saber-27b-native.sh", "serve_27b_native.sh"),
+    ("saber-flashnext-native.sh", "serve_flashnext_native.sh"),
+    ("saber-inkling-native.sh", "serve_inkling_native.sh"),
+    ("saber-daisyrose-native.sh", "serve_daisyrose_native.sh"),
+    ("saber-ripple-native.sh", "ripple_serve_native.sh"),
+    ("saber-kolibri-native.sh", "kolibri_serve_native.sh"),
+    ("saber-occamy-native.sh", "serve_occamy_native.sh"),
+    ("saber-qwen4-native.sh", "serve_qwen4_native.sh"),
+])
+def test_native_compatibility_wrappers_delegate_to_unified_checkout(
+        tmp_path, wrapper, launcher):
     root = Path(__file__).parents[1]
-    mapping = {
-        "saber-27b-native.sh": "serve_27b_native.sh",
-        "saber-flashnext-native.sh": "serve_flashnext_native.sh",
-        "saber-inkling-native.sh": "serve_inkling_native.sh",
-        "saber-daisyrose-native.sh": "serve_daisyrose_native.sh",
-        "saber-ripple-native.sh": "ripple_serve_native.sh",
-        "saber-kolibri-native.sh": "kolibri_serve_native.sh",
-        "saber-occamy-native.sh": "serve_occamy_native.sh",
-        "saber-qwen4-native.sh": "serve_qwen4_native.sh",
-    }
-    for script, launcher in mapping.items():
-        text = (root / "scripts" / script).read_text()
-        assert "SABER_REPO:-/srv/saber-jaynet-dev" in text
-        assert f'LAUNCHER="$REPO/tools/{launcher}"' in text
-        assert 'exec "$LAUNCHER" "$@"' in text
+    repo = tmp_path / "repo"
+    tools = repo / "tools"
+    tools.mkdir(parents=True)
+    log = tmp_path / "argv.log"
+    target = tools / launcher
+    target.write_text(f"""#!/usr/bin/env bash
+printf 'repo=%s args=%s\\n' "${{SABER_REPO:-}}" "$*" > {log}
+""")
+    target.chmod(0o755)
+    env = os.environ.copy()
+    env["SABER_REPO"] = str(repo)
+    script = root / "scripts" / wrapper
+    result = subprocess.run([str(script), "--no-build", "--flag", "1"],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert log.read_text() == f"repo={repo} args=--no-build --flag 1\n"
+
+
+def test_occamy_wrapper_names_a_missing_unified_launcher(tmp_path):
+    script = Path(__file__).parents[1] / "scripts" / "saber-occamy-native.sh"
+    env = os.environ.copy()
+    env["SABER_REPO"] = str(tmp_path)
+    result = subprocess.run([str(script), "--no-build"], env=env,
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1
+    assert "serve_occamy_native.sh" in result.stderr

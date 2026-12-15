@@ -706,3 +706,11 @@ def test_config_check_timeout_never_unbounded():
     assert cfg["check_timeout_s"] == 120.0
     cfg = goals_mod.config(_JudgeRuntime({"check_timeout_s": 30}, []))
     assert cfg["check_timeout_s"] == 30.0
+
+
+@pytest.mark.asyncio
+async def test_goal_checks_current_role():
+    from types import SimpleNamespace
+    deps = SimpleNamespace(users={"alice": {"is_admin": False}})
+    ok, message = await goals_mod._run_check(deps, {"check": "true"}, "alice", {})
+    assert not ok and "administrator" in message

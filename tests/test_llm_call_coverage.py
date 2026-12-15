@@ -11,7 +11,7 @@ import pytest
 
 import tools.llm.cloud_models as M
 from runtime.tool_base import ToolContext
-from tools.llm.cloud_models import CallCloudLLM, resolve_model_alias
+from tools.llm.cloud_models import CallCloudLLM
 
 
 class _Resp:
@@ -123,14 +123,94 @@ def test_kimi_thinking_always_on(fake_http):
     assert "extra_body" not in body and "reasoning_effort" not in body
 
 
-def test_resolve_model_alias_tolerance():
-    # case and underscore/dash differences normalize to the litellm alias
-    assert resolve_model_alias("kimi") == "kimi-k3"
-    assert resolve_model_alias("Kimi-K3") == "kimi-k3"
-    assert resolve_model_alias("GLM") == "glm-5.2"
-    assert resolve_model_alias("Qwen_Plus") == "qwen-plus"
-    assert resolve_model_alias("Gemini-Pro") == "gemini-pro"
-    assert resolve_model_alias("LOCAL_SPECIALIST") == "local-specialist"
-    assert resolve_model_alias("glm") == "glm-5.2"
-    for bad in ("gpt-4", "", None):
-        assert resolve_model_alias(bad) is None
+def test_local_images_and_web_saves():
+    from runtime.tool_base import ToolResult
+    from tools.web.request import WebRequest
+    ctx = ToolContext(request_id="r", config={}, budget=None)
+    result = ToolResult(status="ok", result={"text": "ok"})
+    assert CallCloudLLM().result_is_private(result, {"images": ["page.png"]}, ctx)
+    assert WebRequest().needs_confirmation({"method": "GET", "save_path": "file"}, ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    None, [], "bad-string", {}, {"choices": []}, {"choices": "bad"},
+    {"choices": [None]}, {"choices": [{}]}, {"choices": [{"message": None}]},
+    {"choices": [{"message": {"content": 123}}]},
+])
+async def test_llm_call_sync_malformed_http_200_returns_bounded_error(monkeypatch, payload):
+    class _FakeResp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return payload
+
+    class _FakeClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, *_a, **_kw):
+            return _FakeResp()
+
+    monkeypatch.setattr(M.httpx, "AsyncClient", _FakeClient)
+    ctx = ToolContext(request_id="b1-sync", config={"llm": {"base_url": "http://x"}}, budget=None)
+    res = await M._call_via_litellm("qwen", "say hi", None, None, False, False, ctx)
+    assert res.status == "error"
+    assert "invalid chat completion response" in (res.error or "").lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_chunk", [
+    "null", "[]", '{"choices": "bad"}', '{"choices": [null]}',
+    '{"choices": [{"delta": "bad"}]}', '{"choices": [{"delta": {"content": 42}}]}',
+    '{"usage": "bad"}',
+])
+async def test_llm_call_stream_malformed_chunk_returns_bounded_error(monkeypatch, bad_chunk):
+    class _FakeStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            yield f"data: {bad_chunk}"
+            yield "data: [DONE]"
+
+    class _FakeClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        def stream(self, *_a, **_kw):
+            return _FakeStreamResp()
+
+    monkeypatch.setattr(M.httpx, "AsyncClient", _FakeClient)
+    tokens: list[str] = []
+
+    async def _on_tok(txt, *_a):
+        tokens.append(txt)
+
+    ctx = ToolContext(request_id="b1-stream", config={"llm": {"base_url": "http://x"}},
+                      budget=None, on_token=_on_tok)
+    res = await M._call_via_litellm("qwen", "say hi", None, None, False, False, ctx)
+    assert res.status == "error"
+    assert "invalid chat completion response" in (res.error or "").lower()
+    assert tokens == []

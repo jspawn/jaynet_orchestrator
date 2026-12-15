@@ -219,14 +219,13 @@ def test_pid_start_time_reads_proc_and_is_stable():
 def test_stop_server_real_exec_process_e2e(tmp_path):
     """No fakes: bash run.sh that `exec sleep`s — the exact live shape where
     the marker-only guard failed. pid_start identity must stop it."""
+    import subprocess
     d = tmp_path / "dolphin"
     d.mkdir()
     (d / "run.sh").write_text("#!/usr/bin/env bash\nexec sleep 600\n")
-    pid = os.fork()
-    if pid == 0:                          # child: own session, like launch_server
-        os.setsid()
-        os.execvp("bash", ["bash", str(d / "run.sh")])
-        os._exit(1)
+    proc = subprocess.Popen(["bash", str(d / "run.sh")],
+                            start_new_session=True)
+    pid = proc.pid
     time.sleep(0.2)                       # let the exec land (cmdline changes)
     for _ in range(20):                   # loaded CI: poll instead of one shot
         if "run.sh" not in serving.pid_cmdline(pid):
@@ -237,9 +236,7 @@ def test_stop_server_real_exec_process_e2e(tmp_path):
              "pid_start": serving.pid_start_time(pid)}
     try:
         assert serving.stop_server(entry, grace_s=3) is True
-        deadline = time.time() + 3
-        while serving.pid_alive(pid) and time.time() < deadline:
-            time.sleep(0.1)
+        proc.wait(timeout=3)
         assert not serving.pid_alive(pid)
     finally:
         try:
@@ -247,8 +244,8 @@ def test_stop_server_real_exec_process_e2e(tmp_path):
         except OSError:
             pass
         try:
-            os.waitpid(pid, os.WNOHANG)
-        except OSError:
+            proc.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
 
@@ -305,3 +302,51 @@ def test_cancel_grace_loop_does_not_block_the_event_loop(tmp_path, monkeypatch):
     assert ran_during_grace, "cancel blocked the event loop during the grace wait"
     assert r.status == "ok" and r.result["signal"] == "SIGKILL"  # lingering -> escalate
     assert sent == [signal.SIGTERM, signal.SIGKILL]
+
+
+def test_stop_server_kills_surviving_grandchild_pgroup(tmp_path):
+    import subprocess
+    import sys
+    import threading
+
+    gc_pid_file = tmp_path / "gc.pid"
+    leader_script = (
+        "import signal, subprocess, sys, time\n"
+        "gc_code = 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'\n"
+        "gc = subprocess.Popen([sys.executable, '-c', gc_code])\n"
+        f"open({str(gc_pid_file)!r}, 'w').write(str(gc.pid))\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        "while True: time.sleep(0.1)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", leader_script],
+        start_new_session=True,
+    )
+    try:
+        for _ in range(40):
+            if gc_pid_file.exists() and gc_pid_file.read_text().strip():
+                break
+            time.sleep(0.05)
+        gc_pid = int(gc_pid_file.read_text().strip())
+
+        entry = {
+            "pid": proc.pid,
+            "pid_start": serving.pid_start_time(proc.pid),
+            "log_dir": str(tmp_path),
+        }
+        # Reap leader in background so pid_alive(leader) goes False right after SIGTERM
+        reaper = threading.Thread(target=proc.wait, daemon=True)
+        reaper.start()
+        assert serving.stop_server(entry, grace_s=0.6) is True
+        reaper.join(timeout=2.0)
+
+        for _ in range(20):
+            if not serving.pid_alive(gc_pid):
+                break
+            time.sleep(0.05)
+        assert not serving.pid_alive(gc_pid)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass

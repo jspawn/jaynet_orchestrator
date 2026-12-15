@@ -10,6 +10,8 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+
 import tools.code.run as EX
 from runtime.budget import Budget
 from runtime.subcall import SubcallServer
@@ -315,3 +317,31 @@ def test_sweep_removes_only_stale_sockets(monkeypatch, tmp_path):
         assert Path(live_path).exists()
     finally:
         srv.close()
+
+
+@pytest.mark.asyncio
+async def test_parallel_subcall_grants_wait_for_one_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from runtime.loop import _subcall_grant_provider
+    started = []
+    rs = SimpleNamespace(subcall_server=None)
+
+    class Server:
+        def __init__(self, runtime):
+            self.ready = False
+
+        async def start(self):
+            started.append(self)
+            await asyncio.sleep(0)
+            self.ready = True
+
+        def mint_grant(self):
+            assert self.ready
+            return object()
+
+    monkeypatch.setattr("runtime.subcall.SubcallServer", Server)
+    provider = _subcall_grant_provider(None, rs)
+    first, second = await asyncio.gather(provider({}), provider({}))
+    assert first is not second
+    assert started == [rs.subcall_server]

@@ -1014,6 +1014,7 @@ async def test_benchmark_run_endpoint(evalapp, web_client, monkeypatch):
             ("brainA-t0", "local-orchestrator"),
             ("brainA-t0", "local-orchestrator"),
             ("brainA-t07", "local-orchestrator")]
+        assert len({v["_benchmark_id"] for v in seen}) == 1
         assert seen[0]["sampling"] == {"temperature": 0, "seed": 42}
         # harness carried through; the default for an unset variant is full
         assert [v["harness"] for v in seen] == ["brain", "brain", "full"]
@@ -1745,3 +1746,15 @@ async def test_sequential_experiment_overlay_accept(evalapp, web_client):
     assert active["experiment_id"] == "hx-seq"
     assert active["overlay"]["prompt_addition"] == "verify first"
     assert active["overlay"]["config"] == {"architect.threshold": 2}
+
+
+@pytest.mark.asyncio
+async def test_eval_delegation_endpoint(evalapp, web_client):
+    app, *_ = evalapp
+    async with web_client(app) as c:
+        url = "/api/admin/evals/delegations"
+        response = await c.get(url, params={"days": 0, "brain": "a,b"})
+        assert response.status_code == 200
+        assert response.json()["routes"] == []
+        assert (await c.get(url, params={"days": -1})).status_code == 400
+        assert (await c.get(url, params={"brain": "bad label"})).status_code == 400

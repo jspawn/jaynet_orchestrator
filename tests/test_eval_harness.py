@@ -2496,3 +2496,126 @@ def test_run_case_auto_grades_actual_or_unknown_availability(
     assert row2["check_failures"] == [
         "expected tool 'fs.write' was never called"]
     store2.close()
+
+
+def test_transcript_blob_empty_and_capped_valid_json():
+    from runtime.eval_store import _transcript_blob
+    assert _transcript_blob([]) == "[]"
+    blob = _transcript_blob([{"answer": "x" * 50000, "tools": [{"name": "fs.read"}]}])
+    assert len(blob) <= 20000
+    parsed = json.loads(blob)
+    assert isinstance(parsed, list) and parsed
+
+
+def test_checker_interpreter_isolated(tmp_path):
+    from runtime.eval_runner import _run_checker
+    assert not _run_checker("import sys; assert sys.flags.isolated", tmp_path, [])
+
+
+# ---- backend recovery grace window & run-local model allowlist ------------
+
+@pytest.mark.asyncio
+async def test_backend_recovered_probe_contract():
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from runtime.eval_runner import _backend_recovered
+
+    def _free_port() -> int:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    class _Ok(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+        def log_message(self, *a):
+            pass
+
+    port = _free_port()
+    srv = HTTPServer(("127.0.0.1", port), _Ok)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert await _backend_recovered(
+            {"orchestrator": {"litellm_base": f"http://127.0.0.1:{port}"}},
+            attempts=1, delay_s=0) is True
+    finally:
+        srv.shutdown()
+
+    assert await _backend_recovered(
+        {"orchestrator": {"litellm_base": f"http://127.0.0.1:{_free_port()}"}},
+        attempts=2, delay_s=0) is False
+    assert await _backend_recovered({}, attempts=1, delay_s=0) is False
+
+
+def test_eval_model_allowlist_aliases_routes_tools_and_fallbacks(monkeypatch):
+    import copy
+
+    from runtime.preset_store import alias_allowed, preset_allowed
+    from runtime.tool_base import ToolContext
+    from tools.llm.cloud_models import _call_via_litellm
+    from tools.model import catalog
+    from tools.model.catalog import ModelUse
+
+    base_cfg = {
+        "models": {
+            "slots": {"brain": "brain", "specialist": "coder"},
+            "presets": {
+                "brain": {"alias": "local-orchestrator", "port": 8090, "gpu": "0,1",
+                          "strengths": ["reasoning"]},
+                "coder": {"alias": "local-specialist", "port": 8080, "gpu": "0,1",
+                          "strengths": ["coding"]},
+                "other": {"alias": "local-other", "port": 8081, "gpu": "1",
+                          "strengths": ["security"]},
+            },
+        }
+    }
+
+    assert preset_allowed(base_cfg, "anything") is True
+    assert alias_allowed(base_cfg, "local-specialist") is True
+    assert alias_allowed(base_cfg, "glm-5.2") is True
+
+    brain_only = copy.deepcopy(base_cfg)
+    brain_only["models"]["allowed_presets"] = ["brain"]
+    assert preset_allowed(brain_only, "brain") is True and preset_allowed(brain_only, "coder") is False
+    assert alias_allowed(brain_only, "local-orchestrator") is True and alias_allowed(brain_only, None) is True
+    assert alias_allowed(brain_only, "local-specialist") is False and alias_allowed(brain_only, "glm-5.2") is False
+
+    async def fake_live_slot(config, gpu=None, slot="specialist"):
+        return {"preset": "coder", "alias": "local-specialist",
+                "serving": "coder", "strengths": ["coding"]}
+
+    monkeypatch.setattr(catalog, "live_slot", fake_live_slot)
+    assert run(catalog.strength_route(base_cfg, "coding")) == {
+        "mode": "live", "alias": "local-specialist"}
+    assert run(catalog.strength_route(brain_only, "coding")) == {}
+    assert catalog.tagged_presets(brain_only, "security") == []
+
+    ctx = ToolContext(request_id="r", config=brain_only, budget=object())
+    r_use = run(ModelUse().execute({"preset": "coder"}, ctx))
+    assert r_use.status == "error" and "allowed_presets" in r_use.error
+    r_llm = run(_call_via_litellm("local-specialist", "task", None, None, False, None, ctx))
+    assert r_llm.status == "error" and "allowed_presets" in r_llm.error
+
+    fb_cfg = copy.deepcopy(base_cfg)
+    fb_cfg["models"]["presets"]["turbo"] = {
+        "alias": "local-specialist", "port": 8082, "strengths": ["coding"]}
+    fb_cfg["models"]["allowed_presets"] = ["coder", "brain"]
+
+    async def fake_multi_slot(config, gpu=None, slot="specialist"):
+        return {
+            "specialist": {"preset": "coder", "alias": "local-specialist",
+                           "serving": "coder", "strengths": ["coding"]},
+            "specialist2": {"preset": "turbo", "alias": "local-specialist2",
+                            "serving": "turbo", "strengths": ["coding"]},
+            "brain": {"preset": "brain", "alias": "local-orchestrator",
+                      "serving": "brain", "strengths": ["reasoning"]},
+        }.get(slot)
+
+    monkeypatch.setattr(catalog, "live_slot", fake_multi_slot)
+    assert run(catalog.live_strength_fallbacks(fb_cfg, "coding", "local-specialist")) == [
+        "local-preset-brain"]

@@ -7,35 +7,43 @@ import sqlite3
 import threading
 import time
 
+import pytest
+
 from runtime.cloud_store import CloudStore
 from runtime.eval_store import EvalStore
 from runtime.preset_store import PresetStore
 
 
-def _pragma(db, name):
-    return sqlite3.connect(db).execute(f"PRAGMA {name}").fetchone()[0]
+def _pragma(conn, name):
+    return conn.execute(f"PRAGMA {name}").fetchone()[0]
 
 
 def test_eval_store_wal_and_busy_timeout(tmp_path):
     db = tmp_path / "eval.db"
     store = EvalStore(db)
-    store.close()
-    assert str(_pragma(db, "journal_mode")).lower() == "wal"
-    assert int(_pragma(db, "busy_timeout")) > 0
+    try:
+        assert str(_pragma(store._conn, "journal_mode")).lower() == "wal"
+        assert int(_pragma(store._conn, "busy_timeout")) >= 10000
+    finally:
+        store.close()
 
 
 def test_preset_store_wal_and_busy_timeout(tmp_path):
     db = tmp_path / "presets.db"
-    PresetStore(str(db)).ensure()
-    assert str(_pragma(db, "journal_mode")).lower() == "wal"
-    assert int(_pragma(db, "busy_timeout")) > 0
+    store = PresetStore(str(db))
+    store.ensure()
+    with store._conn() as conn:
+        assert str(_pragma(conn, "journal_mode")).lower() == "wal"
+        assert int(_pragma(conn, "busy_timeout")) >= 10000
 
 
 def test_cloud_store_wal_and_busy_timeout(tmp_path):
     db = tmp_path / "presets.db"
-    CloudStore(str(db)).ensure()
-    assert str(_pragma(db, "journal_mode")).lower() == "wal"
-    assert int(_pragma(db, "busy_timeout")) > 0
+    store = CloudStore(str(db))
+    store.ensure()
+    with store._conn() as conn:
+        assert str(_pragma(conn, "journal_mode")).lower() == "wal"
+        assert int(_pragma(conn, "busy_timeout")) >= 10000
 
 
 def test_eval_store_shared_process_lock(tmp_path):
@@ -76,3 +84,31 @@ def test_eval_write_survives_concurrent_reader(tmp_path):
     t.join()
     store.close()
     assert not errors
+
+
+@pytest.mark.parametrize("cls,module", [
+    ("UserStore", "web.auth"),
+    ("ChatStore", "web.store"),
+    ("FlagStore", "web.store"),
+    ("ReportStore", "web.store"),
+    ("ScheduleRunStore", "web.store"),
+])
+def test_private_store_setup_runs_once_per_instance(cls, module, tmp_path, monkeypatch):
+    import importlib
+    mod = importlib.import_module(module)
+    store_cls = getattr(mod, cls)
+    calls = []
+    monkeypatch.setattr(f"{module}.ensure_private_store", lambda path: calls.append(path))
+    monkeypatch.setenv("JAYNET_ADMIN_PASSWORD", "pw")
+    instance = store_cls(str(tmp_path / f"{cls}.db"))
+    assert len(calls) == 1
+    with instance._conn() as conn:
+        conn.execute("SELECT 1").fetchone()
+    assert len(calls) == 1
+
+
+def test_users_get_includes_session_epoch(tmp_path, monkeypatch):
+    from web.auth import UserStore
+    monkeypatch.setenv("JAYNET_ADMIN_PASSWORD", "pw")
+    users = UserStore(str(tmp_path / "users.db"))
+    assert users.get("admin")["session_epoch"] == users.session_epoch("admin")

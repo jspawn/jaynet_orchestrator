@@ -422,3 +422,76 @@ def test_aclose_closes_and_clears_shared_client():
     asyncio.run(rt.aclose())
     assert client.closed is True
     assert rt._http is None
+
+
+def test_keyless_and_keyed_auth_headers(monkeypatch):
+    client = ModelClientMixin.__new__(ModelClientMixin)
+    monkeypatch.delenv("LITELLM_MASTER_KEY", raising=False)
+    assert "Authorization" not in client._auth_headers()
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "")
+    assert "Authorization" not in client._auth_headers()
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "sk-test")
+    assert client._auth_headers() == {"Authorization": "Bearer sk-test"}
+
+
+# ---- per-backend model-call concurrency gate (_model_sem) -----------------
+
+def _max_model_concurrency(cfg, calls):
+    import collections
+
+    from runtime.loop import _NULL_ASYNC_CTX, AgentRuntime
+
+    class _Stub:
+        _model_sem = AgentRuntime._model_sem
+
+        def __init__(self, c):
+            self._local_concurrency = dict(c)
+            self._model_sems = {}
+
+    s = _Stub(cfg)
+    cur = collections.Counter()
+    peak = collections.Counter()
+
+    async def one(model, bucket):
+        guard = s._model_sem(model) or _NULL_ASYNC_CTX
+        async with guard:
+            cur[bucket] += 1
+            peak[bucket] = max(peak[bucket], cur[bucket])
+            await asyncio.sleep(0.02)
+            cur[bucket] -= 1
+
+    async def go():
+        await asyncio.gather(*[one(m, b) for m, b in calls])
+
+    asyncio.run(go())
+    return peak, s
+
+
+def test_model_concurrency_gate():
+    peak, s = _max_model_concurrency(
+        {"local-orchestrator": 1, "local-specialist": 2},
+        [("local-orchestrator", "brain")] * 3,
+    )
+    a = s._model_sem("local-orchestrator")
+    assert a is not None and s._model_sem("local-orchestrator") is a
+    assert s._model_sem("local-specialist") is not a
+    assert s._model_sem("claude-sonnet") is None
+    assert peak["brain"] == 1
+
+    overlap, _ = _max_model_concurrency(
+        {"local-orchestrator": 1, "local-specialist": 1},
+        [("local-orchestrator", "all"), ("local-specialist", "all")],
+    )
+    assert overlap["all"] == 2
+
+    cloud, _ = _max_model_concurrency(
+        {"local-orchestrator": 1, "local-specialist": 1},
+        [("claude-sonnet", "cloud")] * 4,
+    )
+    assert cloud["cloud"] == 4
+
+    two_slots, _ = _max_model_concurrency(
+        {"local-specialist": 2},
+        [("local-specialist", "c")] * 5,
+    )
+    assert two_slots["c"] == 2

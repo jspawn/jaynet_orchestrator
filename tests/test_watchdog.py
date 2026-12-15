@@ -203,7 +203,12 @@ async def test_healthy_run_gets_no_report(web_app, web_client, monkeypatch):
     app.state.runtime.run = fake_run
 
     async with web_client(app) as c:
-        await c.post("/api/chat", json={"message": "all good"})
+        r = await c.post("/api/chat", json={"message": "all good"})
+        assert r.status_code == 200
+        # Wait for the background run task to settle rather than burning 2.5s.
         for _ in range(50):
-            await asyncio.sleep(0.05)
+            if not getattr(app.state, "tasks", None):
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
         assert app.state.reports.list() == []

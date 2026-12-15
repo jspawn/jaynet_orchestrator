@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.67.0 — 2026-12-15
+
+- **Eval integrity.** Eval runs restrict access to prior results and known
+  benchmark answer sources. Exposed runs are marked invalid and excluded
+  from quality comparisons.
+- **Matched results.** Admin compares each case and brain's two latest valid
+  outcomes and shows regressions, recoveries and time to resolution.
+  Benchmark comparisons give each shared case equal weight.
+- **Delegation effectiveness.** Result Details separates specialist call
+  completion from final task success. Compare pass rates and elapsed time
+  against matched brain-only controls within the same benchmark. New eval
+  results retain routing evidence after trace expiry.
+- **Test suite.** Related tests are grouped by subsystem, with updated
+  contributor documentation and regression coverage for eval reporting.
+
 ## 1.66.1 — 2026-12-15
 
 - **Answer-only requests.** JayNet checks the raw reply for extra prose,

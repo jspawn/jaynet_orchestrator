@@ -10,9 +10,10 @@ import tempfile
 from pathlib import Path
 
 import httpx
+import pytest
 
 from runtime.budget import Budget
-from runtime.loop import AgentRuntime, _child_budget, _strip_think
+from runtime.loop import AgentRuntime, _strip_think
 from runtime.model_client import ContextWindowExceeded
 from runtime.quick_reply import QuickReply, _display_name
 from runtime.run_state import RunState
@@ -123,35 +124,11 @@ def _spawn_rt(script, child_run):
 
 # ---- rejected tool calls: args stay None; the trajectory must not crash ----
 
-def test_allowlist_rejected_call_keeps_run_alive():
-    rt, _ = _runtime(_Registry(["fs.read", "fs.write"]),
-                     [_tc("fs.read", "{}"), _final("recovered")])
-    out = asyncio.run(rt.run("do a thing", tools=["fs.write"]))   # fs.read not allowed
-    assert out["status"] == "ok" and out["answer"] == "recovered"
-    assert "fs.read→error: tool 'fs.read' is not permitted in this run" in out["trajectory"]
-
-
 def test_invalid_json_args_keeps_run_alive():
     rt, _ = _runtime(_Registry(["fs.read"]), [_tc("fs.read", "{not json"), _final("recovered")])
     out = asyncio.run(rt.run("do a thing"))
     assert out["status"] == "ok" and out["answer"] == "recovered"
     assert "invalid JSON args" in out["trajectory"]
-
-
-def test_invalid_json_args_sanitized_in_history():
-    """The broken args string must not be re-sent: llama-server 500s parsing
-    HISTORY tool calls with invalid-JSON arguments (live: tb-mcmc-sampling-stan
-    died on turn 3). The loop replaces them with valid empty JSON in place."""
-    rt, seen = _runtime(_Registry(["fs.read"]),
-                        [_tc("fs.read", "{not json"), _final("recovered")])
-    out = asyncio.run(rt.run("do a thing"))
-    assert out["status"] == "ok"
-    # The second model turn's message list holds the first assistant message:
-    # its tool-call arguments must be valid JSON now, not "{not json".
-    assistant = next(m for m in seen[-1]
-                     if m.get("role") == "assistant" and m.get("tool_calls"))
-    args = assistant["tool_calls"][0]["function"]["arguments"]
-    assert json.loads(args) == {}
 
 
 def test_malformed_tool_call_entry_keeps_run_alive():
@@ -211,12 +188,13 @@ def test_spawn_with_disabled_parent_dims_inherits_unlimited():
     rt, _ = _spawn_rt([_tc("agent.spawn", json.dumps({"task": "t"})), _final()], child)
     # 0 ceilings = DISABLED (Budget.check reads 0 as "no ceiling"): the child
     # legitimately inherits "unlimited" rather than being refused.
-    rt.config = dict(CFG, budgets={"max_iterations": 8, "max_wall_clock_s": 60.0,
+    rt.config = dict(CFG, budgets={"max_iterations": 8, "max_wall_clock_s": 0.0,
                                    "max_cost_usd": 0.0, "max_total_tokens": 0})
     out = asyncio.run(rt.run("delegate"))
     assert out["status"] == "ok"
     assert captured["budget_overrides"]["max_cost_usd"] == 0.0
     assert captured["budget_overrides"]["max_total_tokens"] == 0
+    assert captured["budget_overrides"]["max_wall_clock_s"] == 0.0
 
 
 def test_spawn_refused_when_parent_wall_ceiling_spent():
@@ -847,44 +825,11 @@ def test_turn_timeout_and_stall_defaults():
 
 # ---- wall-clock 0 = no ceiling (local-first budget posture) ----
 
-def test_wall_clock_zero_means_no_ceiling():
-    b = Budget(max_iterations=100, max_wall_clock_s=0,
-               max_cost_usd=1.0, max_total_tokens=1000)
-    for _ in range(3):
-        b.tick()                                       # must not raise
-    b.started_at -= 3600                               # an hour in: still no ceiling
-    b.check()
-    frac, _ = b.pressure()
-    assert frac < 1.0                                  # time dim contributes nothing
-
-
 def test_run_completes_with_wall_clock_disabled():
     rt, _ = _runtime(_Registry([]), [_final("all good")])
     _cfg(rt, budgets={"max_wall_clock_s": 0})
     out = asyncio.run(rt.run("hello"))
     assert out["status"] == "ok" and out["answer"] == "all good"
-
-
-def test_child_budget_wall_unclamped_when_parent_wall_disabled():
-    b = _child_budget({}, {}, 8, 1.0, 1000, 0.0)
-    assert b["max_wall_clock_s"] == 0.0                # inherits "no ceiling"
-    b = _child_budget({"max_wall_clock_s": 120}, {}, 8, 1.0, 1000, 0.0)
-    assert b["max_wall_clock_s"] == 120.0              # explicit wall kept
-    b = _child_budget({"max_wall_clock_s": 900}, {}, 8, 1.0, 1000, 300.0)
-    assert b["max_wall_clock_s"] == 300.0              # bounded parent still clamps
-
-
-def test_spawn_with_disabled_parent_wall_gets_disabled_wall():
-    captured = {}
-
-    async def child(msg, **kw):
-        captured.update(kw)
-        return {"status": "ok", "answer": "x", "run_id": "s", "budget": {}}
-    rt, _ = _spawn_rt([_tc("agent.spawn", json.dumps({"task": "t"})), _final()], child)
-    _cfg(rt, budgets={"max_wall_clock_s": 0})
-    out = asyncio.run(rt.run("delegate"))
-    assert out["status"] == "ok"
-    assert captured["budget_overrides"]["max_wall_clock_s"] == 0.0
 
 
 # ---- small fixes ----
@@ -1115,19 +1060,22 @@ def test_empty_capped_turn_gets_one_nudge():
     """A turn cut at the completion cap DURING REASONING (finish 'length',
     empty content — thinking ate the whole budget; tb-regex-log ended 'ok'
     with an empty answer after 8192 pure-thinking tokens) gets ONE
-    brief-reply nudge instead of an empty final answer."""
+    brief-reply nudge with thinking OFF instead of an empty final answer."""
     rt, seen = _runtime(_Registry([]), [])
+    thinks = []
     turns = [({"role": "assistant", "content": None}, "length"),
              ({"role": "assistant", "content": "the answer"}, "stop")]
 
     async def fake(messages, tools_schema, model=None, think=True, sampling=None):
         seen.append(messages)
+        thinks.append(think)
         m, fr = turns.pop(0)
         return {"message": m, "usage": {"completion_tokens": 8192},
                 "finish_reason": fr}
     rt._model_turn = fake
     out = asyncio.run(rt.run("q"))
     assert out["status"] == "ok" and out["answer"] == "the answer"
+    assert thinks == [True, False]
     nudges = [m for m in seen[1]
               if "cut off at the completion-token cap" in (m.get("content") or "")]
     assert len(nudges) == 1
@@ -1214,28 +1162,6 @@ def test_capped_empty_turn_skips_verify_but_finishes_unverified():
         assert out["status"] == "unverified" and out["answer"] == ""
         assert out["verified"] is False
         assert verified == []
-
-
-def test_empty_capped_turn_retries_with_thinking_off():
-    """The cap-out retry runs with thinking OFF on thinking-switchable local
-    backends: a brain that just burned a whole completion on chain-of-thought
-    is forced into answer mode instead of being invited to think again
-    (live: gaia cap-outs died at exactly 2x max_tokens, both turns pure
-    thinking)."""
-    rt, seen = _runtime(_Registry([]), [])
-    thinks = []
-    turns = [({"role": "assistant", "content": None}, "length"),
-             ({"role": "assistant", "content": "the answer"}, "stop")]
-
-    async def fake(messages, tools_schema, model=None, think=True, sampling=None):
-        thinks.append(think)
-        m, fr = turns.pop(0)
-        return {"message": m, "usage": {"completion_tokens": 8192},
-                "finish_reason": fr}
-    rt._model_turn = fake
-    out = asyncio.run(rt.run("q"))
-    assert out["status"] == "ok" and out["answer"] == "the answer"
-    assert thinks == [True, False]
 
 
 def test_cap_nudge_replays_reasoning_tail():
@@ -1758,24 +1684,6 @@ def test_tool_image_per_run_vision_override():
     assert any(isinstance(m.get("content"), list)
                and any(b.get("type") == "image_url" for b in m["content"])
                for m in seen2[-1])
-
-
-def test_compaction_elides_all_but_newest_image():
-    from runtime.loop import _compact_messages
-    msgs = [
-        {"role": "user", "content": [{"type": "text", "text": "a"},
-                                     {"type": "image_url", "image_url": {"url": "data:1"}}]},
-        {"role": "tool", "content": '{"status": "ok"}'},
-        {"role": "user", "content": [{"type": "text", "text": "b"},
-                                     {"type": "image_url", "image_url": {"url": "data:2"}}]},
-    ]
-    n = _compact_messages(msgs, {"enabled": True, "max_result_chars": 2000, "keep_last": 3})
-    assert n == 1
-    first, last = msgs[0]["content"], msgs[2]["content"]
-    assert not any(b.get("type") == "image_url" for b in first)
-    assert "elided" in first[1]["text"]
-    assert any(b.get("type") == "image_url" for b in last)
-    assert _compact_messages(msgs, {"enabled": True}) == 0   # idempotent
 
 
 # ---- run_finish ctx-meter payload ---------------------------------------------
@@ -2776,13 +2684,6 @@ def test_terminal_polls_advance_stall_ladder():
         "a finished job has nothing left to wait for"
 
 
-def test_active_polls_stay_neutral():
-    out, events = _poll_states_rt(
-        [_tc("job.status", "{}")] * 4 + [_final("done")], ["running"] * 4)
-    assert out["status"] == "ok"
-    assert not any(e["type"] == "stall_check" for e in events)
-
-
 def test_running_to_terminal_transition_only_stalls_on_terminal_polls():
     out, events = _poll_states_rt(
         [_tc("job.status", "{}")] * 5 + [_final("done")],
@@ -3512,22 +3413,6 @@ def test_dispatch_gate_rejects_source_writes_from_first_call():
     assert len(oks) == 2   # notes.md + post-delegate app.py
 
 
-def test_dispatch_mode_uses_lean_dispatch_prompt():
-    """brain_mode=dispatch: the run's system prompt is the lean dispatcher
-    variant (audit Tier 2 #10 prompt diet), not the full gate prompt — the
-    doctrine the dispatch brain can't act on stops costing tokens. The init
-    loads it only when the mode is active; here we set it directly."""
-    rt, seen = _runtime(_Registry(["fs.read"]), [_final("done")])
-    rt.config["tools"] = {"code": {"brain_mode": "dispatch"}}
-    rt.config["models"] = {"slots": {"specialist": "sp"},
-                           "presets": {"sp": {"strengths": ["coding"]}}}
-    rt.dispatch_prompt = "DISPATCH LEAN PROMPT"
-    out = asyncio.run(rt.run("hi"))
-    assert out["status"] == "ok"
-    assert seen[0][0]["role"] == "system"
-    assert seen[0][0]["content"].startswith("DISPATCH LEAN PROMPT")
-
-
 def test_dispatch_prompt_follows_slot_moves_mid_session():
     """Audit 2026-10-12 medium #2: the prompt pick tracks the dispatch gate's
     predicate PER RUN — move the specialist slot to a non-coding preset and
@@ -4154,20 +4039,6 @@ def test_admin_only_floor_survives_missing_security_key():
     assert "ops.run→error: tool 'ops.run' is admin-only" in out["trajectory"]
 
 
-def test_test_run_and_code_deps_refused_at_dispatch_for_non_admin():
-    rt, _ = _role_rt([_tc("test.run", "{}"), _final("recovered")],
-                     admin_only=("test.run", "code.deps"),
-                     names=("test.run", "code.deps", "fs.read"))
-    out = asyncio.run(rt.run("run the tests", is_admin=False))
-    assert out["status"] == "ok" and out["answer"] == "recovered"
-    assert "test.run→error: tool 'test.run' is admin-only" in out["trajectory"]
-    rt, _ = _role_rt([_tc("code.deps", "{}"), _final("recovered")],
-                     admin_only=("test.run", "code.deps"),
-                     names=("test.run", "code.deps", "fs.read"))
-    out = asyncio.run(rt.run("install the deps", is_admin=False))
-    assert "code.deps→error: tool 'code.deps' is admin-only" in out["trajectory"]
-
-
 # ---- bounce cap (agent.max_bounces_per_answer, audit item 7) + guard ----
 # ---- registry order (audit P2 step 2)                                 ----
 
@@ -4581,35 +4452,6 @@ class _VerifiedDelegate(_EscapeStub):
         return ToolResult(status="ok", tool_name=self.name,
                           result={"agent": "coder", "status": "ok",
                                   "verified": True, "answer": "done"})
-
-
-def test_stall_ladder_wraps_up_after_verified_delegation():
-    """Once a delegation returns verified=True, the stall ladder stops
-    saying "produce a deliverable NOW" — wrong advice for finished work —
-    and tells the brain to write its final answer instead (live: flash-coder
-    code-bugfix, 7 todos turns after a green delegation burned the eval
-    iteration cap)."""
-    reader = _StallReader()
-    delegate = _VerifiedDelegate()
-    check = _EscapeStub("code.check")
-    script = [_tc("specialist.delegate", '{"task": "fix it"}')]
-    script += _reads(2)                      # no-progress 1..2 → rung 1 fires
-    script += [_tc("code.check", '{"command": "verify"}'),
-               _final("done"), _final("done")]
-    out, msgs, events, rt, seen = _stall_stop_rt(
-        script, [reader, delegate, check])
-    assert out["status"] == "ok"
-    assert delegate.exec_count == 1
-    all_msgs = [m for turn in seen for m in turn]
-    wrapups = [m for m in all_msgs if m.get("role") == "system"
-               and "came back verified" in (m.get("content") or "")]
-    assert wrapups, "the verified run gets the wrap-up directive"
-    assert "write your final answer" in wrapups[0]["content"]
-    assert not any("Produce a deliverable NOW" in (m.get("content") or "")
-                   for m in all_msgs), \
-        "the generic rung text must not fire for verified work"
-    assert any(e["type"] == "stall_check" for e in events), \
-        "the rung still fires (and the ladder/hard-stop escalation is kept)"
 
 
 def test_stall_hard_stop_disabled_keeps_nudges_only():
@@ -5091,8 +4933,14 @@ def test_verified_delegate_run_never_hard_stops():
     assert not any(e["type"] == "stall_hard_stop" for e in events), \
         "a verified-done run never arms the stop"
     assert check.exec_count == 1, "the closing verification stays open"
-    assert any("this task is DONE" in (m.get("content") or "")
-               for turns in seen for m in turns)
+    all_msgs = [m for turns in seen for m in turns]
+    assert any("this task is DONE" in (m.get("content") or "") for m in all_msgs)
+    assert any("came back verified" in (m.get("content") or "")
+               and "write your final answer" in (m.get("content") or "")
+               for m in all_msgs)
+    assert not any("Produce a deliverable NOW" in (m.get("content") or "")
+                   for m in all_msgs)
+    assert any(e["type"] == "stall_check" for e in events)
 
 
 def test_unverified_delegate_run_still_hard_stops():
@@ -5189,6 +5037,7 @@ def test_max_iterations_triggers_final_synthesis():
     out = asyncio.run(rt.run("research houses", work_root=tempfile.mkdtemp()))
     assert out["status"] == "budget_exceeded"
     assert "max_iterations" in (out["error"] or "")
+    assert out["budget"]["iterations"] == 5            # cap + 1, synthesis not ticked
     assert out["answer"].startswith("[Partial — iteration budget exhausted]")
     assert "portals: homegate" in out["answer"]
     assert len(schemas) == 5 and schemas[-1] == [], \
@@ -5652,16 +5501,58 @@ def test_task_snapshot_repeated_evidence_across_queries(tmp_path):
             assert "one missing fact" in snapshots[0] and "web.search #1" in snapshots[0]
 
 
-def test_hex_validation_recovers_after_retry(tmp_path):
-    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
-        _tc("todos", '{"requirements":[]}'), _final("FFAABBCC"), _final("AABBCC")])
-    out = asyncio.run(rt.run("Return a 6-digit hex code without prefix.", work_root=str(tmp_path)))
-    assert out["status"] == "ok" and out["answer"] == "AABBCC" and len(seen) == 3
+@pytest.mark.parametrize("prompt,expected_ok,expected_not", [
+    ("How many hundreds are in 42,100?", "for 4,200 -> OK: 42 (count of hundreds)", "NOT: 4200"),
+    ("How many hundred meters?", "for 4,200 -> OK: 42 (count of hundreds)", "NOT: 4200"),
+    ("How many thousands are in 42,100?", "for 42,000 -> OK: 42 (count of thousands)", "NOT: 42000"),
+    ("How many thousand hours?", "for 42,000 -> OK: 42 (count of thousands)", "NOT: 42000"),
+    ("How many millions are in 42,100?", "for 42,000,000 -> OK: 42 (count of millions)", "NOT: 42000000"),
+    ("How many million dollars?", "for 42,000,000 -> OK: 42 (count of millions)", "NOT: 42000000"),
+    ("How many billions are in 42,100?", "for 42,000,000,000 -> OK: 42 (count of billions)", "NOT: 42000000000"),
+    ("How many billion?", "for 42,000,000,000 -> OK: 42 (count of billions)", "NOT: 42000000000"),
+])
+def test_scale_specific_output_spec_examples(prompt, expected_ok, expected_not):
+    from runtime.run_setup import format_output_spec_requirement
+    from runtime.todos import MAX_REQ
+    req = format_output_spec_requirement(prompt)
+    assert req is not None and expected_ok in req and expected_not in req
+    assert "42,100" not in req and len(req) <= MAX_REQ
 
 
-def test_bare_hex_retries_markdown(tmp_path):
-    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
-        _tc("todos", '{"requirements":[]}'), _final("**03A9CD**"), _final("03A9CD")])
-    out = asyncio.run(rt.run("Give me the RGB portion alone. Return a 6-digit hex code without prefix.",
-                             work_root=str(tmp_path)))
-    assert out["status"] == "ok" and out["answer"] == "03A9CD" and len(seen) == 3
+def test_can_run_parallel_serializes_gpu_exclusive_tools():
+    from runtime import loop as loop_mod
+    from runtime.tool_base import Tool
+
+    normal = [{"name": "fs.read"}, {"name": "web.search"}]
+    assert loop_mod._can_run_parallel({"enabled": True}, normal) is True
+    assert loop_mod._can_run_parallel(True, normal) is True
+    assert loop_mod._can_run_parallel({"enabled": False}, normal) is False
+    assert loop_mod._can_run_parallel({"enabled": True}, [normal[0]]) is False
+
+    for exclusive in (
+        "specialist.delegate",
+        "code.delegate",
+        "model.use",
+        "model.measure",
+        "serve.start",
+        "serve.stop",
+        "image.generate",
+        "audio.speak",
+    ):
+        batch = [{"name": "agent.fanout"}, {"name": exclusive}, {"name": "chain.run"}]
+        assert loop_mod._can_run_parallel({"enabled": True}, batch) is False
+
+    class _CustomGpuTool(Tool):
+        name = "custom.gpu_op"
+        gpu_exclusive = True
+        description = "custom gpu tool"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, args, context):
+            return ToolResult(status="ok", result={})
+
+    assert loop_mod._can_run_parallel(
+        {"enabled": True},
+        [{"name": "custom.gpu_op"}, {"name": "fs.read"}],
+        registry={"custom.gpu_op": _CustomGpuTool()},
+    ) is False

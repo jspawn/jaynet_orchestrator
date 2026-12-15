@@ -395,3 +395,16 @@ def test_return_image_over_pixel_budget(tmp_path, monkeypatch):
     ctx.vision_enabled = True
     r = run(BrowserScreenshot().execute({"url": "https://x.com", "return_image": True}, ctx))
     assert r.images == [] and "exceeds the model-image budget" in r.result["note"]
+
+
+def test_browser_deliver_removes_tmp_dir(ctx, tmp_path):
+    import tempfile
+    from pathlib import Path
+
+    from tools.browser.tools import _deliver
+    tmp_root = Path(tempfile.gettempdir())
+    before = set(tmp_root.glob("browser-*"))
+    c = ctx(config={"web": {"outputs_dir": str(tmp_path / "outputs")}})
+    m = run(_deliver(c, b"png-bytes", "shot.png"))
+    assert m["size"] == len(b"png-bytes")
+    assert set(tmp_root.glob("browser-*")) == before

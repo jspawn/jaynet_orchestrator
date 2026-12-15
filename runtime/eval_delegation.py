@@ -1,0 +1,193 @@
+"""Compact evidence for direct eval delegations and matched brain-only controls."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from statistics import fmean
+
+from runtime import paths
+
+log = logging.getLogger(__name__)
+TOOLS = ("specialist.delegate", "code.delegate")
+
+
+def _events(db, ids):
+    """Read only routing metadata. Never retain prompts, arguments or answers."""
+    result = defaultdict(list)
+    ids = list(set(ids))
+    for start in range(0, len(ids), 400):
+        batch = ids[start:start + 400]
+        marks = ",".join("?" for _ in batch)
+        rows = db.execute(f"""
+            SELECT run_id, kind,
+                json_extract(payload_json, '$.served_model'),
+                json_extract(payload_json, '$.tool'),
+                json_extract(payload_json, '$.status'),
+                json_extract(payload_json, '$.args.strength'),
+                json_extract(payload_json, '$.sub_run_id'),
+                json_extract(payload_json, '$.name')
+            FROM events WHERE run_id IN ({marks}) AND json_valid(payload_json)
+              AND kind IN ('run_finish','model_turn','subagent_finish','tool_result')
+        """, batch)
+        for rid, kind, served, tool, status, strength, child, name in rows:
+            if kind == "tool_result" and tool not in TOOLS:
+                continue
+            result[rid].append((kind, served, status, strength, child, name))
+    return result
+
+
+def _model(events):
+    models = {served for kind, served, *_ in events if kind == "model_turn"}
+    return next(iter(models)) if len(models) == 1 else None
+
+
+def _parent(events):
+    calls = [e for e in events if e[0] == "tool_result"]
+    children = [e for e in events if e[0] == "subagent_finish"]
+    # Older tool events have no child ID. Only infer an unambiguous single
+    # delegation bearing the specialist tool's "preset [reason]" child label.
+    legacy = None
+    if len(calls) == len(children) == 1 and " [" in str(children[0][5]):
+        legacy = children[0][4]
+    return {"complete": any(e[0] == "run_finish" for e in events),
+            "model": _model(events),
+            "calls": [{"child": child if child is not None else legacy,
+                       "strength": str(strength or "Unspecified")[:100],
+                       "ok": status == "ok"}
+                      for _, _, status, strength, child, _ in calls]}
+
+
+def read_traces(ids, path):
+    if not ids:
+        return {}
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+            parents = {rid: _parent(events) for rid, events in _events(db, ids).items()}
+            calls = [c for p in parents.values() for c in p["calls"]]
+            children = _events(db, [c["child"] for c in calls if c["child"]])
+            for call in calls:
+                call["specialist"] = _model(children.get(call["child"], []))
+            return parents
+    except sqlite3.Error:
+        return {}
+
+
+def _evidence(ids, traces):
+    if not ids or any(not traces.get(rid, {}).get("complete") for rid in ids):
+        return None
+    models = {traces[rid]["model"] for rid in ids}
+    return {"model": next(iter(models)) if len(models) == 1 else None,
+            "calls": [c for rid in ids for c in traces[rid]["calls"]]}
+
+
+def snapshot(ctx, provenance, judge):
+    """Persist routing before trace retention. Only match within one benchmark."""
+    try:
+        from runtime.eval_runner import _BRAIN_VARIANT_EXCLUDED
+        from runtime.preset_store import preset_name_for_alias
+        path = getattr(getattr(ctx.runtime, "trace", None), "db_path", paths.TRACE_DB)
+        data = _evidence(ctx.run_ids, read_traces(ctx.run_ids, path))
+        if data is None:
+            return None
+        variant = ctx.variant or {}
+        alias = variant.get("model") or getattr(ctx.runtime, "model", None)
+        data["brain"] = preset_name_for_alias(ctx.runtime.config, data["model"] or alias)
+        data["harness"] = variant.get("harness", "full")
+        if variant.get("_benchmark_id") and data["model"]:
+            options = {k: v for k, v in variant.items() if k not in ("label", "reps", "harness")}
+            # The brain harness itself removes these tools, including via
+            # disabled_tools in auto-selection mode. Match all other tools.
+            tools = set(ctx.disabled_tools or ctx.tools or []) - _BRAIN_VARIANT_EXCLUDED
+            key = [options, data["model"], data["brain"], judge, provenance, sorted(tools)]
+            data["match"] = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        return json.dumps(data)
+    except Exception:
+        log.warning("Eval delegation evidence unavailable", exc_info=True)
+        return None
+
+
+def _observations(rows):
+    from runtime.eval_store import _parse_run_ids
+    ids = {r["id"]: _parse_run_ids(r["run_ids"]) for r in rows if not r["delegation_json"]}
+    traces = read_traces([rid for group in ids.values() for rid in group], paths.TRACE_DB)
+    for row in rows:
+        if row["delegation_json"]:
+            try:
+                data = json.loads(row["delegation_json"])
+            except ValueError:
+                data = None
+            yield row, data if isinstance(data, dict) and isinstance(data.get("calls"), list) else None
+        else:
+            yield row, _evidence(ids[row["id"]], traces)
+
+
+def _delta(samples, controls):
+    # Pair within a benchmark first, then give each distinct case one vote.
+    by_case = defaultdict(list)
+    for key, runs in samples.items():
+        if not key[1] or not controls.get(key):
+            continue
+        base = controls[key]
+        timed = [[r["elapsed_s"] for r in group if r["passed"] and (r["elapsed_s"] or 0) > 0]
+                 for group in (runs, base)]
+        gain = fmean(r["passed"] for r in runs) - fmean(r["passed"] for r in base)
+        by_case[key[0]].append((gain, *(map(fmean, timed) if all(timed) else (None, None))))
+    gains, times = {}, []
+    for case_id, pairs in by_case.items():
+        gains[case_id] = fmean(p[0] for p in pairs)
+        measured = [p for p in pairs if p[1] is not None]
+        if measured:
+            times.append((fmean(p[1] for p in measured), fmean(p[2] for p in measured)))
+    return gains, {"matched": len(gains), "gain": fmean(gains.values()) if gains else None,
+            "timed": len(times), "time_change": (
+                fmean(t[0] for t in times) / fmean(t[1] for t in times) - 1 if times else None)}
+
+
+def _summary(route, entries, controls):
+    brain, label, specialist, strength = route
+    cases, samples = defaultdict(list), defaultdict(list)
+    calls = []
+    for row, data in entries:
+        cases[row["test_id"]].append(row["passed"])
+        samples[row["test_id"], data.get("match")].append(row)
+        calls.extend(data["calls"])
+    gains, deltas = _delta(samples, controls)
+    details = [{"id": k, "passes": sum(v), "runs": len(v), "gain": gains.get(k)}
+               for k, v in sorted(cases.items())]
+    attempts = defaultdict(list)
+    for c in calls:
+        attempts[c["specialist"] or "Unknown", c["strength"]].append(c["ok"])
+    breakdown = [{"model": m, "strength": s, "completed": sum(v), "calls": len(v)}
+                 for (m, s), v in sorted(attempts.items())]
+    return {"brain": brain, "label": label, "specialist": specialist, "strength": strength,
+            "calls": len(calls), "completed": sum(c["ok"] for c in calls),
+            "cases": details, "runs": len(entries), "breakdown": breakdown,
+            "pass_rate": fmean(fmean(v) for v in cases.values()),
+            **deltas}
+
+
+def report(rows):
+    groups, controls = defaultdict(list), defaultdict(list)
+    unknown = delegated = baseline = 0
+    for row, data in _observations(rows):
+        if not data:
+            unknown += 1
+            continue
+        calls = data["calls"]
+        if not calls:
+            if data.get("harness") == "brain" and data.get("match"):
+                controls[row["test_id"], data["match"]].append(row)
+                baseline += 1
+            continue
+        delegated += 1
+        routes = {(c["specialist"], c["strength"]) for c in calls}
+        specialist, strength = next(iter(routes)) if len(routes) == 1 else ("Multiple routes", "Mixed")
+        brain = data.get("brain") or data.get("model") or "Unknown"
+        groups[brain, row["brain"], specialist or "Unknown", strength].append((row, data))
+    summaries = [_summary(route, entries, controls) for route, entries in groups.items()]
+    return {"runs": len(rows), "unknown": unknown, "delegated": delegated, "controls": baseline,
+            "routes": sorted(summaries, key=lambda r: r["pass_rate"])}

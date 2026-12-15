@@ -322,32 +322,3 @@ def test_profile_for_local_chat_skips_archived_and_respects_order():
     assert prof["system_first"] is True
     assert prof["think_strip"] == "none"
     assert prof["sampling"]["temperature"] == 0.45
-
-
-def test_chat_ui_mode_toggle_and_cli_ergonomics():
-    from pathlib import Path
-    static = Path(__file__).resolve().parent.parent / "web" / "static"
-    idx = (static / "index.html").read_text(encoding="utf-8")
-    acct = (static / "account.html").read_text(encoding="utf-8")
-    js = (static / "app.js").read_text(encoding="utf-8")
-    css = (static / "app.css").read_text(encoding="utf-8")
-
-    # Bubble/CLI toggle removed from chat header, still configurable in account menu.
-    assert 'id="nerdSw"' not in idx
-    assert 'id="nerdWrap"' not in idx
-    assert 'id="aStyle"' in acct and 'nerdMode' in acct
-    assert 'localStorage.getItem("nerdMode")' in js
-
-    # New orch/chat mode toggle wired in header and JS.
-    assert 'id="modeWrap"' in idx and 'id="modeOrch"' in idx and 'id="modeChat"' in idx
-    assert '"/api/chat/mode"' in js and "switchChatMode" in js
-
-    # CLI readability & workflow features present.
-    assert "max-width:96ch" in css
-    assert ".proc-toggle" in css and "proc-collapsed" in css
-    assert "body.nerd .turnacts{margin-left:0}" in css
-    assert "_shortHintPath" in js
-    assert "⧉ copy" in js
-    assert 'id="chatFilter"' in idx and "applyChatFilter" in js
-    assert "saveDraft" in js and "restoreDraft" in js
-    assert 'e.key==="/"' in js and 'k==="m"' in js and 'k==="n"' in js and 'k==="l"' in js

@@ -72,11 +72,10 @@ ADMIN_SHOTS = [
     # Studio → Plugins: names/descriptions/states are shipped public content.
     ("studio", "plugins", "admin-studio-plugins.png", []),
     # Eval: cases/results/result details/proposals/experiments/benchmark.
-    # Results also holds Statistics and the overall trend.
     ("eval", "eval", "admin-eval.png", []),
     ("eval", "results", "admin-eval-results.png",
      # Results judge notes are model-generated free text — blur them.
-     ["#evResultRows td:nth-child(7)"]),
+     ["#evResultRows .ev-notes"]),
     ("eval", "details", "admin-eval-result-details.png",
      # Tool telemetry can name custom connector tools.
      [("text", "#evTvOut", "erp_demo|tocco")]),

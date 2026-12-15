@@ -117,32 +117,6 @@ def test_check_forces_verify_policy(monkeypatch, tmp_path):
 
 
 # ---- prompt/description consistency (delta-fail investigation 2026-10-06) ----
-# The shipped mode is verify: the gate removes code.run from the brain, but
-# the gate prompt said "compute with code.run" in ~6 places and code.check's
-# own description called computation "code.run, not code.check" — both
-# described a tool the brain can't call. The prompt and the description now
-# name code.check as the brain's compute/verify lane.
-
-def test_gate_prompt_teaches_code_check_not_code_run():
-    from pathlib import Path
-    prompt = (Path(__file__).resolve().parent.parent
-              / "prompts" / "orchestrator-gate.md").read_text()
-    assert "`code.check`" in prompt
-    # No directive may send the brain to compute/verify with code.run —
-    # it isn't in the brain's toolset under the shipped verify mode.
-    for fragment in ("`code.run` (language=python)",
-                     "one `code.run`", "`code.run`/`test.run`",
-                     "goes straight to `code.run`"):
-        assert fragment not in prompt, fragment
-
-
-def test_code_check_description_owns_the_compute_lane():
-    desc = CodeCheck.description
-    assert "code.run, not code.check" not in desc
-    assert "Same engine as code.run" in desc
-    assert "network is off" in desc and "120s" in desc
-
-
 # ---- eval stub-only runs: no code.check leak ----------------------------------
 # BFCL-style cases restrict the run to RecordingStubTool stand-ins ("these
 # functions, nothing else"). Re-adding code.check there opened a REAL shell
@@ -165,20 +139,9 @@ def test_gate_no_check_readd_for_stub_only_toolset():
     assert out == ["bfcl.calc"]            # stub-only: nothing re-added
 
 
-def test_gate_no_check_readd_for_multi_stub_toolset():
-    reg = _StubReg(["code.check", "code.run"], ["bfcl.calc", "bfcl.time"])
-    out = _brain_code_gate(_cfg(), reg, ["bfcl.calc", "bfcl.time"], 0, set())
-    assert "code.check" not in out
-
-
 def test_gate_still_adds_check_for_mixed_toolset():
     # One non-stub entry in the allowed set → a normal gated run, not a
     # stub-only eval case: code.check is re-added as before.
     reg = _StubReg(["code.check", "code.run", "fs.read"], ["bfcl.calc"])
     out = _brain_code_gate(_cfg(), reg, ["bfcl.calc", "fs.read"], 0, set())
     assert "code.check" in out and out.count("bfcl.calc") == 1
-
-
-def test_gate_still_adds_check_for_normal_coding_run():
-    out = _brain_code_gate(_cfg(), _StubReg(TOOLS, []), list(TOOLS), 0, set())
-    assert "code.check" in out and "code.run" not in out

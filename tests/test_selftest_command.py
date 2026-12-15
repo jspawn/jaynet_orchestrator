@@ -1,7 +1,6 @@
 """Scoped /selftest: parser, no-model help, and agent-run web wiring."""
 
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -158,10 +157,3 @@ async def test_web_selftest_drops_client_auto_confirm(web_app, web_client):
         rid = r.json()["run_id"]
         await asyncio.wait_for(c.get(f"/api/stream/{rid}"), timeout=10)
     assert seen and seen["auto_confirm"] is False
-
-
-def test_composer_has_selftest_meta_and_argument_candidates():
-    js = (Path(__file__).parent.parent / "web/static/app.js").read_text()
-    assert '{name:"selftest"' in js
-    assert 'if(cmd==="selftest")' in js
-    assert '(_slashSkills||[])' in js

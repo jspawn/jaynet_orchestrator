@@ -183,3 +183,26 @@ def test_doc_extract_public_download_untainted_and_fail_closed(tmp_path):
     _track_public_download(c_pub, doc, ToolResult(
         status="ok", tool_name="web.request", result={"saved": str(doc)}, private=True))
     assert tool.result_is_private(ok_res, {"path": "paper.pdf"}, c_pub) is True
+
+
+def test_pdf_extraction_bounded(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from tools.doc import extract as doc_extract
+
+    class _FakePage:
+        def __init__(self, idx):
+            self.idx = idx
+
+        def extract_text(self):
+            return f"page-{self.idx}-" + ("x" * 60)
+
+    class _FakeReader:
+        def __init__(self, _path):
+            self.pages = [_FakePage(i) for i in range(100)]
+
+    monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(PdfReader=_FakeReader))
+    text, meta = doc_extract._pdf_text(
+        tmp_path / "huge.pdf", max_chars=200, max_pages=10, max_seconds=5.0)
+    assert meta["pages"] == 100 and meta["excerpt_capped"] is True and len(text) <= 220

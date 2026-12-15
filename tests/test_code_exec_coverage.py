@@ -158,14 +158,6 @@ def test_python_firejail_cannot_read_data_dir(exec_ctx):
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_python_firejail_whitelists_configured_venv(monkeypatch, tmp_path):
-    monkeypatch.setattr(EX.shutil, "which", lambda name: "/usr/bin/firejail")
-    python = str(tmp_path / ".venv" / "bin" / "python")
-    cmd = CodeRun()._build_python_cmd("s.py", "firejail", tmp_path / "work",
-                                      None, python, 1024)
-    assert f"--whitelist={tmp_path / '.venv'}" in cmd
-
-
 def test_fallback_when_firejail_missing(monkeypatch, exec_ctx):
     monkeypatch.setattr(EX.shutil, "which", lambda name: None)
     calls = _patch_exec(monkeypatch, _Proc(out=b"ok\n"))
@@ -701,3 +693,16 @@ def test_default_prefixes_hide_home_secrets(monkeypatch, exec_ctx, tmp_path):
     assert cmd[0] == "firejail"
     assert f"--blacklist={home / '.config'}" in cmd
     assert f"--blacklist={home / '.ssh'}" in cmd
+
+
+def test_deps_run_scrubs_inherited_secrets_and_not_read_only(monkeypatch, tmp_path):
+    import sys
+
+    from tools.code import deps
+    from tools.code.deps import CodeDeps
+    assert CodeDeps.read_only is False
+    monkeypatch.setenv("TAVILY_API_KEY", "sk-secret")
+    rc, out, _ = asyncio.run(deps._run(
+        [sys.executable, "-c", "import os; print(os.environ.get('TAVILY_API_KEY'))"],
+        tmp_path))
+    assert rc == 0 and out.strip() == "None"

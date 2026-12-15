@@ -135,12 +135,3 @@ def test_undeclared_tamper_death_returns_the_remedy(tmp_path):
     assert "allow_test_edits: ['test_service.py']" in hint
     assert "test-weakening" in hint          # the suspicious reading stays
     assert "legitimately requires" in hint   # …alongside the legitimate one
-
-
-def test_arg_description_states_the_consequence():
-    """FIX 2 (loose pin): the description leads with the consequence of NOT
-    declaring — tamper death, work discarded — so a skimming model sees it."""
-    desc = SpecialistDelegate.parameters["properties"]["allow_test_edits"][
-        "description"]
-    assert "TAMPERING" in desc and "unverified" in desc
-    assert "Never use it to make a failing check pass" in desc

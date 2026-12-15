@@ -271,3 +271,13 @@ judge_rubric: Pass.
     prov = eval_runner._provenance(cfg, model="cloud-x")
     assert prov["overlay_version"] is None and prov["overlay_hash"] is None
     assert prov["prompt_hash"] == hashlib.sha256(b"BASE").hexdigest()[:16]
+
+
+def test_overlay_preserves_multiple_keys_in_one_section():
+    from runtime.brain_overlays import config_with_overlay
+    cfg = {"budgets": {"existing": 1}}
+    out = config_with_overlay(cfg, {"config": {
+        "budgets.max_iterations": 4, "budgets.max_wall_clock_s": 30}})
+    assert out["budgets"] == {"existing": 1, "max_iterations": 4,
+                              "max_wall_clock_s": 30}
+    assert cfg["budgets"] == {"existing": 1}

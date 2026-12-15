@@ -449,3 +449,27 @@ def test_clone_refuses_oversized_reference(server, tmp_path):
     r = asyncio.run(c.execute({"action": "register", "name": "ok",
                                "ref_audio": "big.wav", "ref_text": "t"}, ctx))
     assert r.status == "error" and "25 MB" in r.error
+
+
+def test_omnivoice_release_stops_warm_proc_and_registers(server):
+    from unittest.mock import MagicMock
+
+    from runtime import serving as S
+
+    mod, _, _ = server
+    assert "omnivoice" in S._GPU_RELEASERS
+
+    srv = mod.TtsServer()
+    assert asyncio.run(srv.release()) is False
+
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = None
+    fake_reaper = MagicMock()
+    fake_reaper.done.return_value = False
+    srv.proc = fake_proc
+    srv._reaper = fake_reaper
+
+    assert asyncio.run(srv.release()) is True
+    fake_reaper.cancel.assert_called_once()
+    fake_proc.terminate.assert_called_once()
+    assert srv.proc is None

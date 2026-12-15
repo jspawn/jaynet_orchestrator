@@ -84,8 +84,10 @@ def test_memory_owner_isolation_and_escape(tmp_path):
 
 
 def test_all_owners_is_confirmation_gated():
+    from tools.trace.mine import TraceMine
+    from tools.trace.query import TraceQuery
     for tool in (MemorySearch(), MemoryList(), KgQuery(), KgNeighbors(),
-                 RagSearch(), RagCollections()):
+                 RagSearch(), RagCollections(), TraceQuery(), TraceMine()):
         assert tool.needs_confirmation({"all_owners": True}, None) is True
         assert tool.needs_confirmation({}, None) is False
 
@@ -347,3 +349,80 @@ def test_kg_evidence_stays_owner_scoped(tmp_path):
     edge_quotes = sorted([e["quote"] for e in edge.get("evidence", [])]
                          for edge in neigh.result["edges"])
     assert edge_quotes == [["alice edge"], ["bob edge"]]
+
+
+# ---- trace.query / trace.mine owner scoping ---------------------------------
+
+def _seed_trace(tmp_path):
+    import json
+    import sqlite3
+    import time
+    db = tmp_path / "trace.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript(
+        "CREATE TABLE runs (id TEXT PRIMARY KEY, started_at REAL, finished_at REAL,"
+        " owner TEXT, user_message TEXT, final_answer TEXT, status TEXT, error TEXT,"
+        " total_tokens INTEGER, cost_usd REAL, summary_json TEXT);"
+        "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT,"
+        " ts REAL, kind TEXT, iteration INTEGER, payload_json TEXT);"
+    )
+    now = time.time()
+    for rid, owner, msg in (("R-ALICE", "alice", "alice secret prompt"),
+                            ("R-BOB", "bob", "bob secret prompt"),
+                            ("R-BOB2", "bob", "bob second run"),
+                            ("R-SYS", None, "system prompt")):
+        conn.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     (rid, now, now, owner, msg, "done", "ok", None, 1, 0.0, None))
+        conn.execute("INSERT INTO events (run_id, ts, kind, iteration, payload_json)"
+                     " VALUES (?,?,?,?,?)",
+                     (rid, now, "tool_call", 1,
+                      json.dumps({"tool": "fs.read", "args": f"{owner} args"})))
+        conn.execute("INSERT INTO events (run_id, ts, kind, iteration, payload_json)"
+                     " VALUES (?,?,?,?,?)",
+                     (rid, now, "error", 1,
+                      json.dumps({"error": f"{owner} boom"})))
+    conn.commit()
+    conn.close()
+    return {"tools": {}, "trace": {"db_path": str(db)}}
+
+
+def test_trace_query_and_mine_owner_scoping(tmp_path, ctx):
+    from conftest import run
+
+    from tools.trace.mine import TraceMine
+    from tools.trace.query import TraceQuery
+    cfg = _seed_trace(tmp_path)
+    # Runs scoped to caller; all_owners escape requires admin; ownerless unfiltered.
+    r = run(TraceQuery().execute({"view": "runs"}, ctx(config=cfg, owner="alice")))
+    assert [x["run_id"] for x in r.result["runs"]] == ["R-ALICE"]
+    r = run(TraceQuery().execute({"view": "runs", "all_owners": True},
+                                 ctx(config=cfg, owner="alice", is_admin=True)))
+    assert sorted(x["run_id"] for x in r.result["runs"]) == [
+        "R-ALICE", "R-BOB", "R-BOB2", "R-SYS"]
+    with pytest.raises(PermissionError):
+        run(TraceQuery().execute({"view": "runs", "all_owners": True},
+                                 ctx(config=cfg, owner="alice")))
+    with pytest.raises(PermissionError):
+        run(TraceMine().execute({"min_count": 1, "all_owners": True},
+                                ctx(config=cfg, owner="alice")))
+    assert run(TraceQuery().execute({"view": "runs"}, ctx(config=cfg))).result["count"] == 4
+    # Events and failures scoped.
+    assert run(TraceQuery().execute({"view": "events", "run_id": "R-BOB"},
+                                    ctx(config=cfg, owner="alice"))).result["count"] == 0
+    assert run(TraceQuery().execute({"view": "events", "run_id": "R-BOB", "all_owners": True},
+                                    ctx(config=cfg, owner="alice", is_admin=True))).result["count"] == 2
+    assert run(TraceQuery().execute({"view": "events", "run_id": "R-ALICE"},
+                                    ctx(config=cfg, owner="alice"))).result["count"] == 2
+    f = run(TraceQuery().execute({"view": "failures"}, ctx(config=cfg, owner="bob")))
+    assert f.result["count"] == 2 and all("bob boom" in str(x["error"]) for x in f.result["failures"])
+    assert run(TraceQuery().execute({"view": "failures", "all_owners": True},
+                                    ctx(config=cfg, owner="bob", is_admin=True))).result["count"] == 4
+    # trace.mine scoped, explicit owner cannot pivot without all_owners.
+    assert run(TraceMine().execute({"min_count": 1},
+                                   ctx(config=cfg, owner="alice"))).result["runs_analyzed"] == 1
+    assert run(TraceMine().execute({"min_count": 1, "owner": "bob"},
+                                   ctx(config=cfg, owner="alice"))).result["runs_analyzed"] == 1
+    assert run(TraceMine().execute({"min_count": 1, "owner": "bob", "all_owners": True},
+                                   ctx(config=cfg, owner="alice", is_admin=True))).result["runs_analyzed"] == 2
+    assert run(TraceMine().execute({"min_count": 1, "all_owners": True},
+                                   ctx(config=cfg, owner="alice", is_admin=True))).result["runs_analyzed"] == 4

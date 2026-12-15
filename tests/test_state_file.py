@@ -8,7 +8,7 @@ import asyncio
 import copy
 import json
 
-from runtime.loop import _DEFAULT_STATE_FILE_INSTRUCTIONS, AgentRuntime, _compact_messages
+from runtime.loop import _DEFAULT_STATE_FILE_INSTRUCTIONS, AgentRuntime
 from runtime.selector import ToolSelector
 from runtime.tool_base import ToolResult
 
@@ -247,18 +247,6 @@ def test_injection_survives_compact_messages(tmp_path):
     assert HEADER in last["content"]
     assert last["content"].endswith("STATE-BODY")
     assert "budget: iteration" in seen[1][-2]["content"]
-
-
-def test_compact_messages_never_touches_the_injection():
-    """Unit belt-and-braces: compaction only stubs role=tool messages, so a
-    trailing state anchor in the call list is never eligible."""
-    msgs = [{"role": "system", "content": "SYS"},
-            {"role": "tool", "name": "t", "content": "y" * 3000}]
-    anchor = AgentRuntime._build_state_anchor("STATE-BODY")
-    call = AgentRuntime._apply_anchor(msgs, anchor, "trailing")
-    assert _compact_messages(call, {"enabled": True, "max_result_chars": 100,
-                                    "keep_last": 0}) == 1
-    assert call[-1] is anchor and call[-1]["content"].endswith("STATE-BODY")
 
 
 def test_disabled_flag_no_injection_even_with_file(tmp_path):

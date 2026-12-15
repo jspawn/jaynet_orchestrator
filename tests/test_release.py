@@ -47,3 +47,58 @@ def test_prose_version_markers_match():
         assert re.search(pattern, path.read_text(encoding="utf-8")), (
             f"{path.name} version marker is stale — bump it to {version} "
             "in the release commit (tag_release.py --check enforces this)")
+
+
+def test_systemd_env_file_overrides_default_home():
+    for name in ("jaynet-web.service", "litellm-proxy.service",
+                 "jaynet-backup.service", "clm-serve.service"):
+        text = (ROOT / "systemd" / name).read_text()
+        assert text.index("Environment=JAYNET_HOME=") < text.index("EnvironmentFile=")
+    web = (ROOT / "systemd" / "jaynet-web.service").read_text()
+    assert "NoNewPrivileges=true" not in web
+
+
+def test_build_tools_prune_respects_relative_symlink(tmp_path):
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    (bin_dir / "llama.cpp.rocm-b1000" / "bin").mkdir(parents=True)
+    (bin_dir / "llama.cpp.rocm-b2000" / "bin").mkdir(parents=True)
+    (bin_dir / "llama.cpp.rocm").symlink_to("llama.cpp.rocm-b2000")
+
+    script = ROOT / "scripts" / "build_tools.sh"
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {**os.environ, "BIN_DIR": str(bin_dir), "HOME": str(fake_home)}
+    res = subprocess.run(
+        ["bash", str(script), "delete", "--stale", "--yes"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (bin_dir / "llama.cpp.rocm-b1000").exists()
+    assert (bin_dir / "llama.cpp.rocm-b2000").exists()
+
+
+def test_referenced_screenshots_exist():
+    docs = list((ROOT / "docs").glob("*.md")) + [ROOT / "README.md"]
+    refs = set()
+    for d in docs:
+        refs |= set(re.findall(r"screenshots/[\w.-]+\.png",
+                               d.read_text(encoding="utf-8")))
+    assert refs, "no screenshot references found — the pattern broke?"
+    missing = sorted(r for r in refs if not (ROOT / r).exists())
+    assert not missing, f"docs reference screenshots that don't exist: {missing}"
+
+
+def test_conftest_default_root_mkdir_refused(tmp_path):
+    import os
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="default root"):
+        Path("/srv/orchestrator/data/guard-probe").mkdir(parents=True, exist_ok=True)
+    with pytest.raises(RuntimeError, match="default root"):
+        os.makedirs("/srv/orchestrator/data/guard-probe", exist_ok=True)
+    (tmp_path / "ok").mkdir()
+    assert (tmp_path / "ok").is_dir()

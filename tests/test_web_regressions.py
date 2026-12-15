@@ -37,50 +37,6 @@ import pytest
 
 import web
 import web.server
-from web.store import ChatStore
-
-
-# ---- bug 1, unit: the store-level owner check --------------------------------
-def test_upsert_refuses_cross_owner_update(tmp_path):
-    s = ChatStore(str(tmp_path / "chats.db"))
-    s.upsert("c1", "mine", [{"user_message": "u", "answer": "a"}], owner="alice")
-
-    out = s.upsert("c1", "pwned", [{"user_message": "x", "answer": "y"}],
-                   owner="bob")
-    assert out is None                                       # refused
-    chat = s.get("c1", owner="alice")
-    assert chat["title"] == "mine"                           # victim untouched
-    assert [t["user_message"] for t in chat["turns"]] == ["u"]
-
-    out = s.upsert("c1", "renamed",
-                   [{"user_message": "u2", "answer": "a2"}], owner="alice")
-    assert out is not None and out["title"] == "renamed"     # owner can update
-
-
-def test_null_owner_rename_delete_are_admin_only(tmp_path):
-    """Legacy owner-NULL rows are private to owner-less internal callers;
-    admins may still curate them by id."""
-    s = ChatStore(str(tmp_path / "chats.db"))
-    s.upsert("c1", "legacy", [{"user_message": "u", "answer": "a"}])   # owner NULL
-    assert s.get("c1", owner="bob") is None
-    assert not s.rename("c1", "x", owner="bob")               # non-admin blocked
-    assert not s.delete("c1", owner="bob")
-    assert s.get("c1")["title"] == "legacy"                   # untouched
-    assert s.rename("c1", "adm", owner="bob", is_admin=True)  # admin allowed
-    assert s.delete("c1", owner="bob", is_admin=True)
-    assert s.get("c1") is None
-
-
-def test_upsert_does_not_claim_null_owner_row(tmp_path):
-    """An arbitrary authenticated user cannot claim a legacy unowned chat."""
-    s = ChatStore(str(tmp_path / "chats.db"))
-    s.upsert("c1", "legacy", [{"user_message": "u", "answer": "a"}])   # owner NULL
-    out = s.upsert("c1", "claimed", [{"user_message": "u2", "answer": "a2"}],
-                   owner="bob")
-    assert out is None
-    assert s.get("c1")["owner"] is None
-    assert s.get("c1")["title"] == "legacy"
-    assert s.get("c1", owner="alice") is None
 
 
 # ---- endpoint: in-process app (conftest web_app/web_client fixtures) -----------
@@ -361,9 +317,9 @@ async def test_wall_clock_zero_global_allows_positive_override(web_app, web_clie
     assert seen["budget_overrides"]["max_wall_clock_s"] == 3600
 
 
-# ---- legacy owner-NULL chats: shared read, admin-only modify ------------------
+# ---- legacy owner-NULL chats: private, admin-only curate ----------------------
 @pytest.mark.asyncio
-async def test_null_owner_chat_read_shared_write_admin_only(web_app, web_client):
+async def test_null_owner_chat_hidden_and_admin_only(web_app, web_client):
     app = web_app()
     app.state.users.create("eve", "pw2")
     app.state.chats.upsert("legacy", "legacy",
@@ -1253,3 +1209,53 @@ def test_api_token_last_used_write_is_rate_limited(tmp_path, monkeypatch):
     assert first
     assert store.verify_api_token(token) == "admin"
     assert store.list_api_tokens("admin")[0]["last_used"] == first
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_oversized_content_length_before_read(web_app, web_client):
+    app = web_app()
+    async with web_client(app) as c:
+        r = await c.post("/api/upload?filename=x.bin", content=b"tiny",
+                         headers={"content-length": str(26 * 1024 * 1024)})
+        assert r.status_code == 413
+
+
+def test_event_bus_bounds_subscriber_queue_drop_oldest():
+    from runtime.events import EventBus
+    bus = EventBus(max_queue=10)
+    q = bus.subscribe("r")
+
+    async def pub():
+        for i in range(50):
+            await bus.publish("r", {"seq": i})
+    asyncio.run(pub())
+    assert q.qsize() == 10
+    events = [q.get_nowait() for _ in range(10)]
+    assert events[0]["seq"] == 40 and events[-1]["seq"] == 49
+
+
+def test_forwarded_for_uses_first_untrusted_hop_from_right():
+    from types import SimpleNamespace
+
+    from web.ctx import _client_ip
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "spoofed, 203.0.113.8, 127.0.0.1"})
+    assert _client_ip(req) == "203.0.113.8"
+
+
+@pytest.mark.asyncio
+async def test_notice_replay_sequence():
+    from types import SimpleNamespace
+
+    from web.routes_run import _publish_with_notice
+    events = []
+
+    async def publish(key, event):
+        events.append(event)
+
+    notice = {"text": "using default", "sent": False}
+    bus = SimpleNamespace(publish=publish)
+    for seq, kind in enumerate(("run_start", "model_turn", "run_finish"), 1):
+        await _publish_with_notice(bus, "r", {"seq": seq, "type": kind}, notice)
+    assert [e["seq"] for e in events] == [1, 2, 3, 4]

@@ -4,6 +4,8 @@ import asyncio
 import tempfile
 from pathlib import Path, PurePosixPath
 
+import pytest
+
 from runtime.loop import AgentRuntime
 
 # _snapshot_protected is a staticmethod — grab the raw function. It lives on
@@ -367,3 +369,144 @@ def test_unprotect_waiver_leaves_a_visible_record():
     assert "tamper waiver" in rep and "test_a.py" in rep
     assert st["unprotect_applied"] == ["test_a.py"]
     assert st["unprotect_unmatched"] == []
+
+
+@pytest.mark.asyncio
+async def test_verifier_default_policy(tmp_path, monkeypatch):
+    from runtime import verify
+    seen = []
+
+    async def record(argv, **kwargs):
+        seen.extend(argv)
+        return 0, b"", b""
+
+    monkeypatch.setattr(verify, "proc_run", record)
+    monkeypatch.setattr(verify, "sandbox_missing", lambda prefix: None)
+    assert await verify.run_check("true", tmp_path, 10, {}) == (0, "")
+    assert {"--read-only=/", f"--read-write={tmp_path}", "--net=none",
+            "--noprofile", "--rlimit-nproc=256"} <= set(seen)
+
+
+# ---- verifier env scrubbing & fail-closed sandbox -------------------------
+
+def test_verify_command_env_scrubbing_and_sandbox_gate(monkeypatch, tmp_path):
+    class _VStub:
+        _run_verify_command = AgentRuntime._run_verify_command
+
+    class _BareCtx:
+        config = {"tools": {"code": {"run": {"sandbox_prefix": []}}}}
+
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "sk-should-not-leak")
+    monkeypatch.setenv("MY_VERIFY_TOKEN", "also-secret")
+    cmd = "echo K=${LITELLM_MASTER_KEY:-unset} T=${MY_VERIFY_TOKEN:-unset} P=${PATH:+set}"
+    code, out = asyncio.run(_VStub()._run_verify_command(cmd, tmp_path, 30, _BareCtx()))
+    assert code == 0 and "K=unset T=unset P=set" in out
+
+    class _EnvCtx:
+        config = {"tools": {"code": {"run": {"sandbox_prefix": [],
+                                             "default_env": {"VERIFY_FLAG": "on"}}}}}
+    code, out = asyncio.run(
+        _VStub()._run_verify_command("echo F=$VERIFY_FLAG", tmp_path, 30, _EnvCtx()))
+    assert code == 0 and "F=on" in out
+
+    monkeypatch.setattr("shutil.which", lambda b: None)
+
+    class _DefCtx:
+        config = {"tools": {"code": {"run": {}}}}
+
+    code, out = asyncio.run(_VStub()._run_verify_command("echo hi", tmp_path, 30, _DefCtx()))
+    assert code == 126 and "sandbox" in out and "firejail" in out
+    code2, out2 = asyncio.run(_VStub()._run_verify_command("echo hi", tmp_path, 30, _BareCtx()))
+    assert code2 == 0 and "hi" in out2
+
+
+# ---- loop-level verify.unprotect tamper waiver ----------------------------
+
+def _run_unprotect_child(tmp_path, verify):
+    import json
+
+    from runtime.selector import ToolSelector
+    from runtime.tool_base import ToolResult
+
+    class _RealWrite:
+        private = False
+        name = "fs.write"
+        def needs_confirmation(self, args, ctx): return False
+        def to_openai_schema(self):
+            return {"type": "function", "function": {"name": self.name, "description": "", "parameters": {}}}
+        async def execute(self, args, ctx):
+            p = Path(ctx.work_root) / args["path"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(args["content"])
+            return ToolResult(status="ok", result={"path": args["path"]})
+
+    class _Reg:
+        def __init__(self): self._tools = {"fs.write": _RealWrite()}
+        def all(self): return list(self._tools.values())
+        def get(self, name): return self._tools.get(name)
+        def openai_schemas(self, allowed=None):
+            return [t.to_openai_schema() for n, t in self._tools.items()
+                    if allowed is None or n in allowed]
+
+    class _Trace:
+        def start_run(self, *a, **k): pass
+        def log(self, *a, **k): pass
+        def finish_run(self, *a, **k): pass
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "test_service.py").write_text("def test_svc(): assert TIMEOUT == 30")
+    rt = AgentRuntime.__new__(AgentRuntime)
+    rt.config = {
+        "orchestrator": {"model": "local-orchestrator", "litellm_base": "http://x:4000"},
+        "budgets": {"max_iterations": 8, "max_wall_clock_s": 60.0,
+                    "max_cost_usd": 1.0, "max_total_tokens": 100000},
+        "privacy": {"remote_llm_tools": []},
+        "tools": {"code": {"run": {"sandbox_prefix": []}}},
+    }
+    rt.registry = _Reg()
+    rt.selector = ToolSelector(rt.registry, rt.config)
+    rt.trace = _Trace()
+    rt.system_prompt = "test"
+    rt.skill_catalog = ""
+    rt.litellm_base = "http://x:4000"
+    rt.model = "local-orchestrator"
+    rt.cost_table = {}
+    rt.brain_info = {}
+    rt.vision_enabled = False
+    rt._local_concurrency = {}
+    rt._local_aliases = frozenset()
+    rt._model_sems = {}
+    rt._poll_safe = set()
+    turns = [
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": "c1", "type": "function",
+                         "function": {"name": "fs.write",
+                                      "arguments": json.dumps({
+                                          "path": "test_service.py",
+                                          "content": "def test_svc(): assert TIMEOUT_S == 30"})}}]},
+        {"role": "assistant", "content": "renamed, test adjusted"},
+    ]
+
+    async def fake_turn(messages, tools_schema, model=None, think=True, sampling=None):
+        return {"message": turns.pop(0), "usage": {}}
+    rt._model_turn = fake_turn
+    return asyncio.run(rt.run("rename the setting and adjust the test",
+                              work_root=str(tmp_path), verify=verify))
+
+
+def test_loop_verify_unprotect_declared_undeclared_and_narrow(tmp_path):
+    out_ok = _run_unprotect_child(tmp_path / "ok", {"command": "true", "max_checks": 1,
+                                                    "unprotect": ["test_service.py"]})
+    assert out_ok["status"] == "ok" and out_ok["verified"] is True
+    assert "TAMPERING" not in out_ok["answer"] and out_ok["verify_tampered"] is None
+
+    out_bad = _run_unprotect_child(tmp_path / "bad", {"command": "true", "max_checks": 1})
+    assert out_bad["status"] == "unverified" and out_bad["verified"] is False
+    assert "VERIFIER TAMPERING" in out_bad["answer"]
+    assert out_bad["verify_tampered"] == ["test_service.py"]
+    assert "test_service.py" in out_bad["error"] and "undeclared" in out_bad["error"]
+
+    out_other = _run_unprotect_child(tmp_path / "other", {"command": "true", "max_checks": 1,
+                                                          "unprotect": ["test_other.py"]})
+    assert out_other["status"] == "unverified" and "VERIFIER TAMPERING" in out_other["answer"]
+    assert out_other["verify_tampered"] == ["test_service.py"]

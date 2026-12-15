@@ -275,3 +275,180 @@ def test_expand_disabled_patterns_wildcards():
             return [_T("web.search"), _T("web.fetch"), _T("code.run"), _T("memory.append")]
     out = _expand_disabled_patterns(["web.*", "memory.append"], _Reg())
     assert out == {"web.search", "web.fetch", "memory.append"}
+
+
+def test_resolve_v1_target_uses_exact_preset_alias():
+    from types import SimpleNamespace
+
+    from web.routes_openai import _resolve_v1_target
+    rt = SimpleNamespace(
+        model="local-orchestrator",
+        config={
+            "models": {
+                "presets": {
+                    "brain-a": {"alias": "local-orchestrator"},
+                    "brain-b": {"alias": "local-orchestrator"},
+                    "coder-a": {"alias": "local-specialist"},
+                    "coder-b": {"alias": "local-specialist"},
+                },
+            },
+        },
+    )
+    assert _resolve_v1_target("brain-a", "alice", rt)["model_override"] == "local-preset-brain-a"
+    assert _resolve_v1_target("brain-b", "alice", rt)["model_override"] == "local-preset-brain-b"
+    assert _resolve_v1_target("coder-a", "alice", rt)["model_override"] == "local-preset-coder-a"
+    assert _resolve_v1_target("coder-b", "alice", rt)["model_override"] == "local-preset-coder-b"
+    assert _resolve_v1_target("local-orchestrator", "alice", rt)["model_override"] == "local-orchestrator"
+    assert _resolve_v1_target("local-specialist", "alice", rt)["model_override"] == "local-specialist"
+
+
+@pytest.mark.asyncio
+async def test_openai_v1_exact_routing_error_envelopes_and_sanitized_500(
+        web_app, web_client, monkeypatch):
+    app = web_app()
+    app.state.runtime.config.setdefault("models", {})["presets"] = {
+        "brain-a": {"alias": "local-orchestrator"},
+        "brain-b": {"alias": "local-orchestrator"},
+    }
+    app.state.users.create("alice", "alicepass123", is_admin=False)
+    seen_models: list[str | None] = []
+
+    async def ok_run(*_a, **kw):
+        seen_models.append(kw.get("model"))
+        return {"status": "ok", "answer": "ok", "tokens": {"prompt": 1, "completion": 1}}
+
+    monkeypatch.setattr(app.state.runtime, "run", ok_run)
+    async with web_client(app, "alice", "alicepass123") as alice:
+        ra = await alice.post("/v1/chat/completions", json={
+            "model": "brain-a", "messages": [{"role": "user", "content": "hi"}],
+        })
+        rb = await alice.post("/v1/chat/completions", json={
+            "model": "brain-b", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert ra.status_code == 200 and rb.status_code == 200
+        assert seen_models == ["local-preset-brain-a", "local-preset-brain-b"]
+
+        r400 = await alice.post("/v1/chat/completions", json={"model": "jaynet", "messages": []})
+        assert r400.status_code == 400
+        assert "detail" not in r400.json() and "error" in r400.json()
+
+        async def boom_run(*_a, **_kw):
+            raise RuntimeError("sqlite failure at /srv/data/users.db")
+
+        monkeypatch.setattr(app.state.runtime, "run", boom_run)
+        r500 = await alice.post("/v1/chat/completions", json={
+            "model": "jaynet", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r500.status_code == 500
+        body500 = r500.json()
+        assert "detail" not in body500 and body500["error"]["code"] == "run_failed"
+        assert "agent run failed" in body500["error"]["message"]
+        assert "/srv/data/users.db" not in body500["error"]["message"]
+        assert "RuntimeError" not in body500["error"]["message"]
+
+        r_sse = await alice.post("/v1/chat/completions", json={
+            "model": "jaynet", "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r_sse.status_code == 200 and "agent run failed" in r_sse.text
+        assert "/srv/data/users.db" not in r_sse.text
+        assert "RuntimeError" not in r_sse.text
+
+
+@pytest.mark.asyncio
+async def test_model_switch_authz_and_live_verification(web_app, web_client, monkeypatch):
+    from runtime.tool_base import ToolResult
+    from tools.model import catalog as model_cat
+    from web import server as web_srv
+    app = web_app()
+    app.state.runtime.config.setdefault("models", {})["presets"] = {
+        "local-coder": {"alias": "local-specialist", "role": "coder", "port": 18099},
+    }
+    app.state.users.create("alice", "alicepass123", is_admin=False)
+    app.state.users.create("admin1", "adminpass123", is_admin=True)
+    use_calls = []
+
+    async def fake_execute(self, args, ctx):
+        use_calls.append(args)
+        return ToolResult(status="ok", result={"status": "busy", "error": "GPU busy"})
+
+    async def always_dead(_rt, _imp):
+        return False
+
+    monkeypatch.setattr(web_srv, "_imp_local_alive", always_dead)
+    monkeypatch.setattr(model_cat.ModelUse, "execute", fake_execute)
+    async with web_client(app, "alice", "alicepass123") as alice:
+        assert (await alice.post("/api/chat/model", json={"target": "local-coder"})).status_code == 403
+        assert use_calls == [] and app.state.users.get_brain_override("alice") == {}
+    async with web_client(app, "admin1", "adminpass123") as admin:
+        assert (await admin.post("/api/chat/model", json={"target": "local-coder"})).status_code == 502
+        assert len(use_calls) == 1 and app.state.users.get_brain_override("admin1") == {}
+
+    alive_state = {"up": False}
+
+    async def fake_ok_execute(self, args, ctx):
+        alive_state["up"] = True
+        return ToolResult(status="ok", result={"status": "ready"})
+
+    async def check_alive(_rt, _imp):
+        return alive_state["up"]
+
+    monkeypatch.setattr(web_srv, "_imp_local_alive", check_alive)
+    monkeypatch.setattr(model_cat.ModelUse, "execute", fake_ok_execute)
+    async with web_client(app, "admin1", "adminpass123") as admin:
+        assert (await admin.post("/api/chat/model", json={"target": "local-coder"})).status_code == 200
+        assert app.state.users.get_brain_override("admin1").get("preset") == "local-coder"
+
+
+@pytest.mark.asyncio
+async def test_openai_v1_unknown_model_404_and_error_propagation(web_app, web_client, monkeypatch):
+    app = web_app()
+    app.state.users.create("alice", "alicepass123", is_admin=False)
+    async with web_client(app, "alice", "alicepass123") as alice:
+        r404 = await alice.post("/v1/chat/completions", json={
+            "model": "totally-nonexistent-model-xyz",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r404.status_code == 404 and "detail" not in r404.json()
+        assert r404.json()["error"]["code"] == "model_not_found"
+
+        async def fail_run(*_a, **_kw):
+            return {"status": "error", "error": "upstream model exploded", "answer": ""}
+
+        monkeypatch.setattr(app.state.runtime, "run", fail_run)
+        r500 = await alice.post("/v1/chat/completions", json={
+            "model": "jaynet", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r500.status_code == 500 and "detail" not in r500.json()
+        assert "exploded" in r500.json()["error"]["message"]
+
+        async def budget_run(*_a, **_kw):
+            return {"status": "budget_exceeded", "error": "token cap hit", "answer": ""}
+
+        monkeypatch.setattr(app.state.runtime, "run", budget_run)
+        r429 = await alice.post("/v1/chat/completions", json={
+            "model": "jaynet", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r429.status_code == 429 and r429.json()["error"]["code"] == "budget_exceeded"
+        r_sse = await alice.post("/v1/chat/completions", json={
+            "model": "jaynet", "stream": True, "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r_sse.status_code == 200 and '"error"' in r_sse.text
+        assert '"finish_reason": "stop"' not in r_sse.text and "data: [DONE]" not in r_sse.text
+
+
+@pytest.mark.asyncio
+async def test_self_service_schedule_stamps_created_by_owner(web_app, web_client, tmp_path):
+    from runtime.scheduler import ScheduleStore
+    app = web_app()
+    app.state.runtime.config.setdefault("tools", {}).setdefault("schedule", {})["store"] = str(tmp_path / "s.json")
+    app.state.users.create("alice", "alicepass123", is_admin=False)
+    app.state.users.set_schedules_allowed("alice", True)
+    async with web_client(app, "alice", "alicepass123") as alice:
+        r = await alice.post("/api/user/schedules", json={
+            "kind": "every", "every": "10m", "prompt": "check status",
+        })
+        assert r.status_code == 200, r.text
+        sid = r.json()["schedule"]["id"]
+    entry = next(e for e in ScheduleStore(tmp_path / "s.json").list() if e["id"] == sid)
+    assert entry["created_by"] == "alice"

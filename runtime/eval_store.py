@@ -243,7 +243,8 @@ class EvalStore:
                              ("model_files", "TEXT"),
                              ("cache_hit_ratio", "REAL"),
                              ("overlay_version", "INTEGER"),
-                             ("overlay_hash", "TEXT")):
+                             ("overlay_hash", "TEXT"),
+                             ("delegation_json", "TEXT")):
                 if col not in cols:
                     self._conn.execute(
                         f"ALTER TABLE results ADD COLUMN {col} {ddl}")
@@ -281,7 +282,8 @@ class EvalStore:
                       model_files: str | list | None = None,
                       cache_hit_ratio: float | None = None,
                       overlay_version: int | None = None,
-                      overlay_hash: str | None = None) -> dict:
+                      overlay_hash: str | None = None,
+                      delegation_json: str | None = None) -> dict:
         import runtime
         blob = _transcript_blob(transcript)
         if isinstance(model_files, (list, tuple)):
@@ -292,15 +294,15 @@ class EvalStore:
                 " judge_model, cost_usd, tokens, elapsed_s, status, run_ids,"
                 " transcript, brain, benchmark, version, fallback, git_sha,"
                 " git_dirty, prompt_hash, config_hash, specialist_preset,"
-                " model_files, cache_hit_ratio, overlay_version, overlay_hash)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " model_files, cache_hit_ratio, overlay_version, overlay_hash, delegation_json)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (test_id, time.time(), int(passed), score, judge_notes,
                  judge_model, round(cost_usd, 6), int(tokens),
                  round(elapsed_s, 2), status, json.dumps(run_ids), blob, brain,
                  int(benchmark), runtime.__version__, fallback, git_sha,
                  (None if git_dirty is None else int(bool(git_dirty))),
                  prompt_hash, config_hash, specialist_preset, model_files,
-                 cache_hit_ratio, overlay_version, overlay_hash))
+                 cache_hit_ratio, overlay_version, overlay_hash, delegation_json))
             row = self._conn.execute("SELECT * FROM results WHERE id=?",
                                      (cur.lastrowid,)).fetchone()
         return dict(row)
@@ -321,9 +323,12 @@ class EvalStore:
 
     def results(self, test_id: str | None = None, limit: int = 50,
                 brain: str | list[str] | tuple[str, ...] | None = None,
-                since_ts: float | None = None) -> list[dict]:
-        parts: list[str] = []
+                since_ts: float | None = None, *, live_only: bool = False,
+                unlabelled: bool = False) -> list[dict]:
+        parts: list[str] = ["benchmark=0"] if live_only else []
         args: list[Any] = []
+        if unlabelled:
+            parts.append("COALESCE(brain, '')=''")
         if test_id:
             parts.append("test_id=?")
             args.append(test_id)
@@ -340,7 +345,7 @@ class EvalStore:
         q = "SELECT * FROM results"
         if parts:
             q += " WHERE " + " AND ".join(parts)
-        q += " ORDER BY ts DESC LIMIT ?"
+        q += " ORDER BY ts DESC, id DESC LIMIT ?"
         args.append(max(1, min(int(limit), 500)))
         with self._lock:
             return [dict(r) for r in self._conn.execute(q, tuple(args)).fetchall()]
@@ -355,16 +360,17 @@ class EvalStore:
         return {r["test_id"]: dict(r) for r in rows}
 
     def trend(self, test_id: str, limit: int = 30,
-              brain: str | list[str] | tuple[str, ...] | None = None) -> list[dict]:
+              brain: str | list[str] | tuple[str, ...] | None = None,
+              since_ts: float | None = None) -> list[dict]:
         """Oldest-first pass/score series for the trend view. Default (brain
         None) covers live runs only — benchmark reps are filtered out; pass one
         or more brain labels to scope to those variants."""
-        where, args = self._filters(None, brain)   # always a WHERE clause
+        where, args = self._filters(since_ts, brain)   # always a WHERE clause
         with self._lock:
             rows = self._conn.execute(
                 "SELECT ts, passed, score, cost_usd, judge_model, brain"
                 " FROM results" + where
-                + " AND test_id=? ORDER BY ts DESC LIMIT ?",
+                + " AND test_id=? ORDER BY ts DESC, id DESC LIMIT ?",
                 (*args, test_id, max(1, min(int(limit), 200)))).fetchall()
         out = []
         for r in reversed(rows):
@@ -381,12 +387,13 @@ class EvalStore:
 
     @staticmethod
     def _filters(since_ts: float | None,
-                 brain: str | list[str] | tuple[str, ...] | None) -> tuple[str, tuple]:
+                 brain: str | list[str] | tuple[str, ...] | None, *,
+                 valid_only: bool = True) -> tuple[str, tuple]:
         """WHERE clause for the statistics queries. brain None/empty = default
         live view: benchmark-variant rows are excluded so rep spam cannot
         move the trend/flakiness numbers. One or more brain labels select
         exactly those variants' rows (incl. their benchmark rows)."""
-        parts: list[str] = [_VALID_RESULT]
+        parts: list[str] = [_VALID_RESULT] if valid_only else []
         args: list[Any] = []
         if since_ts is not None:
             parts.append("ts>=?")
@@ -401,6 +408,45 @@ class EvalStore:
         else:
             parts.append("benchmark=0")
         return (" WHERE " + " AND ".join(parts), tuple(args))
+
+    def delegation_report(self, since_ts: float | None = None,
+                          brain: list[str] | None = None) -> dict:
+        from runtime.eval_delegation import report
+        where, args = self._filters(since_ts, brain)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, test_id, brain, passed, elapsed_s, run_ids, delegation_json "
+                "FROM results" + where, args).fetchall()
+        return report(rows)
+
+    def overview(self, since_ts: float | None = None,
+                 brain: str | list[str] | tuple[str, ...] | None = None) -> dict:
+        """One vote per case and brain, using its two newest valid outcomes."""
+        where, args = self._filters(since_ts, brain, valid_only=False)
+        # Keep excluded runs in a separate partition so they never displace
+        # either outcome. The window covers the full selection, unlike the ledger.
+        query = f"""
+            WITH scoped AS (
+                SELECT test_id, NULLIF(brain, '') AS brain, ts, id, passed, elapsed_s,
+                       ({_VALID_RESULT}) AS valid
+                FROM results {where}
+            ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY test_id, brain, valid ORDER BY ts DESC, id DESC
+                ) AS pos FROM scoped
+            )
+            SELECT test_id, brain, valid, COUNT(*) AS runs, SUM(passed) AS passes,
+                   MAX(ts) AS last_ts,
+                   MAX(CASE WHEN pos=1 THEN passed END) AS latest,
+                   MAX(CASE WHEN pos=2 THEN passed END) AS previous,
+                   MAX(CASE WHEN pos=1 AND passed AND elapsed_s>0 THEN elapsed_s END) AS latest_s,
+                   MAX(CASE WHEN pos=2 AND passed AND elapsed_s>0 THEN elapsed_s END) AS previous_s
+            FROM ranked GROUP BY test_id, brain, valid ORDER BY last_ts DESC
+        """
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        cases = [dict(r) for r in rows if r["valid"]]
+        return {"cases": cases, "excluded": sum(r["runs"] for r in rows if not r["valid"])}
 
     def kpis(self, since_ts: float | None = None,
              brain: str | list[str] | tuple[str, ...] | None = None) -> dict:
@@ -520,20 +566,23 @@ class EvalStore:
                 "avg_score": (sum(scores) / len(scores)) if scores else None}
 
     def compare(self, a_from: float, a_to: float,
-                b_from: float, b_to: float) -> list[dict]:
+                b_from: float, b_to: float, *, brain: list[str] | None = None,
+                live_only: bool = False) -> list[dict]:
         """Per-test pass/score deltas between two windows (b − a); deltas are
         None when either side has no runs for that test."""
+        where, args = self._filters(None, brain) if brain or live_only else (" WHERE " + _VALID_RESULT, ())
         with self._lock:
             rows = self._conn.execute(
-                "SELECT test_id, ts, passed, score, judge_model FROM results"
-                " WHERE ((ts>=? AND ts<=?) OR (ts>=? AND ts<=?)) AND "
-                + _VALID_RESULT +
-                " ORDER BY test_id, ts",
-                (a_from, a_to, b_from, b_to)).fetchall()
+                "SELECT test_id, ts, passed, score, judge_model FROM results" + where +
+                " AND ((ts>=? AND ts<=?) OR (ts>=? AND ts<=?)) ORDER BY test_id, ts",
+                (*args, a_from, a_to, b_from, b_to)).fetchall()
         windows: dict[str, dict[str, list]] = {}
         for r in rows:
-            side = "a" if a_from <= r["ts"] <= a_to else "b"
-            windows.setdefault(r["test_id"], {"a": [], "b": []})[side].append(r)
+            sides = windows.setdefault(r["test_id"], {"a": [], "b": []})
+            if a_from <= r["ts"] <= a_to:
+                sides["a"].append(r)
+            if b_from <= r["ts"] <= b_to:
+                sides["b"].append(r)
         out = []
         for test_id, w in windows.items():
             a, b = self._window_side(w["a"]), self._window_side(w["b"])
@@ -564,7 +613,7 @@ class EvalStore:
                        since_ts: float | None = None) -> list[dict]:
         """Per-test aggregates split by brain label — the benchmark matrix.
         Each row carries per_brain[label] = {runs, pass_rate, avg_score,
-        avg_cost_usd, avg_elapsed_s, avg_tokens, avg_cache_hit_ratio,
+        avg_cost_usd, avg_elapsed_s, avg_resolution_s, avg_tokens, avg_cache_hit_ratio,
         delegation_rate}; labels
         with no runs for a test are simply absent from the map.
         delegation_rate is the routing scorecard's number 1: the fraction
@@ -593,6 +642,8 @@ class EvalStore:
             per_brain = {}
             for label, rs in per.items():
                 scores = [s for r in rs if (s := _judged_score(r)) is not None]
+                # The legacy elapsed column defaults to zero for unmeasured runs.
+                times = [r["elapsed_s"] for r in rs if r["passed"] and (r["elapsed_s"] or 0) > 0]
                 delegated = sum(
                     1 for r in rs
                     if delegating & set(_parse_run_ids(r["run_ids"])))
@@ -604,6 +655,7 @@ class EvalStore:
                     "avg_score": (sum(scores) / len(scores)) if scores else None,
                     "avg_cost_usd": sum(r["cost_usd"] or 0 for r in rs) / len(rs),
                     "avg_elapsed_s": sum(r["elapsed_s"] or 0 for r in rs) / len(rs),
+                    "avg_resolution_s": sum(times) / len(times) if times else None,
                     "avg_tokens": sum(r["tokens"] or 0 for r in rs) / len(rs),
                     # mean of the per-case tokens-weighted ratios (rows
                     # recorded before the cache_hit_ratio column stay NULL

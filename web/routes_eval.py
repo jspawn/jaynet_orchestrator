@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -435,7 +436,8 @@ def register(app, s):
 
     @app.get("/api/admin/evals/results")
     async def eval_results(test_id: str | None = None, limit: int = 50,
-                           brain: str | None = None, days: int | None = None):
+                           brain: str | None = None, days: int | None = None,
+                           live_only: bool = False, unlabelled: bool = False):
         brains = _parse_brains(brain)
         since = None
         if days is not None:
@@ -447,7 +449,7 @@ def register(app, s):
         store = _store()
         try:
             rows = store.results(test_id or None, limit, brain=brains,
-                                 since_ts=since)
+                                 since_ts=since, live_only=live_only, unlabelled=unlabelled)
         finally:
             store.close()
         for r in rows:      # the transcript blob is for the detail view, not lists
@@ -455,12 +457,15 @@ def register(app, s):
         return {"results": rows}
 
     @app.get("/api/admin/evals/trend/{case_id}")
-    async def eval_trend(case_id: str, brain: str | None = None):
+    async def eval_trend(case_id: str, brain: str | None = None, days: int = 0):
+        if not 0 <= days <= 3650:
+            raise HTTPException(status_code=400, detail="days must be between 0 and 3650")
         _check_id(case_id)
         brains = _parse_brains(brain)
         store = _store()
         try:
-            trend = store.trend(case_id, brain=brains)
+            trend = store.trend(case_id, brain=brains,
+                                since_ts=time.time() - days * 86400 if days else None)
         finally:
             store.close()
         return {"trend": trend}
@@ -498,6 +503,17 @@ def register(app, s):
         return out
 
     # ---- statistics (literal paths stay above /{case_id}) ----
+    @app.get("/api/admin/evals/delegations")
+    def eval_delegations(days: int = 30, brain: str | None = None):
+        if not 0 <= days <= 3650:
+            raise HTTPException(status_code=400, detail="days must be between 0 and 3650")
+        brains = _parse_brains(brain)
+        store = _store()
+        try:
+            return store.delegation_report(time.time() - days * 86400 if days else None, brains)
+        finally:
+            store.close()
+
     @app.get("/api/admin/evals/stats")
     async def eval_stats(days: int = 30, brain: str | None = None):
         if days < 0 or days > 3650:
@@ -512,6 +528,7 @@ def register(app, s):
                    "brain": ",".join(brains) if brains else None,
                    "brains": brains or [],
                    "kpis": store.kpis(since, brain=brains),
+                   "overview": store.overview(since, brain=brains),
                    "per_case": store.per_case_stats(since, brain=brains),
                    "series": store.series(since, brain=brains),
                    "versions": store.versions()}
@@ -536,14 +553,15 @@ def register(app, s):
         return ts + 86399.999 if end_of_day else ts
 
     @app.get("/api/admin/evals/compare")
-    async def eval_compare(a_from: str, a_to: str, b_from: str, b_to: str):
+    async def eval_compare(a_from: str, a_to: str, b_from: str, b_to: str,
+                           brain: str | None = None, live_only: bool = False):
         af = _parse_ts(a_from, "a_from")
         at = _parse_ts(a_to, "a_to", end_of_day=True)
         bf = _parse_ts(b_from, "b_from")
         bt = _parse_ts(b_to, "b_to", end_of_day=True)
         store = _store()
         try:
-            rows = store.compare(af, at, bf, bt)
+            rows = store.compare(af, at, bf, bt, brain=_parse_brains(brain), live_only=live_only)
         finally:
             store.close()
         return {"a": {"from": af, "to": at}, "b": {"from": bf, "to": bt},
@@ -997,6 +1015,7 @@ def register(app, s):
                     stopped_early = False
                     cancelled = False
                     suites = []
+                    benchmark_id = uuid.uuid4().hex
                     for v in variants:
                         for rep in range(v["reps"]):
                             if _SUITE_STATE["cancelling"]:
@@ -1014,7 +1033,7 @@ def register(app, s):
                                 runtime, cases, store,
                                 disabled_tools=set(
                                     users.get_global_disabled_tools()),
-                                variant=v, progress=progress,
+                                variant={**v, "_benchmark_id": benchmark_id}, progress=progress,
                                 should_stop=lambda: bool(
                                     _SUITE_STATE["cancelling"]))
                             summary.pop("results", None)
@@ -1028,6 +1047,7 @@ def register(app, s):
                         "suites": len(suites),
                         "passed": sum(s["passed"] for s in suites),
                         "failed": sum(s["failed"] for s in suites),
+                        "invalid": sum(s.get("invalid", 0) for s in suites),
                         "stopped_early": stopped_early,
                         "cancelled": cancelled,
                         "cost_usd": round(sum(s["cost_usd"]

@@ -86,3 +86,42 @@ def test_zero_means_no_ceiling_everywhere():
     b.check()          # must not raise
     frac, name = b.pressure()
     assert frac == 0.0
+
+
+# ---- wall-clock liveness extensions ---------------------------------------
+
+def _wc_budget(grace=0, ext=0, wall=1200.0, age=0.0):
+    import time
+    return Budget(max_iterations=0, max_wall_clock_s=wall, max_cost_usd=0,
+                  max_total_tokens=0, wall_clock_grace_s=grace,
+                  wall_clock_max_extensions=ext,
+                  started_at=time.monotonic() - age)
+
+
+def test_wall_clock_extensions_disabled_active_and_unlimited():
+    import time
+
+    import pytest
+
+    from runtime.budget import BudgetExceeded
+
+    with pytest.raises(BudgetExceeded) as ei:
+        _wc_budget(age=1300).check()
+    assert ei.value.reason == "max_wall_clock_s" and ei.value.details["extensions_used"] == 0
+
+    b = _wc_budget(grace=120, ext=5, age=1300)
+    b.check()
+    assert b.wc_extensions_used == 1 and b.max_wall_clock_s == 1320
+    assert b.summary()["wall_clock_extensions"] == 1
+    for want in (2, 3, 4, 5):
+        b.started_at = time.monotonic() - (b.max_wall_clock_s + 1)
+        b.check()
+        assert b.wc_extensions_used == want
+    b.started_at = time.monotonic() - 1900
+    with pytest.raises(BudgetExceeded) as ei2:
+        b.check()
+    assert ei2.value.details["extensions_used"] == 5 and ei2.value.details["limit"] == 1800
+
+    b0 = _wc_budget(grace=120, ext=5, wall=0, age=99999)
+    b0.check()
+    assert b0.wc_extensions_used == 0

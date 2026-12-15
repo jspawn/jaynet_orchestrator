@@ -54,29 +54,6 @@ def test_all_empty_is_loud_error(monkeypatch):
     assert "browser: 0 results" in r.error
 
 
-def test_ddg_last_resort_empty_also_errors(monkeypatch):
-    """No searXNG, no Tavily key, DDG bot-block empty → error, not ok+[]."""
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    async def _empty(self, *a):
-        return []
-    monkeypatch.setattr(WebSearch, "_search_ddg", _empty)
-    monkeypatch.setattr(WebSearch, "_search_browser", _empty)
-    r = _run(WebSearch())
-    assert r.status == "error"
-    assert "ddg: 0 results" in r.error
-
-
-def test_non_empty_first_backend_still_wins(monkeypatch):
-    """Healthy searXNG short-circuits as before."""
-    async def _searxng(self, endpoint, query, n):
-        return [{"title": "a", "url": "b", "snippet": "c"}]
-    monkeypatch.setattr(WebSearch, "_search_searxng", _searxng)
-    cfg = {"tools": {"web": {"search_endpoint": "http://x/search"}}}
-    r = _run(WebSearch(), cfg)
-    assert r.status == "ok"
-    assert r.result[0]["title"] == "a"
-
-
 def test_browser_last_resort_returns_results(monkeypatch):
     """All lightweight backends empty → browser SERP scrape saves the call."""
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
@@ -89,18 +66,6 @@ def test_browser_last_resort_returns_results(monkeypatch):
     r = _run(WebSearch())
     assert r.status == "ok"
     assert r.result[0]["title"] == "b"
-
-
-def test_browser_empty_joins_loud_error(monkeypatch):
-    """Browser rung empty too → its line appears in the degraded error."""
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    async def _empty(self, *a):
-        return []
-    monkeypatch.setattr(WebSearch, "_search_ddg", _empty)
-    monkeypatch.setattr(WebSearch, "_search_browser", _empty)
-    r = _run(WebSearch())
-    assert r.status == "error"
-    assert "browser: 0 results" in r.error
 
 
 def test_browser_search_disabled_skips_rung(monkeypatch):
@@ -120,3 +85,51 @@ def test_browser_search_disabled_skips_rung(monkeypatch):
     assert r.status == "error"
     assert called == []
     assert "browser" not in r.error
+
+
+# ---- backend priority & failure fall-through ------------------------------
+
+def _stub_backends(monkeypatch, *, searxng=None, tavily=None, ddg=None, browser=None):
+    for name, result in (("searxng", searxng), ("tavily", tavily),
+                         ("ddg", ddg), ("browser", browser)):
+        if result is None:
+            continue
+        async def fake(*a, _r=result, **k):
+            if isinstance(_r, Exception):
+                raise _r
+            return _r
+        monkeypatch.setattr(WebSearch, f"_search_{name}", fake)
+
+
+def test_backend_priority_and_failure_fallthrough(monkeypatch):
+    cfg = {"tools": {"web": {"search_endpoint": "http://searx.local/search"}}}
+    monkeypatch.setenv("TAVILY_API_KEY", "k")
+
+    # SearxNG wins over Tavily
+    _stub_backends(monkeypatch, searxng=[{"via": "searxng"}], tavily=[{"via": "tavily"}])
+    res = _run(WebSearch(), cfg)
+    assert res.status == "ok" and res.result == [{"via": "searxng"}]
+
+    # SearxNG failure falls through to Tavily
+    _stub_backends(monkeypatch, searxng=RuntimeError("down"), tavily=[{"via": "tavily"}])
+    res = _run(WebSearch(), cfg)
+    assert res.status == "ok" and res.result == [{"via": "tavily"}]
+
+    # SearxNG + Tavily down falls through to DDG
+    _stub_backends(monkeypatch, searxng=RuntimeError("down"),
+                   tavily=RuntimeError("down"), ddg=[{"via": "ddg"}])
+    res = _run(WebSearch(), cfg)
+    assert res.status == "ok" and res.result == [{"via": "ddg"}]
+
+    # No endpoint skips SearxNG
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    _stub_backends(monkeypatch, searxng=[{"via": "searxng"}], ddg=[{"via": "ddg"}])
+    res = _run(WebSearch(), {"tools": {"web": {}}})
+    assert res.status == "ok" and res.result == [{"via": "ddg"}]
+
+    # All failing reports each backend
+    _stub_backends(monkeypatch, searxng=RuntimeError("boom"),
+                   ddg=RuntimeError("bust"), browser=RuntimeError("no browser"))
+    res = _run(WebSearch(), cfg)
+    assert res.status == "error"
+    assert "searxng" in res.error and "ddg" in res.error and "browser" in res.error

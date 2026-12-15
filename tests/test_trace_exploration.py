@@ -119,3 +119,57 @@ def test_exploration_reconciles_todo_snapshots_and_truncated_errors(tmp_path):
     todo_nodes = [n for n in ledger["nodes"] if n.get("source") == "todo"]
     assert [n["node_id"] for n in todo_nodes] == ["todo:1", "todo:2"]
     assert all(n["status"] == "done" for n in todo_nodes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_args", [
+    {"limit": 0}, {"limit": -5}, {"limit": 101}, {"limit": None},
+    {"limit": "10"}, {"limit": True}, {"max_payload_chars": 79},
+    {"max_payload_chars": 4001}, {"max_payload_chars": None},
+    {"max_payload_chars": "bad"},
+])
+async def test_trace_query_rejects_out_of_bounds_args(tmp_path, bad_args):
+    db = tmp_path / "trace.db"
+    t = Trace(str(db))
+    t.start_run("r1", "goal msg", owner="alice")
+    t.log("r1", "tool_result", 1, {"tool": "code.run", "status": "ok", "result_preview": "step 1"})
+    t.finish_run("r1", "ok")
+    ctx = ToolContext(request_id="b4", config={"trace": {"db_path": str(db)}},
+                      budget=None, owner="alice")
+    res = await TraceQuery().execute({"view": "exploration", "run_id": "r1", **bad_args}, ctx)
+    assert res.status == "error" and "must be an integer between" in (res.error or "")
+
+
+def test_exploration_non_positive_limit_and_parallel_invocation_correlation():
+    import json
+
+    from tools.trace import exploration
+    run_row = {"id": "r1", "user_message": "goal", "status": "ok"}
+    rows = [
+        {"id": 1, "kind": "tool_result", "iteration": 1,
+         "payload_json": json.dumps({"tool": "code.run", "status": "ok", "result_preview": "a"})},
+    ]
+    for lim in (0, -1, -99):
+        out = exploration.build(run_row, rows, limit=lim)
+        assert out["count"] == 0 and len(out["nodes"]) == 1
+        assert out["nodes"][0]["node_id"] == "goal:r1"
+
+    p_rows = [
+        {"id": 10, "kind": "subagent_start", "iteration": 1,
+         "payload_json": json.dumps({"name": "worker", "task": "first task",
+                                     "model": "m", "invocation_id": "inv-1"})},
+        {"id": 11, "kind": "subagent_start", "iteration": 1,
+         "payload_json": json.dumps({"name": "worker", "task": "second task",
+                                     "model": "m", "invocation_id": "inv-2"})},
+        {"id": 12, "kind": "subagent_finish", "iteration": 1,
+         "payload_json": json.dumps({"name": "worker", "status": "error",
+                                     "sub_run_id": "child-2", "invocation_id": "inv-2"})},
+        {"id": 13, "kind": "subagent_finish", "iteration": 1,
+         "payload_json": json.dumps({"name": "worker", "status": "ok",
+                                     "sub_run_id": "child-1", "invocation_id": "inv-1"})},
+    ]
+    out = exploration.build(run_row, p_rows, limit=20)
+    intents = {n["title"]: n for n in out["nodes"] if n["kind"] == "intent"}
+    assert intents["first task"]["status"] == "ok" and intents["first task"]["sub_run_id"] == "child-1"
+    assert intents["second task"]["status"] == "error" and intents["second task"]["sub_run_id"] == "child-2"
+    assert out["summary"]["open_intents"] == 0

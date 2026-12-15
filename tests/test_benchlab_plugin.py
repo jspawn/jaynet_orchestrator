@@ -777,22 +777,6 @@ def test_bench_import_tb_full(tools_mod, tb_task, tmp_path, monkeypatch, ctx):
     assert res3.status == "error" and "podman" in res3.error
 
 
-def test_bench_sources_lite_full_counts(tools_mod, tmp_path, monkeypatch, ctx):
-    d = tmp_path / "evals"
-    d.mkdir()
-    (d / "tb-lite-one.yaml").write_text(
-        "name: x\nturns: [{user: hi}]\njudge_rubric: r\n", encoding="utf-8")
-    (d / "tb-full-one.yaml").write_text(
-        "name: x\nturns: [{user: hi}]\njudge_rubric: r\n"
-        "container: {image: benchlab-tb-x-abc}\n", encoding="utf-8")
-    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", d)
-    res = run(tools_mod.BenchSources().execute({}, ctx()))
-    assert res.status == "ok"
-    tb = {s["id"]: s for s in res.result["sources"]}["terminal-bench"]
-    assert tb["imported_cases"] == 2
-    assert tb["imported_lite"] == 1 and tb["imported_full"] == 1
-
-
 def test_bench_sources_yaml_based_counting(tools_mod, tmp_path, monkeypatch,
                                            ctx):
     """Audit D4: lite/full split parses the YAML — a lite case whose checker
@@ -809,6 +793,29 @@ def test_bench_sources_yaml_based_counting(tools_mod, tmp_path, monkeypatch,
     tb = {s["id"]: s for s in res.result["sources"]}["terminal-bench"]
     assert tb["imported_cases"] == 2
     assert tb["imported_lite"] == 1 and tb["imported_full"] == 1
+
+
+@pytest.mark.asyncio
+async def test_benchlab_admin_api(web_app, web_client):
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location(
+        "benchlab_plugin_routes_test",
+        Path(__file__).resolve().parent.parent / "plugins" / "benchlab" / "routes.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    app = web_app()
+    mod.register(app, None)
+    async with web_client(app) as c:
+        r = await c.get("/api/admin/plugins/benchlab/api/overview")
+        assert r.status_code == 200
+        assert {s["id"] for s in r.json()["sources"]} == {"terminal-bench", "gaia", "bfcl"}
+        assert (await c.post("/api/admin/plugins/benchlab/api/import",
+                             json={"source": "nope"})).status_code == 400
+        mod._JOB.update(state="running", op="test")
+        assert (await c.post("/api/admin/plugins/benchlab/api/fetch")).status_code == 409
+        mod._JOB.update(state="idle", op=None)
 
 
 def test_test_layer_has_no_true_escape(tmp_path, monkeypatch):

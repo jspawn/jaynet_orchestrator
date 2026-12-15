@@ -10,7 +10,7 @@ class _Ctx:
         self.config = {}; self.calls = []; self._status = status
     async def spawn(self, task, *, tools=None, model=None, name=None, budget=None,
                     share_private=None, verify=None):
-        self.calls.append({"name": name, "tools": tools, "task": task})
+        self.calls.append({"name": name, "tools": tools, "task": task, "budget": budget})
         return {"status": self._status, "answer": "saved extracted.json — 12 records",
                 "files_changed": ["extracted.json"], "run_id": "r1"}
 
@@ -81,3 +81,97 @@ def test_page_url_alone_also_crawls():
     c = ctx.calls[0]
     assert c["name"] == "crawler"
     assert "https://ex.com/jobs?page={page}" in c["task"]
+
+
+def test_crawl_lane_budget_clamping_pagination_and_status():
+    # Budget caps pages and clamps max_pages to 100
+    ctx = _Ctx()
+    _run(ctx, {"url": "http://x", "describe": "d", "max_pages": 5})
+    assert ctx.calls[0]["budget"] == {"max_iterations": 5 * 4 + 8}
+    assert "next" in ctx.calls[0]["task"].lower() and "same site" in ctx.calls[0]["task"].lower()
+
+    ctx_hi = _Ctx()
+    _run(ctx_hi, {"url": "http://x", "describe": "d", "max_pages": 9999})
+    assert ctx_hi.calls[0]["budget"]["max_iterations"] == 100 * 4 + 8
+
+    ctx_tpl = _Ctx()
+    _run(ctx_tpl, {"url": "http://x", "describe": "jobs",
+                   "page_url": "http://x/jobs?page={page}",
+                   "start_page": 2, "max_pages": 3, "output": "out.json"})
+    task = ctx_tpl.calls[0]["task"]
+    assert "http://x/jobs?page={page}" in task and "from 2 to 4" in task
+    assert "APPEND to `out.json`" in task and "in the FILE" in task and "NEVER invent" in task
+
+    # budget_exceeded returns ok+hit_budget in crawl lane; real error surfaces
+    r_b = _run(_Ctx(status="budget_exceeded"),
+               {"url": "http://x", "describe": "d", "max_pages": 3})
+    assert r_b.status == "ok" and r_b.result["hit_budget"] is True
+    r_e = _run(_Ctx(status="error"),
+               {"url": "http://x", "describe": "d", "max_pages": 3})
+    assert r_e.status == "error"
+
+
+def test_legacy_web_crawl_alias_still_delegates():
+    from tools.web.crawl import WebCrawl
+    ctx = _Ctx()
+    r = asyncio.run(WebCrawl().execute(
+        {"url": "http://x", "describe": "d", "max_pages": 2}, ctx))
+    assert r.status == "ok" and ctx.calls[0]["name"] == "crawler"
+
+
+# ---- video-platform tarpit guard ------------------------------------------
+
+def test_video_host_matching_and_extract_fast_refusal():
+    from runtime.tool_base import ToolContext
+    from tools.web.search_fetch import video_host
+
+    for host, want in (
+        ("youtube.com", "youtube.com"),
+        ("www.youtube.com", "youtube.com"),
+        ("m.youtube.com", "youtube.com"),
+        ("youtu.be", "youtu.be"),
+        ("music.youtube.com", "youtube.com"),
+        ("wikipedia.org", None),
+        ("", None),
+        ("notyoutube.com", None),
+    ):
+        assert video_host(host) == want
+
+    def _boom_spawn(*a, **k):
+        raise AssertionError("spawn must not be called for video hosts")
+
+    ctx = ToolContext(request_id="t", config={}, budget=None)
+    ctx.spawn = _boom_spawn
+    r = asyncio.run(WebExtract().execute(
+        {"url": "https://www.youtube.com/watch?v=L1vXCYZAYYM",
+         "describe": "the transcript"}, ctx))
+    assert r.status == "error" and "video platform" in r.error and "web.fetch" in r.error
+
+
+def test_render_video_host_wait_until_downgrade_and_override(monkeypatch):
+    import tools.web.render as render_mod
+    from runtime.tool_base import ToolContext
+    from tools.web.render import WebRender
+
+    async def _no_ssrf(*a, **k):
+        return None
+
+    seen = {}
+
+    async def _fake_render(bcfg, url, wait_until=None, nav_timeout_ms=None,
+                           wait_selector=None, wait_ms=None):
+        seen["wait_until"] = wait_until
+        return "<html><body>player</body></html>", "t"
+
+    monkeypatch.setattr(render_mod, "ssrf_refusal", _no_ssrf)
+    monkeypatch.setattr(render_mod.session, "render_html", _fake_render)
+    ctx = ToolContext(request_id="t", config={"tools": {"web": {}}}, budget=None)
+
+    r1 = asyncio.run(WebRender().execute(
+        {"url": "https://youtu.be/L1vXCYZAYYM"}, ctx))
+    assert r1.status == "ok" and seen["wait_until"] == "domcontentloaded"
+    assert "video platform" in r1.result["note"]
+
+    r2 = asyncio.run(WebRender().execute(
+        {"url": "https://youtu.be/L1vXCYZAYYM", "wait_until": "load"}, ctx))
+    assert r2.status == "ok" and seen["wait_until"] == "load"

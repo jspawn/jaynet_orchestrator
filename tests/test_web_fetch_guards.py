@@ -308,13 +308,16 @@ def test_just_a_moment_marker_case_insensitive(monkeypatch):
     assert "bot-wall" in r.result["hint"]
 
 
-def test_normal_long_page_without_markers_no_hint(monkeypatch):
-    """The wall detector doesn't fire on ordinary long content."""
-    body = b"<html><body>" + b"real article text " * 100 + b"</body></html>"
-    _stub_transport(monkeypatch, _Resp([body]))
-    r = _run("https://example.com/article2")
-    assert r.status == "ok"
-    assert "hint" not in r.result
+def test_ssrf_blocks_ipv4_mapped_ipv6():
+    import ipaddress
+
+    from tools.web.search_fetch import _ip_blocked, ssrf_refusal
+    assert _ip_blocked(ipaddress.ip_address("::ffff:100.64.0.1")) == "carrier-grade NAT"
+    assert _ip_blocked(ipaddress.ip_address("::ffff:127.0.0.1")) == "loopback"
+    assert _ip_blocked(ipaddress.ip_address("::ffff:169.254.0.1")) is not None
+    assert _ip_blocked(ipaddress.ip_address("127.0.0.1")) == "loopback"
+    assert _ip_blocked(ipaddress.ip_address("2001:4860:4860::8888")) is None
+    assert asyncio.run(ssrf_refusal("::ffff:127.0.0.1")) == "loopback"
 
 
 def test_html_to_text_preserves_pre_indentation_and_newlines():

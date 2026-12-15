@@ -28,6 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, work_roots
 from tools.web.search_fetch import (
     _BINARY_RESPONSE_ERROR,
@@ -162,6 +163,16 @@ def _track_public_download(ctx: ToolContext, destination: Path | None,
     return result
 
 
+async def _check_hop(url: str) -> ToolResult | None:
+    if eval_integrity.excluded_url(url):
+        return eval_integrity.refusal("web.request")
+    host = urlparse(url).hostname or ""
+    reason = await ssrf_refusal(host)
+    if reason:
+        raise SsrfRefused(refusal_text("web.request", reason, host))
+    return None
+
+
 class WebRequest(Tool):
     name = "web.request"
     description = (
@@ -279,10 +290,8 @@ class WebRequest(Tool):
                     # Manual redirect following: re-check every hop against the
                     # SSRF guard so a public URL can't 302 into loopback/metadata.
                     for _ in range(_MAX_REDIRECTS + 1):
-                        hop_host = urlparse(url).hostname or ""
-                        hop_reason = await ssrf_refusal(hop_host)
-                        if hop_reason:
-                            raise SsrfRefused(refusal_text("web.request", hop_reason, hop_host))
+                        if refused := await _check_hop(url):
+                            return refused
                         async with client.stream(method, url, **kwargs) as r:
                             loc = (r.headers.get("location", "")
                                    if getattr(r, "is_redirect", False) else "")

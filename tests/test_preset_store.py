@@ -920,3 +920,10 @@ def test_think_switch_aliases():
     cfg["models"]["slots"]["specialist3"] = "specf"
     cfg["models"]["presets"]["specf"]["served_id"] = "x"
     assert "local-specialist3" not in ps.think_switch_aliases(cfg, base)
+
+
+def test_portable_preset_and_replica():
+    conf = "SERVER=saber\nSABER_BIN=local\nDEVICE_ENV=local\nCTX_SIZE=1024\n"
+    assert ps.portable_conf(conf) == "CTX_SIZE=1024\n"
+    cfg = {"models": {"presets": {"demo": {"caps": {"vision": True}}}}}
+    assert ps.vision_for_alias(cfg, "local-preset-demo-r1")

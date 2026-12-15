@@ -2,6 +2,7 @@
 ticker revocation of a disallowed owner, and the fire path (project work_root,
 run-history rows). runtime.run is mocked — no real model."""
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -93,12 +94,13 @@ class _Bus:
 
 class _Users:
     """Fake UserStore: `allowed` holds the accounts with the schedules flag."""
-    def __init__(self, admins=(), allowed=()):
+    def __init__(self, admins=(), allowed=(), disabled=()):
         self._admins = set(admins)
         self._allowed = set(allowed)
+        self._disabled = list(disabled)
 
     def get_global_disabled_tools(self):
-        return []
+        return list(self._disabled)
 
     def get_schedules_allowed(self, username):
         return username in self._allowed
@@ -511,3 +513,211 @@ def test_observe_source_error_advances_without_recording(tmp_path):
         assert store.list()[0]["last_status"] == "error"
 
     run(main())
+
+
+# ---- Tick fire-and-track, in-flight guard, orphan/disabled/bus hygiene ------
+
+def test_blocking_run_does_not_stall_other_due_entries(tmp_path):
+    async def main():
+        release = asyncio.Event()
+        started = []
+
+        async def fake_run(msg, **kw):
+            prompt = msg.split("TASK:\n")[-1]
+            started.append(prompt)
+            if prompt == "slow":
+                await release.wait()
+            return {"answer": "done", "status": "done"}
+
+        s, store, _ = _wired(tmp_path, fake_run, users=_Users(allowed=["a"]))
+        store.add({"owner": "a", "prompt": "slow", "kind": "once",
+                   "next_fire": time.time() - 1})
+        store.add({"owner": "a", "prompt": "fast", "kind": "once",
+                   "next_fire": time.time() - 1})
+
+        await s.scheduler_tick()
+        assert await _wait(lambda: len(started) == 2, 200)
+        assert sorted(started) == ["fast", "slow"]
+        assert any(t["turns"][-1]["user_message"] == "⏰ fast"
+                   for t in s.chats.upserts)
+        release.set()
+        assert await _wait(lambda: len(s.chats.upserts) == 2, 200)
+
+    run(main())
+
+
+def test_in_flight_entry_is_not_refired(tmp_path):
+    async def main():
+        release = asyncio.Event()
+        calls = []
+
+        async def fake_run(msg, **kw):
+            calls.append(1)
+            await release.wait()
+            return {"answer": "", "status": "done"}
+
+        s, store, _ = _wired(tmp_path, fake_run, users=_Users(allowed=["a"]))
+        store.add({"owner": "a", "prompt": "recur", "kind": "every",
+                   "every_s": 60, "next_fire": time.time() - 1})
+
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1
+        entry = store.list()[0]
+        assert entry["fire_count"] == 1 and entry["next_fire"] > time.time()
+
+        data = json.loads(store.path.read_text())
+        data[0]["next_fire"] = time.time() - 1
+        store.path.write_text(json.dumps(data))
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1
+
+        release.set()
+        await asyncio.sleep(0.05)
+        data = json.loads(store.path.read_text())
+        data[0]["next_fire"] = time.time() - 1
+        store.path.write_text(json.dumps(data))
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert len(calls) == 2
+        release.set()
+        await asyncio.sleep(0.05)
+
+    run(main())
+
+
+def test_failing_run_is_logged_and_guard_released(tmp_path, capsys):
+    async def main():
+        calls = []
+
+        async def boom(msg, **kw):
+            calls.append(1)
+            raise RuntimeError("model exploded")
+
+        s, store, _ = _wired(tmp_path, boom, users=_Users(allowed=["a"]))
+        store.add({"owner": "a", "prompt": "recur", "kind": "every",
+                   "every_s": 60, "next_fire": time.time() - 1})
+
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1
+
+        data = json.loads(store.path.read_text())
+        data[0]["next_fire"] = time.time() - 1
+        store.path.write_text(json.dumps(data))
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert len(calls) == 2
+
+    run(main())
+    out = capsys.readouterr().out
+    assert "[scheduler] run" in out and "model exploded" in out
+
+
+def test_orphaned_entry_is_skipped_and_logged_once(tmp_path, capsys):
+    async def main():
+        calls = []
+
+        async def fake_run(msg, **kw):
+            calls.append(1)
+            return {"answer": "", "status": "ok"}
+
+        class _GhostUsers(_Users):
+            def get(self, username):
+                if username == "ghost":
+                    return None
+                return super().get(username)
+
+        s, store, _ = _wired(tmp_path, fake_run,
+                             users=_GhostUsers(allowed=["ghost", "live"]))
+        store.add({"owner": "ghost", "prompt": "recur", "kind": "every",
+                   "every_s": 60, "next_fire": time.time() - 1})
+        await s.scheduler_tick()
+        await asyncio.sleep(0.05)
+        assert calls == []
+        store.add({"owner": "live", "prompt": "ok", "kind": "once",
+                   "next_fire": time.time() - 1})
+        data = json.loads(store.path.read_text())
+        for e in data:
+            e["next_fire"] = time.time() - 1
+        store.path.write_text(json.dumps(data))
+        await s.scheduler_tick()
+        assert await _wait(lambda: bool(calls), 200)
+        assert len(calls) == 1
+
+    run(main())
+    out = capsys.readouterr().out
+    assert out.count("no longer exists") == 1 and "ghost" in out
+
+
+def test_scheduled_run_respects_disabled_tools_and_scratch_key(tmp_path):
+    async def main():
+        seen = {}
+
+        async def fake_run(msg, **kw):
+            seen.update(kw)
+            return {"answer": "done", "status": "ok"}
+
+        s, store, _ = _wired(
+            tmp_path, fake_run,
+            users=_Users(allowed=["a"], disabled=["web.request", "web.fetch"]))
+        store.add({"owner": "a", "prompt": "recur", "kind": "once",
+                   "next_fire": time.time() - 1})
+        await s.scheduler_tick()
+        assert await _wait(lambda: bool(seen), 200)
+        assert seen.get("disabled_tools") == {"web.request", "web.fetch"}
+        assert seen.get("scratch_key") and seen["scratch_key"] == seen.get("run_id")
+
+    run(main())
+
+
+def test_scheduled_run_bus_buffer_is_retired(tmp_path, monkeypatch):
+    async def main():
+        from web import server as srv
+        monkeypatch.setattr(srv, "_FORGET_AFTER_S", 0.01)
+
+        class _BusRec(_Bus):
+            def __init__(self):
+                self.published = []
+                self.forgotten = []
+
+            async def publish(self, run_id, event):
+                self.published.append(run_id)
+
+            def forget(self, run_id):
+                self.forgotten.append(run_id)
+
+        async def fake_run(msg, **kw):
+            if kw.get("on_event"):
+                await kw["on_event"]({"type": "run_finish"})
+            return {"answer": "done", "status": "ok"}
+
+        s, store, _ = _wired(tmp_path, fake_run, users=_Users(allowed=["a"]))
+        rec = _BusRec()
+        s.bus = rec
+        routes_procs.register(_App(), s)
+        store.add({"owner": "a", "prompt": "x", "kind": "once",
+                   "next_fire": time.time() - 1})
+        await s.scheduler_tick()
+        assert await _wait(lambda: bool(rec.forgotten), 300)
+        assert rec.published and rec.forgotten == rec.published[:1]
+
+    run(main())
+
+
+def test_scheduled_run_enforces_user_budget_defaults():
+    from web.scheduler_runtime import _layered_schedule_budget
+
+    class _FakeUsers:
+        def get_budget_defaults(self, owner):
+            return {"max_total_tokens": 5000, "max_cost_usd": 0.25} if owner == "alice" else {}
+
+    cfg = {"budgets": {"max_total_tokens": 100000, "max_cost_usd": 5.0, "max_iterations": 20}}
+    merged = _layered_schedule_budget(
+        cfg, _FakeUsers(), "alice",
+        {"max_total_tokens": 50000, "max_iterations": 6})
+    assert merged is not None
+    assert merged["max_total_tokens"] == 5000
+    assert merged["max_cost_usd"] == 0.25
+    assert merged["max_iterations"] == 6

@@ -61,11 +61,66 @@ async def test_unknown_run_is_404(web_app, web_client):
 
 @pytest.mark.asyncio
 async def test_tools_shape(web_app, web_client):
+    from tools.fs.ops import FsRead
     app = web_app()
+    app.state.runtime.registry.register_instance(FsRead())
     async with web_client(app) as c:
         body = (await c.get("/api/tools")).json()
-    assert isinstance(body["tools"], list)
-    if body["tools"]:
-        assert set(body["tools"][0]) >= {
-            "name", "namespace", "description", "private",
-            "requires_confirmation", "parameters", "enabled"}
+    assert isinstance(body["tools"], list) and body["tools"]
+    assert set(body["tools"][0]) >= {
+        "name", "namespace", "description", "private",
+        "requires_confirmation", "parameters", "enabled"}
+
+
+# ---- OpenAI completion framing for retained/unverified answers ------------
+
+async def _openai_stream(result, *, queued=False, token=False):
+    import asyncio
+    from types import SimpleNamespace
+
+    from web.routes_openai import _stream_openai_sse
+
+    q = asyncio.Queue()
+    if token:
+        q.put_nowait({"type": "token", "data": {"text": result["answer"]}})
+    if queued:
+        q.put_nowait({"type": "run_finish", "data": result})
+    bus = SimpleNamespace(subscribe=lambda _: q, unsubscribe=lambda *_: None)
+    task = asyncio.get_running_loop().create_future()
+    task.set_result(result)
+    return [chunk async for chunk in _stream_openai_sse(bus, "run", task, "cid", 1, "jaynet")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued,token", [(False, False), (True, False), (True, True)])
+async def test_openai_stream_keeps_unverified_text_once(queued, token):
+    import json
+    frames = await _openai_stream({"status": "unverified", "answer": "retained"},
+                                  queued=queued, token=token)
+    assert frames[-1] == "data: [DONE]\n\n"
+    data = [json.loads(f.removeprefix("data: ")) for f in frames[:-1]]
+    assert data[-1]["jaynet_status"] == "unverified"
+    assert data[-1]["choices"][0]["finish_reason"] == "stop"
+    assert [d["choices"][0]["delta"].get("content") for d in data] == [None, "retained", None]
+
+
+@pytest.mark.asyncio
+async def test_openai_sync_and_error_unverified_framing():
+    import asyncio
+    import json
+
+    from web.routes_openai import _sync_openai_completion
+
+    result = {"status": "unverified", "answer": "retained", "error": "format"}
+    response = await _sync_openai_completion(asyncio.sleep(0, result), "r", "c", 0, "jaynet")
+    assert response["jaynet_status"] == "unverified"
+    assert response["choices"][0]["message"]["content"] == "retained"
+
+    for status, answer in (("unverified", "  "), ("cancelled", "partial"), ("error", "partial")):
+        bad = {"status": status, "answer": answer}
+        err_resp = await _sync_openai_completion(asyncio.sleep(0, bad), "r", "c", 0, "jaynet")
+        assert err_resp.status_code == 500
+        for queued in (True, False):
+            frames = await _openai_stream(bad, queued=queued)
+            assert json.loads(frames[-1].removeprefix("data: "))["error"]["code"] == status
+            assert all("[DONE]" not in f for f in frames)

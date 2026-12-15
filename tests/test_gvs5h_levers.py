@@ -51,11 +51,6 @@ def test_note_set_overwrites_and_survives_without_work_root(tmp_path):
     assert res.status == "ok" and res.result["persisted"] is None
 
 
-def test_note_description_teaches_curation():
-    # The GVS5H ledger contract: rewrite, don't append; delete the superseded.
-    assert "DELETE" in NoteSet.description and "notes.md" in NoteSet.description
-
-
 # ---- cut-off child envelopes (feature 3) -----------------------------------
 
 def test_cutoff_helper_passes_clean_child_through():

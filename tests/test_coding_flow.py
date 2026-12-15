@@ -668,3 +668,130 @@ def test_spawn_rejects_work_root_outside_roots():
                      [_tc("test.spawnws", "{}"), _final("done")])
     out = asyncio.run(rt.run("do a thing"))
     assert "outside this run's allowed roots" in out["trajectory"]
+
+
+# ---- isolated specialist resume worktree continuity -------------------------
+
+def _init_git_repo_for_resume(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True)
+    (repo / "README.md").write_text("base\n")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+
+def _resume_spawn_service(repo: Path, runtime_stub):
+    from types import SimpleNamespace
+
+    from runtime.budget import Budget
+    from runtime.spawn_service import SpawnService
+    from runtime.todos import TodoList
+    rs = SimpleNamespace(
+        budget=Budget(10, 60.0, 1.0, 100_000),
+        allowed=["fs.read", "fs.write"],
+        private_taint=False,
+        todo_list=TodoList(),
+    )
+
+    async def _emit(*_a, **_kw):
+        return None
+
+    return SpawnService(
+        runtime=runtime_stub, run_config={"models": {}}, rs=rs, emit=_emit,
+        depth=0, max_depth=3, brain_gate=False,
+        agent_cfg={"default_sub_iterations": 5}, run_overrides={},
+        run_id="run-b3", confirm_provider=None, ask_provider=None,
+        share_private=False, auto_confirm=True, disabled_tools=None,
+        work_root=str(repo), extra_roots=[], run_tmp=str(repo / ".tmp"),
+        project_id=None, owner="admin", is_admin=True, think=False,
+    )
+
+
+def test_isolated_resume_reuses_worktree_and_reports_cleaned_or_removed(
+        monkeypatch, tmp_path):
+    import shutil
+
+    from runtime.budget import Budget
+    from runtime.tool_base import ToolContext
+    from tools.specialist import delegate as DEL
+    repo = tmp_path / "repo"
+    _init_git_repo_for_resume(repo)
+    seen_roots: list[str] = []
+    seen_histories: list[list | None] = []
+
+    class _FakeRuntime:
+        model = "local-orchestrator"
+
+        async def run(self, task, **kw):
+            wr = Path(kw["work_root"])
+            seen_roots.append(str(wr))
+            seen_histories.append(kw.get("history"))
+            if len(seen_roots) == 1:
+                (wr / "note.txt").write_text("from-turn-1\n")
+                return {"status": "ok", "answer": "wrote note.txt", "budget": {}}
+            return {"status": "ok", "answer": f"read:{(wr / 'note.txt').read_text().strip()}", "budget": {}}
+
+    async def _no_route(self, run):
+        return None
+
+    monkeypatch.setattr(DEL.SpecialistDelegate, "_route_model", _no_route)
+    wt_calls = 0
+    real_make_wt = DEL._make_worktree
+
+    async def _counting_make_wt(c):
+        nonlocal wt_calls
+        wt_calls += 1
+        return await real_make_wt(c)
+
+    monkeypatch.setattr(DEL, "_make_worktree", _counting_make_wt)
+    base_cfg = {"tools": {"code": {"delegate": {"auto_verify": False}}},
+                "agent": {"verify_delegate_authored_check": False}}
+    svc = _resume_spawn_service(repo, _FakeRuntime())
+    ctx = ToolContext(request_id="req-b3", config=base_cfg,
+                      budget=Budget(10, 60.0, 1.0, 100_000),
+                      work_root=str(repo), spawn=svc.spawn)
+    tool = DEL.SpecialistDelegate()
+    r1 = asyncio.run(tool.execute({"task": "write note.txt", "isolated": True}, ctx))
+    assert r1.status == "ok", r1.error
+    cid, wt_path = r1.result["child_id"], r1.result["isolation"]["worktree"]
+    assert wt_calls == 1 and not (repo / "note.txt").exists()
+    r2 = asyncio.run(tool.execute({"task": "read note.txt", "isolated": True, "resume_id": cid}, ctx))
+    assert r2.status == "ok" and wt_calls == 1 and seen_roots == [wt_path, wt_path]
+    assert r2.result["answer"] == "read:from-turn-1"
+    assert seen_histories[1] is not None and len(seen_histories[1]) == 2
+
+    # Clean worktree cleaned up after turn 1 -> loud recovery error on resume
+    class _NoopRuntime:
+        model = "local-orchestrator"
+
+        async def run(self, task, **kw):
+            return {"status": "ok", "answer": "nothing changed", "budget": {}}
+
+    svc_clean = _resume_spawn_service(repo, _NoopRuntime())
+    ctx_clean = ToolContext(request_id="req-clean", config=base_cfg,
+                            budget=Budget(10, 60.0, 1.0, 100_000),
+                            work_root=str(repo), spawn=svc_clean.spawn)
+    rc1 = asyncio.run(tool.execute({"task": "inspect only", "isolated": True}, ctx_clean))
+    assert rc1.status == "ok" and rc1.result["isolation"] == {"cleaned_up": True}
+    rc2 = asyncio.run(tool.execute(
+        {"task": "continue", "isolated": True, "resume_id": rc1.result["child_id"]}, ctx_clean))
+    assert rc2.status == "error" and "cleaned up" in (rc2.error or "") and "without resume_id" in (rc2.error or "")
+
+    # Externally deleted dirty worktree -> loud recovery error
+    class _DirtyRuntime:
+        model = "local-orchestrator"
+
+        async def run(self, task, **kw):
+            (Path(kw["work_root"]) / "dirty.txt").write_text("x\n")
+            return {"status": "ok", "answer": "edited", "budget": {}}
+
+    svc_gone = _resume_spawn_service(repo, _DirtyRuntime())
+    ctx_gone = ToolContext(request_id="req-gone", config=base_cfg,
+                           budget=Budget(10, 60.0, 1.0, 100_000),
+                           work_root=str(repo), spawn=svc_gone.spawn)
+    rg1 = asyncio.run(tool.execute({"task": "edit", "isolated": True}, ctx_gone))
+    shutil.rmtree(Path(rg1.result["isolation"]["worktree"]))
+    rg2 = asyncio.run(tool.execute({"task": "follow up", "resume_id": rg1.result["child_id"]}, ctx_gone))
+    assert rg2.status == "error" and "no longer exists" in (rg2.error or "")

@@ -338,6 +338,28 @@ service restart). Details and the plugin-writing guide:
 
 Measurement: behavioural test cases, their results and model shootouts.
 
+### Benchmark integrity
+
+During evaluation, the model cannot use `eval.*`, `trace.*` or `bench.*` tools.
+The runner checks web requests and filters search hits for known benchmark
+repositories, published traces and GAIA case identifiers. Ordinary research
+and access to the supplied project files remain available. The rules apply
+to the current case and its child tasks. They do not change chat sessions.
+
+Judge notes record blocked requests and filtered hits. Blocking a request
+leaves the result eligible. If a backend reports a restricted destination
+after retrieval or the transcript records use of an internal tool, the
+result is `invalid`. The suite excludes it from scoring, automatic fallback
+retries and improvement proposals.
+
+Run `scripts/eval-peek.py --integrity LABEL [LABEL ...]` to review historical
+results by brain label. This reads the recorded run IDs and tool events
+without modifying either database. Review flagged sources before comparing
+scores. Remove a confirmed contaminated case from both sides of a paired
+comparison. A search hit alone does not establish answer use. Previews can
+be truncated and child traces may be absent. The checks cannot identify
+every mirror or inspect arbitrary network traffic inside code or plugins.
+
 ### Cases
 
 Behavioural tests for the agent itself (unit tests cover the plumbing): 56
@@ -375,7 +397,7 @@ works for built-ins and survives re-imports): disabled cases drop out of
 run-all, tag and scheduled runs but keep their history and can still be run
 explicitly — the right move for cases your current brain can't pass yet.
 Tick any set of cases to run exactly that selection; the Results subtab
-holds the ledger (filterable per case, with its pass-rate trend). For
+shows matched outcomes and per-case run history. For
 comparing candidate brains against each other on the hard tail, see
 [brain-bakeoff.md](brain-bakeoff.md) — per-case pass tables across models,
 regenerated from eval.db with `scripts/eval-peek.py`, which prints the
@@ -461,20 +483,53 @@ selections and scheduled runs always play what they named.
 
 ### Results
 
-**Statistics** and **Overall trend** come first: KPI cards and the daily
-pass-rate/score graph. The results ledger follows below them — newest first,
-with pass/fail, score and cost per run, filterable per case with its pass-rate
-trend. Results record the brain alias, so a regression can be spotted per model.
-The default view counts live runs only — benchmark reps are flagged and never
-move these numbers; the top filter bar's window selector (`7 days` / `30 days`
-/ `90 days` / `all time`) and multi-brain picker scope every statistic (and the
-per-case trend drilldown under Result Details) to any chosen subset of brain
-labels, flagging mixed-judge ranges when multiple judge models contributed to
-the window.
+**Matched pass rate** compares the previous and latest valid outcomes for
+each case ID and brain label in the selected window. Each pair counts once
+on each side. A case run once appears in the table and contributes to
+neither rate. Invalid runs and model fallbacks are counted separately.
 
-![Admin → Eval → Results: KPI cards and overall trend above the results ledger](../screenshots/admin-eval-results.png)
+**Regressions** went from pass to fail. **Recoveries** went from fail to
+pass. Check both even when the rate stays flat. Filter for both passes and
+failures to find inconsistent cases. Select a case name for its latest 50
+runs, then expand a run for judge notes and costs.
+
+**Avg. time to resolution** compares mean elapsed seconds for pairs that
+passed both runs with positive recorded times. Each pair counts once. The
+percentage change is the difference divided by the previous mean. A negative
+change means faster runs. Elapsed time includes judging.
+
+The default includes live runs only. Selecting brain labels includes their
+benchmark runs too. Matching uses recorded labels and IDs. Two outcomes may
+come from the same batch, and changes to a case or model under the same
+name can affect the comparison. Use a controlled benchmark to compare versions.
 
 ### Result Details
+
+**Delegation effectiveness** groups direct `specialist.delegate` and
+`code.delegate` calls by parent brain, recorded label, specialist served
+and requested strength. Calls OK counts successful calls out of all attempts.
+Final pass averages the final eval pass rates across distinct cases. Expand
+the case count to see individual outcomes and matched gains. A run that
+used multiple routes contributes its final result once in a separate row.
+
+To measure gain, launch `full` and `brain` variants in the same Admin
+benchmark with identical settings apart from the label, harness and optional
+repetition count. Select both labels in Result Details. Matching requires
+the same case, brain, sampler, judge and configuration. Ordinary runs where
+the brain chose to work alone are excluded from the control group.
+
+Gain is the delegated pass rate minus the brain-only rate in percentage
+points. Time change compares mean elapsed time including judging on cases
+with timed passes on both sides. Repetitions are averaged within each arm,
+then matched batches within each case, then cases equally. Each delta shows
+its own coverage. A negative time change means faster resolution. These
+comparisons include the parent's routing and use of the specialist's answer.
+
+New results retain routing metadata after trace expiry. Older results use
+available trace events and may show aliases. Missing traces are counted
+separately. Ambiguous child identities appear as unknown. Historical results
+without a recorded benchmark match cannot supply a brain-only comparison.
+Invalid runs and model fallbacks are excluded.
 
 The **Tool telemetry** card runs `scripts/tool_value.py` as a button
 (read-only over the live trace DB): per-tool calls, error rate, run share
@@ -484,8 +539,10 @@ over thousands of runs marks a trim candidate (some tools are rare by
 design — check before cutting).
 
 **Per case** adds flakiness, average score/cost/elapsed and per-brain labels;
-click a row for its score trend. **Period comparison** contrasts two date
-windows per case with pass-rate and score deltas.
+click a row for its score trend in the selected window. **Period comparison**
+uses the selected brains and its own two date windows. Each case shows
+pass-rate and score deltas across those windows. These detailed views pool
+the selected labels.
 
 ![Admin → Eval → Result Details: tool telemetry and per-case statistics](../screenshots/admin-eval-result-details.png)
 
@@ -600,7 +657,15 @@ Run plays the chosen case/tag under every variant × reps sequentially and
 records each result under the variant's label. Compare aggregates the
 recorded results per label into a per-case matrix (pass rate, avg score,
 cost, elapsed, tokens, delegation rate, prefix-cache hit ratio) plus an
-overall row. The cache ratio is the tokens-weighted share of prompt tokens
+matched pass rate. Only cases with valid runs for every selected label
+count towards the matched rate. It averages the per-case pass rates with
+equal weight, regardless of repetitions. Cases missing a variant appear
+separately. A tie to one decimal place or no shared cases leaves the lead
+undecided. The time comparison uses cases with a timed pass for every
+variant. It averages successful run times within each case, then averages
+those case means equally. Percentage changes use the first variant as the
+baseline. Timing never breaks a pass-rate tie. Expand a cell for cost and
+routing details. The cache ratio is the tokens-weighted share of prompt tokens
 served from llama.cpp's prefix cache across the case's turns (rows recorded
 before the column existed stay blank) — a variant whose harness churns the
 prompt prefix shows up here before it shows up in elapsed. The delegation
@@ -610,8 +675,8 @@ work off. The standing "does routing pay?" benchmark: variants `brain-only`
 (harness `brain`) vs `full` (default harness) over the curated `routing`
 tag (15 delegate-worthy cases: the code-*, rlm-*, eureka law/extrapolation,
 delegate-*, j-space-loop, vision-*, agent-spawn-context-isolation) — same brain alias on both rows, so the delta
-between the columns is the harness, not the model. The leading label gets a ★ winner bar
-with a one-click **route it** control — assign the winning preset to a
+between the columns is the harness, not the model. A sole leading label gets a routing bar
+with an **assign** control to assign the winning preset to a
 slot (the dropdown preselects the preset whose alias matches the label;
 restart the process to apply). Sampler semantics: variant keys win,
 unset keys fall back to `orchestrator.sampling` config — this holds for

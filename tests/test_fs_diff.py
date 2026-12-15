@@ -366,3 +366,85 @@ def test_edit_python_compile_check_opt_out(ctx, config):
     res = run(FsEdit().execute(
         {"path": "m.py", "old_str": "x = 1", "new_str": "x = (1"}, c))
     assert res.status == "ok"                       # operator opted out
+
+
+def test_fs_read_slices_past_max_bytes(ctx, project):
+    (project / "big.txt").write_text(
+        "\n".join(f"line-{i:03d}-payload-text" for i in range(1, 101)) + "\n",
+        encoding="utf-8",
+    )
+    res = run(FsRead().execute(
+        {"path": "big.txt", "start_line": 50, "end_line": 55, "max_bytes": 200}, ctx()))
+    assert res.status == "ok"
+    assert res.result["lines"] == "50-55 of 100"
+    assert res.result["truncated_bytes"] is False
+    assert "line-050-payload-text" in res.result["content"]
+    assert "line-055-payload-text" in res.result["content"]
+    assert "line-049" not in res.result["content"]
+
+
+# ---- fs.find --------------------------------------------------------------
+
+def test_fs_find_glob_substring_and_scoped(tmp_path):
+    from runtime.tool_base import ToolContext
+    from tools.fs.ops import FsFind
+
+    (tmp_path / "4FMT" / "2026").mkdir(parents=True)
+    (tmp_path / "5FMO" / "2026").mkdir(parents=True)
+    (tmp_path / "4FMT" / "2026" / "Student_Overview.md").write_text("a")
+    (tmp_path / "4FMT" / "2026" / "Sales_Pitch.md").write_text("b")
+    (tmp_path / "5FMO" / "2026" / "Student_Overview.md").write_text("c")
+    c = ToolContext(
+        request_id="t",
+        config={"tools": {"fs": {"allowed_roots": [str(tmp_path)]}}},
+        budget=None, work_root=str(tmp_path),
+    )
+
+    r1 = run(FsFind().execute({"query": "Student_Overview*"}, c))
+    assert r1.status == "ok" and sorted(r1.result["matches"]) == [
+        "4FMT/2026/Student_Overview.md", "5FMO/2026/Student_Overview.md"]
+    r2 = run(FsFind().execute({"query": "pitch"}, c))
+    assert r2.result["matches"] == ["4FMT/2026/Sales_Pitch.md"]
+    r3 = run(FsFind().execute({"query": "*.md", "path": "5FMO"}, c))
+    assert r3.result["matches"] == ["2026/Student_Overview.md"]
+
+
+# ---- fs.write/fs.edit on_project_file_changed hook -----------------------
+
+def test_fs_project_file_changed_hook_contract(ctx, tmp_path):
+    from runtime import hooks
+
+    hooks.clear()
+    try:
+        projects_dir = tmp_path / "projects"
+        files = projects_dir / "alice" / "p1" / "files"
+        files.mkdir(parents=True)
+        seen = []
+        hooks.register("on_project_file_changed",
+                       lambda o, p, path, pdir: seen.append((o, p, path, pdir)))
+
+        # Write fires hook with resolved projects root
+        c = ctx(owner="alice", project_id="p1", work_root=str(files))
+        res = run(FsWrite().execute({"path": "a.txt", "content": "one two"}, c))
+        assert res.status == "ok" and len(seen) == 1
+        assert seen[0][:2] == ("alice", "p1")
+        assert seen[0][2].endswith("a.txt")
+        assert seen[0][3] == str(projects_dir.resolve())
+
+        # Edit fires hook too
+        res = run(FsEdit().execute({"path": "a.txt", "old_str": "two", "new_str": "TWO"}, c))
+        assert res.status == "ok" and len(seen) == 2
+
+        # No fire without project
+        res = run(FsWrite().execute({"path": "x.txt", "content": "y"}, ctx()))
+        assert res.status == "ok" and len(seen) == 2
+
+        # No fire for tmp_root scratch writes
+        scratch = tmp_path / "run-scratch"
+        c_tmp = ctx(owner="alice", project_id="p1", work_root=str(files),
+                    tmp_root=str(scratch))
+        res = run(FsWrite().execute(
+            {"path": str(scratch / "note.txt"), "content": "y"}, c_tmp))
+        assert res.status == "ok" and len(seen) == 2
+    finally:
+        hooks.clear()

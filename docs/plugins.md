@@ -453,4 +453,4 @@ Reference implementations: `plugins/graphify/` (manifest, tools, hooks,
 routes, skill), `plugins/benchlab/` (tools, routes, admin UI — the
 cleaner starting point) and `plugins/h5i/` (a single policy-gated tool —
 the minimal skeleton). Tests: `tests/test_plugins.py`,
-`tests/test_plugin_ui_routes.py`, `tests/test_graphify_plugin.py`.
+`tests/test_plugin_hotreload.py`, `tests/test_graphify_plugin.py`.

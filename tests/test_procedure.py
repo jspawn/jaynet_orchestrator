@@ -115,3 +115,14 @@ def test_run_failing_procedure_is_ok_signal(project, ctx):
     # Same contract as code.check: a non-zero exit is data, not a tool error.
     assert r.status == "ok" and r.result["exit_code"] != 0
     assert "nope" in r.result["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_procedure_metadata(tmp_path):
+    from runtime.tool_base import ToolContext
+    base = tmp_path / "procedures"
+    base.mkdir()
+    (base / "example.json").write_text('{"language":"unknown"}')
+    ctx = ToolContext(request_id="r", config={}, budget=None, work_root=str(tmp_path))
+    result = await ProcedureRun().execute({"name": "example"}, ctx)
+    assert result.status == "error" and "language" in result.error

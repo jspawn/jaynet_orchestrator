@@ -161,3 +161,62 @@ def test_owner_scoping(tmp_path):
 def test_add_is_confirmation_gated():
     assert ScheduleAdd().requires_confirmation is True
     assert ScheduleList().requires_confirmation is False
+
+
+def test_due_quarantines_malformed_entry(tmp_path):
+    store = tmp_path / "s.json"
+    store.write_text(
+        '[{"id": "bad", "enabled": true, "next_fire": "not-a-number"},'
+        ' {"id": "ok", "enabled": true, "next_fire": 1}]')
+    due = ScheduleStore(store).due(now=1000)
+    assert [e["id"] for e in due] == ["ok"]
+
+
+def test_concurrent_adds_and_mark_fired_atomic(tmp_path):
+    import threading
+    path = str(tmp_path / "s.json")
+
+    def worker(n):
+        store = ScheduleStore(path)
+        for i in range(20):
+            store.add({"owner": "t", "prompt": f"{n}-{i}", "kind": "once",
+                       "next_fire": time.time() + 3600})
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(ScheduleStore(path).list()) == 80
+
+    path2 = str(tmp_path / "s2.json")
+    s = ScheduleStore(path2)
+    e = s.add({"owner": "a", "prompt": "x", "kind": "once",
+               "next_fire": time.time() - 1})
+    errors = []
+
+    def adder():
+        try:
+            for i in range(20):
+                ScheduleStore(path2).add({"owner": "b", "prompt": f"y{i}",
+                                          "kind": "once",
+                                          "next_fire": time.time() + 3600})
+        except Exception as exc:
+            errors.append(exc)
+
+    t = threading.Thread(target=adder)
+    t.start()
+    for _ in range(20):
+        s.mark_fired(e["id"])
+    t.join()
+    assert not errors and len(ScheduleStore(path2).list()) == 21
+
+
+def test_leftover_tmp_does_not_corrupt_main(tmp_path):
+    path = tmp_path / "s.json"
+    s = ScheduleStore(str(path))
+    s.add({"owner": "a", "prompt": "x", "kind": "once", "next_fire": 1.0})
+    path.with_suffix(".tmp").write_text('{"partial"')
+    assert [e["prompt"] for e in ScheduleStore(str(path)).list()] == ["x"]
+    s.add({"owner": "a", "prompt": "y", "kind": "once", "next_fire": 1.0})
+    assert len(ScheduleStore(str(path)).list()) == 2

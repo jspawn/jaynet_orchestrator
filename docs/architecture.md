@@ -45,7 +45,7 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
 | `systemd/` | user units (installed verbatim via `cp`) |
 | `example_configs/` | adapt-and-install templates: `jaynet.env.example` (secrets/paths/ports), `nginx.conf.example` (reverse proxy) |
 | `docs/` | everything you're reading |
-| `tests/` | pytest suite (~3,300 tests, no network) |
+| `tests/` | pytest suite (~3,200 tests, no network) |
 
 ## Notable subsystems
 

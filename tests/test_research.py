@@ -166,3 +166,15 @@ def test_report_ranks_sources_and_groups_claims(tmp_path):
     assert rep.result["ranked_sources"][0]["quality"] == 0.9
     # claims grouped by their sub-question
     assert len(rep.result["claims_by_question"]) == 2
+
+
+def test_research_source_trust_is_label_aligned():
+    from tools.research.loop import _source_score
+    assert _source_score("https://arxiv.org/abs/1234", {}) == 0.9
+    assert _source_score("https://export.arxiv.org/abs/1234", {}) == 0.9
+    assert _source_score("https://evil-arxiv.org/abs/1234", {}) == 0.5
+    assert _source_score("https://example.gov/x", {}) == 0.9
+    assert _source_score("https://notgov.com/x", {}) == 0.5
+    deny = {"deny": ["bad.com"]}
+    assert _source_score("https://sub.bad.com/x", deny) == 0.0
+    assert _source_score("https://notbad.com/x", deny) == 0.5

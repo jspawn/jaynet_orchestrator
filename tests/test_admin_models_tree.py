@@ -243,7 +243,6 @@ async def test_models_delete_refuses_preset_assigned(web_app, web_client,
                                json={"path": unnormalized})
             assert r.status_code == 409, unnormalized
         assert (models_dir / "Qwen" / "a.gguf").exists()
-        assert (models_dir / "Qwen" / "a.gguf").exists()
         # the folder containing it — same guard
         r = await c.request("DELETE", "/api/admin/models/file", json={"path": "Qwen"})
         assert r.status_code == 409
@@ -252,3 +251,88 @@ async def test_models_delete_refuses_preset_assigned(web_app, web_client,
         r = await c.request("DELETE", "/api/admin/models/file",
                            json={"path": "proj/b.gguf"})
         assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_preset_suggestion_probes_off_the_loop(web_app, web_client,
+                                                     monkeypatch):
+    import threading
+
+    from runtime import hf_pull, serving
+
+    loop_thread = threading.get_ident()
+    probe_threads = []
+    suggest_threads = []
+
+    monkeypatch.setattr(
+        serving, "read_vram",
+        lambda ctx: probe_threads.append(threading.get_ident()) or [])
+
+    def fake_suggest(repo, file, port=None):
+        suggest_threads.append(threading.get_ident())
+        return {"repo": repo, "file": file, "port": port}
+
+    monkeypatch.setattr(hf_pull, "suggest_preset", fake_suggest)
+
+    app = web_app()
+    async with web_client(app) as c:
+        r = await c.get("/api/admin/hf/preset-suggestion",
+                        params={"repo": "x/y", "file": "m.gguf"})
+    assert r.status_code == 200
+    assert probe_threads and suggest_threads
+    assert all(t != loop_thread for t in probe_threads + suggest_threads)
+
+
+@pytest.mark.asyncio
+async def test_preset_measure_button(web_app, web_client, monkeypatch):
+    import asyncio
+
+    import web.routes_admin as RA
+    from runtime.tool_base import ToolResult
+
+    RA._MEASURE_JOB.update(name=None, state="idle", result=None, error=None)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fake_execute(self, args, ctx):
+        assert ctx.is_admin and args["preset"]
+        started.set()
+        await release.wait()
+        return ToolResult(status="ok", tool_name="model.measure",
+                          result={"measured": {"total_vram_gib": 12.4,
+                                               "ram_gib": 6.1}})
+    monkeypatch.setattr("tools.model.measure.ModelMeasure.execute",
+                        fake_execute)
+
+    app = web_app()
+    async with web_client(app) as c:
+        r = await c.post("/api/admin/presets/nope/measure")
+        assert r.status_code == 404
+
+        brain = app.state.runtime.config["models"]["presets"]["brain"]
+        brain["archived"] = True
+        assert (await c.post("/api/admin/presets/brain/measure")
+                ).status_code == 400
+        brain.pop("archived")
+        brain["remote_host"] = "192.168.1.5"
+        assert (await c.post("/api/admin/presets/brain/measure")
+                ).status_code == 400
+        brain.pop("remote_host")
+        alias = brain.pop("alias")
+        assert (await c.post("/api/admin/presets/brain/measure")
+                ).status_code == 400
+        brain["alias"] = alias
+
+        r = await c.post("/api/admin/presets/brain/measure")
+        assert r.status_code == 200 and r.json()["measuring"] == "brain"
+        await asyncio.wait_for(started.wait(), 5)
+        assert (await c.post("/api/admin/presets/brain/measure")
+                ).status_code == 409
+        release.set()
+
+        for _ in range(100):
+            s = (await c.get("/api/admin/presets/measure-status")).json()
+            if s["state"] != "running":
+                break
+            await asyncio.sleep(0.05)
+        assert s["state"] == "done" and s["name"] == "brain"
+        assert s["result"]["measured"]["total_vram_gib"] == 12.4

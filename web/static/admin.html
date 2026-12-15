@@ -7,7 +7,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-<link rel="stylesheet" href="/static/admin.css?v=6">
+<link rel="stylesheet" href="/static/admin.css?v=8">
 
 </head>
 <body>
@@ -912,35 +912,66 @@
   </section>
 
   <div class="subpane" id="sub-studio-results">
-  <div class="subgroup" id="evViewStats">
   <section>
-    <h2>Statistics</h2>
-    <div class="grid" id="evKpis"></div>
+    <h2>Matched results</h2>
+    <div id="evKpis"></div>
+    <div id="evCoverage" class="muted" role="status"></div>
   </section>
-
   <section>
-    <h2>Overall trend</h2>
-    <div id="evSeriesChart"></div>
-    <div class="muted" style="font-size:11px;margin-top:6px">
-      <span style="color:var(--ok)">—</span> pass rate % ·
-      <span style="color:var(--warn)">—</span> avg judged score ×10 shown as % (judge: off excluded) · per local day</div>
+    <div class="row">
+      <h2 style="margin:0">Cases</h2>
+      <span class="sp"></span>
+      <select id="evOutcome" aria-label="Filter cases by outcome">
+        <option value="all">All outcomes</option>
+        <option value="fail">Latest failed</option>
+        <option value="regressed">Regressed</option>
+        <option value="recovered">Recovered</option>
+        <option value="mixed">Both passes and failures</option>
+        <option value="single">Only one run</option>
+      </select>
+      <input id="evCaseSearch" type="search" placeholder="Find case or brain" aria-label="Find case or brain">
+    </div>
+    <div class="ev-scroll">
+      <table><thead><tr><th>Case / brain</th><th>Previous → latest</th><th>Passes / runs</th><th>Last run</th></tr></thead>
+        <tbody id="evMatchedRows"></tbody></table>
+    </div>
   </section>
-  </div>
-
-  <div class="subgroup" id="evViewResults">
   <section>
-    <h2>Results <button id="evRefreshResults" style="float:right;font-weight:600">Refresh</button></h2>
-    <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
-      The results ledger — newest first, scoped to the active window &amp; brain selection.
-      Select a case in Eval → Cases to filter further and see its pass-rate trend.</p>
-    <div id="evTrend" class="muted" style="font-size:12px;margin:.2em 0 .8em"></div>
-    <table><thead><tr><th>When</th><th>Case</th><th>Brain</th><th>Pass</th><th>Score</th><th>Judge</th><th>Judge notes</th><th>Cost</th></tr></thead>
-      <tbody id="evResultRows"></tbody></table>
+    <details id="evHistory">
+      <summary>Run history <span class="muted" id="evHistoryScope"></span></summary>
+      <button id="evHistoryClear" hidden>Show all cases</button>
+      <p class="muted">Up to 50 newest runs. Expand a result for judge notes and costs.</p>
+      <div id="evResultRows"></div>
+    </details>
   </section>
-  </div>
   </div>
 
   <div class="subpane" id="sub-studio-details">
+  <section id="evDelegation">
+    <h2>Delegation effectiveness</h2>
+    <p class="muted" id="evDelegationNote" role="status"></p>
+    <div class="ev-scroll">
+      <table id="evDelegationTable" hidden>
+        <thead><tr><th>Brain / label</th><th>Specialist / strength</th><th>Cases</th>
+          <th>Calls OK</th><th>Final pass</th><th>Gain vs brain only</th><th>Time change</th></tr></thead>
+        <tbody id="evDelegationRows"></tbody>
+      </table>
+    </div>
+    <details>
+      <summary>How to read this comparison</summary>
+      <p>Calls OK counts successful delegation calls, including retries. Final pass is the mean of the
+        per-case pass rates for runs using this route. Expand Cases to see the outcomes.
+        A completed call can still produce a wrong answer.</p>
+      <p>For a comparison, run full and brain-only variants together in Benchmark and select both
+        labels above. Keep the model, sampling and other settings identical. Gain is the difference
+        in pass rates in percentage points (pp) on matched cases. Time compares mean successful
+        run times including judging. Negative times mean faster runs.</p>
+      <p>Only valid runs count. Multiple routes share one row per brain and label. Unknown means
+        the trace could not identify the model. A dash means insufficient evidence.
+        The brain chooses which tasks to delegate, so a difference alone cannot establish cause.</p>
+    </details>
+  </section>
+
   <section>
     <h2>Tool telemetry <button id="evTvRun" style="float:right;font-weight:600">Tool value report</button></h2>
     <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
@@ -1091,10 +1122,11 @@
       <label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer">
         <input type="checkbox" class="evBmArchived"> show archived</label></p>
     <div class="row" id="evBmPick" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"></div>
-    <table id="evBmTable" style="display:none"><thead><tr id="evBmHead"></tr></thead>
-      <tbody id="evBmRows"></tbody></table>
+    <div class="muted" id="evBmEmpty" role="status"></div>
+    <div class="ev-scroll"><table id="evBmTable" style="display:none"><thead><tr id="evBmHead"></tr></thead>
+      <tbody id="evBmRows"></tbody></table></div>
     <div class="muted" id="evBmWinner" style="font-size:12px;margin-top:8px;display:none"></div>
-    <div class="muted" id="evBmEmpty" style="font-size:12px"></div>
+
   </section>
 
   <section>
@@ -1210,7 +1242,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=31"></script>
+<script src="/static/admin.js?v=35"></script>
 
 </body>
 </html>

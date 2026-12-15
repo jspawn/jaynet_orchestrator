@@ -8,7 +8,7 @@ import asyncio
 import copy
 import json
 
-from runtime.loop import AgentRuntime, _compact_messages
+from runtime.loop import AgentRuntime
 from runtime.selector import ToolSelector
 from runtime.tool_base import ToolResult
 
@@ -199,42 +199,22 @@ def test_budget_line_survives_compaction(tmp_path):
     assert seen[1][-1]["content"].endswith(f"{MARK} 2/8")
 
 
-def test_compact_messages_never_touches_the_readout():
-    """Unit belt-and-braces: compaction only stubs role=tool messages, so a
-    persisted budget note is never eligible."""
+def test_anchor_placement_modes():
     msgs = [{"role": "system", "content": "SYS"},
-            {"role": "tool", "name": "t", "content": "y" * 3000}]
-    anchor = AgentRuntime._build_budget_anchor(_Budget(2, 8))
-    call = msgs + [anchor]
-    assert _compact_messages(call, {"enabled": True, "max_result_chars": 100,
-                                    "keep_last": 0}) == 1
-    assert call[-1] is anchor and call[-1]["content"] == f"{MARK} 2/8"
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "tool_calls": []},
+            {"role": "tool", "name": "t", "content": "R"}]
+    anchor = {"role": "system", "content": "ANCHOR"}
 
+    assert AgentRuntime._apply_anchor(msgs, anchor, "off") is msgs
+    assert AgentRuntime._apply_anchor(msgs, None, "system") is msgs
 
-def test_capped_run_records_cap_plus_one_with_synthesis(tmp_path):
-    """The semantic the eval runner's cap check relies on: a run cut at
-    max_iterations records iterations == cap + 1 (tick counts the tick that
-    trips the ceiling) with status budget_exceeded, and the final-synthesis
-    turn is never ticked — so cap + 1 is the ceiling even when the run
-    synthesizes a final answer."""
-    rt, seen = _runtime(_Registry(["fs.read"]),
-                        [_tc("fs.read", "{}"), _tc("fs.read", "{}"),
-                         _final("synthesized answer")])
-    rt.config["budgets"] = {**CFG["budgets"], "max_iterations": 2}
-    out = asyncio.run(rt.run("do a thing", work_root=str(tmp_path)))
-    assert out["status"] == "budget_exceeded"
-    assert out["error"].startswith("max_iterations")
-    assert out["budget"]["iterations"] == 3            # cap + 1, not more
-    assert "synthesized answer" in out["answer"]       # final_synthesis ran
-    assert len(seen) == 3                              # 2 capped + 1 synthesis
+    folded = AgentRuntime._apply_anchor(msgs, anchor, "system")
+    assert len(folded) == len(msgs)
+    assert folded[0]["role"] == "system"
+    assert "SYS" in folded[0]["content"] and "ANCHOR" in folded[0]["content"]
+    assert folded[-1]["role"] == "tool" and msgs[0]["content"] == "SYS"
 
-
-def test_final_synthesis_abstains_without_material(tmp_path):
-    """No tool result gathered → final_synthesis returns None without a
-    model call and the run keeps the raw termination text — an empty run
-    fails honestly, not with a polished non-answer."""
-    import types
-    rt, seen = _runtime(_Registry(["fs.read"]), [])
-    rs = types.SimpleNamespace(messages=[{"role": "user", "content": "hi"}])
-    assert asyncio.run(rt._final_synthesis(rs)) is None
-    assert seen == []                                  # no model turn spent
+    trailing = AgentRuntime._apply_anchor(msgs, anchor, "trailing")
+    assert len(trailing) == len(msgs) + 1
+    assert trailing[-1] == anchor and trailing[:-1] == msgs

@@ -395,3 +395,58 @@ def test_no_206_falls_back_to_single_stream(monkeypatch, _models_dir):
     dest = hf_pull.stream_download("org/repo", "m.gguf",
                                    hf_pull.target_path("org/repo", "m.gguf"))
     assert dest.read_bytes() == b"z" * (3 * (1 << 20))
+
+
+# ---- scripts/pull-model CLI wrapper ---------------------------------------
+
+def _load_pull_model_cli():
+    import importlib.machinery
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parent.parent / "scripts" / "pull-model"
+    loader = importlib.machinery.SourceFileLoader("pull_model", str(script))
+    spec = importlib.util.spec_from_file_location("pull_model", script, loader=loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_pull_model_cli_contract(monkeypatch, tmp_path, capsys):
+    pm = _load_pull_model_cli()
+    siblings = [
+        {"rfilename": "README.md"},
+        {"rfilename": "model-Q6_K.gguf", "size": 6_000_000_000},
+        {"rfilename": "model-Q4_K_M.gguf", "size": 4_000_000_000},
+        {"rfilename": "model-Q8_0.gguf"},
+    ]
+
+    def fake_urlopen(req, timeout):
+        url = getattr(req, "full_url", req)
+        if "/api/" in url:
+            return _FakeResponse({"siblings": siblings})
+        return _FakeResponse(b"w")
+
+    monkeypatch.setattr(hf_pull.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(hf_pull.paths, "MODELS_DIR", tmp_path)
+
+    pm.main(["org/repo", "model-Q8_0.gguf"])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1] == f"MODEL_PATH={tmp_path}/org/repo/model-Q8_0.gguf"
+    assert (tmp_path / "org" / "repo" / "model-Q8_0.gguf").exists()
+
+    with pytest.raises(SystemExit) as e:
+        pm.main(["org/repo", "model-Q5_K_M.gguf"])
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "not in 3 .gguf file(s)" in err and "model-Q4_K_M.gguf" in err
+
+    with pytest.raises(SystemExit) as e:
+        pm.main(["not-a-repo", "x.gguf"])
+    assert "invalid repo id" in str(e.value.code)
+
+    with pytest.raises(SystemExit) as e:
+        pm.main(["org/repo", "--yes"])
+    assert e.value.code == 2
+    out = capsys.readouterr().out
+    assert "model-Q6_K.gguf" in out and "6.00 GB" in out and "README.md" not in out

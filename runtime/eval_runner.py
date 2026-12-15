@@ -71,7 +71,7 @@ from typing import Any
 import httpx
 import yaml
 
-from runtime import paths
+from runtime import eval_integrity, paths
 from runtime.bfcl_match import match_calls
 from runtime.eval_cases import EvalCase
 from runtime.eval_store import EvalStore
@@ -1995,9 +1995,9 @@ async def _seed_recall(runtime, case: EvalCase, run_overrides: dict,
 # ---- the runner ---------------------------------------------------------------
 
 def _unattended_tools(runtime, extra_disabled: set[str] | None) -> list[str]:
-    """Tools for eval runs: everything except eval.run itself (no recursive
-    evals), globally disabled tools, and confirmation-gated tools — minus the
-    sandbox-confined _CONFINED_GATED, which run auto-approved against the
+    """Exclude eval, trace and benchmark tools, globally disabled tools,
+    and confirmation-gated tools except the sandbox-confined
+    _CONFINED_GATED, which run auto-approved against the
     per-case sandbox so cases exercise real write flows.
     privacy.remote_llm_tools stay IN while the confirmation gate is enabled
     (the provider denies them, exercising the real privacy gate); if the gate
@@ -2010,10 +2010,10 @@ def _unattended_tools(runtime, extra_disabled: set[str] | None) -> list[str]:
     remote = (set() if confirm_on else
               set((cfg.get("privacy", {}) or {})
                   .get("remote_llm_tools", []) or []))
-    disabled = set(extra_disabled or ()) | {"eval.run"}
+    disabled = set(extra_disabled or ())
     return [t.name for t in runtime.registry.all()
             if t.name not in gated and t.name not in remote
-            and t.name not in disabled]
+            and t.name not in disabled and not eval_integrity.internal_tool(t.name)]
 
 
 @dataclass
@@ -2040,12 +2040,16 @@ class _CaseRun:
     prompt_tokens: int = 0      # cache telemetry (#4a): per-case sums the
     cached_tokens: int = 0      # cache_hit_ratio result column derives from
     run_ids: list[str] = field(default_factory=list)
+    integrity: eval_integrity.Integrity = field(init=False)
     fallback_tag: str = ""           # run-tree token for the fallback ledger
     transcript: list[dict] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
     checker_failures: list[str] = field(default_factory=list)
     stub_names: list[str] = field(default_factory=list)
     base_system: str | None = None
+
+    def __post_init__(self):
+        self.integrity = eval_integrity.Integrity(self.case.id)
 
 
 async def _setup_case_run(runtime, case: EvalCase,
@@ -2217,6 +2221,14 @@ async def _sandbox_overrides(runtime, case: EvalCase, tools: list[str] | None,
     return run_overrides, project_id, work_root, None
 
 
+def _case_instruction(case: EvalCase, addition: str | None) -> str | None:
+    if "bench" not in case.tags and not case.id.startswith("gaia-"):
+        return addition or None
+    rule = ("Solve the task independently using the supplied materials and original sources. "
+            "Do not search for the task ID, benchmark datasets, solutions or previous agent traces.")
+    return f"{addition}\n\n{rule}" if addition else rule
+
+
 async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
     """Phase 2 of run_case — the sandbox lifetime: persistent stores
     redirect into a temp sandbox, the project fixture and case container
@@ -2359,7 +2371,7 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                     project_id=project_id,
                     run_overrides=turn_overrides,
                     model=(variant or {}).get("model") or None,
-                    extra_system=experiment.get("prompt_addition") or None,
+                    extra_system=_case_instruction(case, experiment.get("prompt_addition")),
                     base_system=ctx.base_system,
                     think=True,
                     stream=False,
@@ -2587,6 +2599,12 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     # this case's run tree (ctx.fallback_tag), not the wall-clock window.
     fb = _fallback_fields(runtime, case_t0, ctx.fallback_tag or None)
     status, passed = _fallback_verdict(runtime, fb, status, passed, judged)
+    if any(eval_integrity.internal_tool(t) for t in _called_tools(transcript)):
+        ctx.integrity.exposed.add("internal tool")
+    if ctx.integrity.exposed:
+        status, passed = "invalid", False
+        judged["score"] = None
+    judged["notes"] = ctx.integrity.summary() + str(judged["notes"] or "")
     experiment = (variant or {}).get("experiment_overlay") or {}
     prov = _provenance(runtime.config or {}, experiment=experiment,
                        model=(variant or {}).get("model"))
@@ -2604,6 +2622,8 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                        if ctx.prompt_tokens else None)
     row["cache_hit_ratio"] = cache_hit_ratio
     if record:
+        from runtime.eval_delegation import snapshot
+        prov["delegation_json"] = await asyncio.to_thread(snapshot, ctx, prov, judged["judge_model"])
         # The result write must survive a transient store hiccup — a
         # 'database is locked' here used to escape run_case and abort the
         # suite AFTER the model spend was incurred, silently dropping the
@@ -2637,7 +2657,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                                   + str(row["judge_notes"]))[:500]
             return row
         row = stored
-        if not passed and judged["classification"] not in ("", "none", "bad-test"):
+        if status != "invalid" and not passed and judged["classification"] not in ("", "none", "bad-test"):
             from runtime.preset_store import brain_overlay_for
             model = (getattr(runtime, "model", None)
                      or (runtime.config.get("orchestrator") or {}).get("model"))
@@ -2659,7 +2679,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                 row["proposal_id"] = proposal["id"]
     row["check_failures"] = check_failures
     row["judge_error"] = judged["error"]
-    if status == "invalid":
+    if status == "invalid" and not ctx.integrity.exposed:
         # Fallback-invalidated rows are not terminal: run_suite re-queues
         # them ONCE at suite end when the fallback sources are healthy again
         # (_retry_invalid_once).
@@ -2709,9 +2729,11 @@ async def run_case(runtime, case: EvalCase, store: EvalStore, *,
         # Phase 2: the sandbox lifetime — fixtures, container, the turns
         # themselves, the checker.
         _tag_tok = EVAL_RUN_TAG.set(tag)
+        integrity_token = eval_integrity.ACTIVE.set(ctx.integrity)
         try:
             early = await _execute_case_turns(ctx)
         finally:
+            eval_integrity.ACTIVE.reset(integrity_token)
             EVAL_RUN_TAG.reset(_tag_tok)
         if early is not None:
             return early
@@ -2846,7 +2868,7 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
             disabled_tools=disabled_tools, variant=variant,
             cap=cap, spent=spent)
     ran = [r for r in rows if not r.get("skipped")]
-    # status="invalid" (eval.invalid_on_fallback): ran, but the verdict is
+    # An invalid row (fallback or integrity) ran, but the verdict is
     # unmeasurable — kept visible, excluded from the pass/fail tally.
     counted = [r for r in ran if r.get("status") != "invalid"]
     return {"cases": len(rows), "ran": len(ran),

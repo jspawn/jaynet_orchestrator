@@ -202,6 +202,8 @@ async def test_auto_rebuild_off_by_default(tmp_path, _clean_auto):
 @pytest.mark.asyncio
 async def test_auto_rebuild_debounces_and_fires_once(tmp_path, _clean_auto,
                                                      monkeypatch):
+    _real_sleep = asyncio.sleep
+    monkeypatch.setattr(runner.asyncio, "sleep", lambda s: _real_sleep(min(s, 0.03)))
     projects = tmp_path / "projects"
     _project_with_graph(projects)
     runner.set_config(_auto_config(delay=1))
@@ -211,7 +213,7 @@ async def test_auto_rebuild_debounces_and_fires_once(tmp_path, _clean_auto,
     assert runner.mark_dirty(projects, "u", "p1") is True
     assert runner.schedule_rebuild(projects, "u", "p1") is True
     assert runner.schedule_rebuild(projects, "u", "p1") is True   # re-arm
-    await asyncio.sleep(1.4)
+    await _real_sleep(0.08)
     assert len(calls) == 1                     # two arms, one quiet window
 
 
@@ -220,19 +222,23 @@ async def test_auto_rebuild_skips_when_not_dirty(tmp_path, _clean_auto,
                                                  monkeypatch):
     """A timer that fires after a concurrent build covered the changes must
     not start a redundant build."""
+    _real_sleep = asyncio.sleep
+    monkeypatch.setattr(runner.asyncio, "sleep", lambda s: _real_sleep(min(s, 0.03)))
     projects = tmp_path / "projects"
     _project_with_graph(projects)
     runner.set_config(_auto_config(delay=1))
     calls = []
     monkeypatch.setattr(runner, "start_build", lambda *a: calls.append(a))
     assert runner.schedule_rebuild(projects, "u", "p1") is True  # no mark_dirty
-    await asyncio.sleep(1.4)
+    await _real_sleep(0.08)
     assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_auto_rebuild_rearms_while_build_running(tmp_path, _clean_auto,
                                                        monkeypatch):
+    _real_sleep = asyncio.sleep
+    monkeypatch.setattr(runner.asyncio, "sleep", lambda s: _real_sleep(min(s, 0.03)))
     projects = tmp_path / "projects"
     _project_with_graph(projects)
     runner.set_config(_auto_config(delay=1))
@@ -242,7 +248,7 @@ async def test_auto_rebuild_rearms_while_build_running(tmp_path, _clean_auto,
         lambda *a: (calls.append(a), (False, "build already running"))[1])
     runner.mark_dirty(projects, "u", "p1")
     runner.schedule_rebuild(projects, "u", "p1")
-    await asyncio.sleep(2.6)
+    await _real_sleep(0.12)
     assert len(calls) >= 2                     # fired, re-armed, fired again
 
 
@@ -393,37 +399,4 @@ async def test_plugin_absent_means_no_routes(web_app, web_client):
     async with web_client(app) as c:
         pid = (await c.post("/api/projects", json={"name": "G"})).json()["id"]
         r = await c.get(f"/api/projects/{pid}/graph/status")
-        assert r.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_admin_plugins_list_and_toggle(web_app, web_client, monkeypatch,
-                                             tmp_path):
-    # Point the loader's layers at this checkout (the test env's JAYNET_HOME
-    # may be the live install) and an empty installed dir.
-    from runtime import paths
-    monkeypatch.setattr(paths, "PLUGINS_BUILTIN_DIR",
-                        Path(__file__).resolve().parent.parent / "plugins")
-    monkeypatch.setattr(paths, "PLUGINS_DIR", tmp_path / "none")
-    app = web_app()
-    async with web_client(app) as c:
-        r = await c.get("/api/admin/plugins")
-        assert r.status_code == 200
-        plugins = {p["name"]: p for p in r.json()["plugins"]}
-        assert "graphify" in plugins
-        g = plugins["graphify"]
-        assert g["origin"] == "builtin"
-        assert g["enabled"] is False and g["state"] == "disabled"
-        r = await c.post("/api/admin/plugins/graphify/toggle",
-                         json={"enabled": True})
-        assert r.status_code == 200
-        assert "restart" in r.json()["note"]
-        r = await c.get("/api/admin/plugins")
-        g = {p["name"]: p for p in r.json()["plugins"]}["graphify"]
-        assert g["enabled"] is True
-        # unavailable, not loaded: either the checkout predates 1.1.0
-        # (requires_jaynet gate) or the venv lacks the graphify package.
-        assert g["state"] == "unavailable"
-        assert g["missing"] or "requires" in g["reason"]
-        r = await c.post("/api/admin/plugins/nope/toggle", json={"enabled": True})
         assert r.status_code == 404

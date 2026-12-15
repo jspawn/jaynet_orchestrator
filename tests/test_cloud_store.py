@@ -282,36 +282,39 @@ def test_llm_call_dynamic_catalog():
 
 @pytest.mark.asyncio
 async def test_admin_cloud_models_crud(web_app, web_client, monkeypatch):
+    from tools.llm import cloud_models as cm
     monkeypatch.setenv("TESTKEY_PRESENT", "x")
     app = web_app()
-    async with web_client(app) as c:
-        d = (await c.get("/api/admin/cloud-models")).json()
-        names = [m["name"] for m in d["models"]]
-        assert "kimi" in names                    # seeded from repo litellm.yaml
-        kimi = next(m for m in d["models"] if m["name"] == "kimi")
-        assert kimi["key_env"] == "MOONSHOT_API_KEY"
-        assert kimi["key_set"] is False           # not set in the test env
+    try:
+        async with web_client(app) as c:
+            d = (await c.get("/api/admin/cloud-models")).json()
+            names = [m["name"] for m in d["models"]]
+            assert "kimi" in names                    # seeded from repo litellm.yaml
+            kimi = next(m for m in d["models"] if m["name"] == "kimi")
+            assert kimi["key_env"] == "MOONSHOT_API_KEY"
+            assert kimi["key_set"] is False           # not set in the test env
 
-        # replace with a custom catalog
-        r = await c.put("/api/admin/cloud-models", json={"models": [
-            _row(key_env="TESTKEY_PRESENT"),
-            _row(name="cheap", alias="cheap-1", thinking="off", enabled=False)]})
-        assert r.status_code == 200, r.text
-        j = r.json()
-        assert [m["name"] for m in j["models"]] == ["nova", "cheap"]
-        assert j["models"][0]["key_set"] is True  # env var present → boolean only
-        assert "proxy" in j                       # reload outcome reported
-        # layered into runtime config (enabled only) + costs updated
-        cfg = app.state.runtime.config
-        assert cfg["models"]["cloud"]["nova"]["litellm_alias"] == "nova-1"
-        assert "cheap" not in cfg["models"]["cloud"]
-        assert cfg["costs"]["nova-1"] == {"input": 1, "output": 2}
-        # llm.call's enum follows without a restart
-        from tools.llm import cloud_models as cm
-        assert "nova" in cm.CallCloudLLM().parameters["properties"]["model"]["enum"]
-        # invalid rows rejected, catalog untouched
-        assert (await c.put("/api/admin/cloud-models", json={"models": [
-            _row(provider_model="")]})).status_code == 400
+            # replace with a custom catalog
+            r = await c.put("/api/admin/cloud-models", json={"models": [
+                _row(key_env="TESTKEY_PRESENT"),
+                _row(name="cheap", alias="cheap-1", thinking="off", enabled=False)]})
+            assert r.status_code == 200, r.text
+            j = r.json()
+            assert [m["name"] for m in j["models"]] == ["nova", "cheap"]
+            assert j["models"][0]["key_set"] is True  # env var present → boolean only
+            assert "proxy" in j                       # reload outcome reported
+            # layered into runtime config (enabled only) + costs updated
+            cfg = app.state.runtime.config
+            assert cfg["models"]["cloud"]["nova"]["litellm_alias"] == "nova-1"
+            assert "cheap" not in cfg["models"]["cloud"]
+            assert cfg["costs"]["nova-1"] == {"input": 1, "output": 2}
+            # llm.call's enum follows without a restart
+            assert "nova" in cm.CallCloudLLM().parameters["properties"]["model"]["enum"]
+            # invalid rows rejected, catalog untouched
+            assert (await c.put("/api/admin/cloud-models", json={"models": [
+                _row(provider_model="")]})).status_code == 400
+    finally:
+        cm.set_active({})
 
 
 def test_render_local_aliases_opt_out_of_cache(tmp_path, monkeypatch):

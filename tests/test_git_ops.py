@@ -331,3 +331,30 @@ def test_clone_source_confinement(git_repo, ctx, tmp_path):
     ws.mkdir()
     r = run(GitClone().execute({"url": "/etc", "dest": "x"}, ctx(config=_cfg(ws))))
     assert r.status == "error" and "outside your workspace" in r.error
+
+
+def test_fetch_rejects_unconfigured_remote_name(git_repo, ctx):
+    r = run(GitFetch().execute({"remote": "upstream"},
+                               ctx(config=_cfg(git_repo))))
+    assert r.status == "error" and "unknown remote" in r.error
+
+
+def test_git_metadata_and_workspace_files(tmp_path):
+    from runtime.loop import AgentRuntime, _setup_scratch
+    from runtime.workspace_io import replace_regular
+    from tools.git.status import _check_metadata
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    marker = workspace / ".git"
+    marker.write_text("gitdir: ../")
+    with pytest.raises(PermissionError):
+        _check_metadata(workspace, [workspace])
+    state = workspace / "state.md"
+    state.symlink_to(marker)
+    assert AgentRuntime._read_state_file(workspace) == ("", False)
+    with pytest.raises(PermissionError):
+        replace_regular(state, b"new")
+    assert marker.read_text() == "gitdir: ../"
+    for key in (".", ".."):
+        scratch, _ = _setup_scratch(str(tmp_path), key, "r1", 0)
+        assert scratch.parent == tmp_path / ".tmp" / "scratch"
