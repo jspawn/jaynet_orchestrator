@@ -141,13 +141,14 @@ retired legacy cases). The cases show up
 in Admin → Eval → Cases and work with suite runs and the Benchmark subtab like
 any other case.
 
-- **Terminal-Bench 4.1** ([harborframework/terminal-bench](https://huggingface.co/datasets/harborframework/terminal-bench)
-  `@v4.1.0`, Harbor format, Apache-2.0, needs rootless podman): each task's
+- **Terminal-Bench 4.1** ([harbor-framework/terminal-bench](https://github.com/harbor-framework/terminal-bench)
+  `@v4.1.0`, Harbor format, Apache-2.0, public — no token, needs rootless podman): each task's
   `environment/Dockerfile` or prebuilt `docker_image` is built/pulled into a
   cached podman image (`tags: [bench, tb, tb-4.1]`), executed with
   `code.run`/`code.execute` running *inside* the container against the real task
   environment, and graded deterministically (`judge: false`) by the task's
-  `tests/test.sh` verifier (`/logs/verifier/reward.txt`). Tasks requesting GPUs
+  `tests/test.sh` verifier (`/logs/verifier/reward.txt`) — including Harbor's
+  separate verifier containers (`tests/Dockerfile` + declared `artifacts`). Tasks requesting GPUs
   are skipped automatically. Multi-service Harbor compose tasks run via
   `podman-compose`. Builds execute upstream Dockerfiles' `RUN` lines at build
   time — rootless podman, user namespaces, but third-party build scripts are

@@ -3,13 +3,16 @@
 Imports tasks from public agent benchmarks and converts them into eval cases
 that run through the existing JayNet eval harness:
 
-- **Terminal-Bench 4.1** (`harborframework/terminal-bench@v4.1.0`, Harbor
+- **Terminal-Bench 4.1** (`harbor-framework/terminal-bench@v4.1.0`, Harbor
   format, Apache-2.0): containerized coding, systems, and ops tasks. At import,
   each task's `environment/Dockerfile` (or prebuilt `environment.docker_image`)
   is built/pulled into a cached podman image (`benchlab-tb-<name>-<hash>`),
-  the task's `tests/` directory (`tests/test.sh` and any test modules) is
-  staged host-side under `benchlab/tests/<name>/` (never visible to the agent),
-  and the generated case carries `container: {image, workdir: /app, network}`
+  with short `FROM` image names automatically qualified. For tasks using
+  Harbor's `separate` verifier mode (`tests/Dockerfile`), a cached verifier
+  image (`benchlab-tb-<name>-v-<hash>`) is built too and receives the task's
+  declared `artifacts` at grade time; single-container tasks stage `tests/`
+  host-side under `benchlab/tests/<name>/` (never visible to the agent). The
+  generated case carries `container: {image, workdir: /app, network}`
   plus `tags: [bench, tb, tb-4.1]` and `judge: false` (deterministic grading).
   At run time the eval runner starts the container over the case sandbox,
   routes `code.execute` INTO it, and the checker `podman cp`s `/tests` in,
@@ -49,8 +52,8 @@ that run through the existing JayNet eval harness:
    - `bench.sources` — what's supported and already imported (`tb` 4.1,
      `browsecomp`, `bfcl`, plus any retired `legacy` TB 1.0 / GAIA cases).
    - `bench.fetch` — clone the Terminal-Bench 4.1 Harbor catalog
-     (`harborframework/terminal-bench@v4.1.0`) into the data-dir cache
-     (`benchlab/terminal-bench`). Replaces a stale TB 1.0 checkout cleanly.
+     (`harbor-framework/terminal-bench@v4.1.0`) into the data-dir cache
+     (`benchlab/terminal-bench`). Replaces a stale clone cleanly.
    - `bench.import` — write eval YAMLs to the custom evals dir:
      - `source: "terminal-bench"` (default `limit: 25`, optional `tasks`
        allowlist) — requires **rootless podman**; images are cached by content

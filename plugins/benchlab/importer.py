@@ -3,13 +3,15 @@
 Supported sources:
 
   terminal-bench   Terminal-Bench 4.1 (Harbor format, Apache-2.0) cloned by
-                   bench.fetch from harborframework/terminal-bench@v4.1.0.
+                   bench.fetch from harbor-framework/terminal-bench@v4.1.0.
                    Each task dir carries task.toml + instruction.md +
                    environment/ (Dockerfile or docker_image, optional
                    docker-compose.yaml) + tests/ (test.sh writing
-                   /logs/verifier/reward.txt, or pytest fallback). Runs inside
-                   a rootless podman container with host-side hidden test
-                   staging and deterministic grading (judge: off).
+                   /logs/verifier/reward.txt, optional separate verifier
+                   Dockerfile, or pytest fallback). Runs inside a rootless
+                   podman container with host-side hidden test staging (or
+                   separate verifier container) and deterministic grading
+                   (judge: off).
   browsecomp       OpenAI BrowseComp (browse_comp_test_set.csv, public blob,
                    no token). Rows are XOR-decrypted with their per-row canary
                    at import time and converted into exact-match research cases
@@ -98,7 +100,7 @@ def _http_get(url: str, token: str | None = None, timeout: int = 60) -> bytes:
 
 TB_REPO_URL = os.environ.get(
     "BENCHLAB_TB_REPO",
-    "https://huggingface.co/datasets/harborframework/terminal-bench",
+    "https://github.com/harbor-framework/terminal-bench.git",
 )
 TB_REPO_REF = os.environ.get("BENCHLAB_TB_REF", "v4.1.0")
 TB_VERSION_TAG = "tb-4.1"
@@ -185,6 +187,17 @@ def parse_tb_task(task_dir: Path) -> dict:
     env_dir = task_dir / "environment"
     df = env_dir / "Dockerfile"
     dockerfile = df if df.is_file() else None
+    tests_dir = task_dir / "tests"
+    vdf = tests_dir / "Dockerfile"
+    verifier_df = vdf if vdf.is_file() else None
+    verifier_separate = (
+        str(verifier.get("environment_mode") or "").strip().lower() == "separate"
+        or verifier_df is not None
+    )
+    raw_artifacts = cfg.get("artifacts")
+    artifacts = ([str(a).strip() for a in raw_artifacts
+                  if isinstance(a, str) and a.strip()]
+                 if isinstance(raw_artifacts, list) else [])
     docker_image = str(env.get("docker_image") or "").strip()
     return {
         "name": task_dir.name,
@@ -198,6 +211,9 @@ def parse_tb_task(task_dir: Path) -> dict:
         "env_dir": env_dir if env_dir.is_dir() else task_dir,
         "dockerfile": dockerfile,
         "docker_image": docker_image,
+        "verifier_dockerfile": verifier_df,
+        "verifier_separate": verifier_separate,
+        "artifacts": artifacts,
         "gpus": _int_opt(env, "gpus", 0),
         "memory_mb": _int_opt(env, "memory_mb", 0),
         "allow_internet": bool(env.get("allow_internet", True)),
@@ -267,10 +283,7 @@ _FROM_AS_RE = re.compile(
     re.M | re.I)
 
 
-def _qualify_dockerfile(df: Path) -> list[str]:
-    """Rewrite FROM image names in a staged Dockerfile in place; returns
-    referenced base images for pre-pull."""
-    src = df.read_text(encoding="utf-8", errors="replace")
+def _qualify_dockerfile_text(src: str) -> tuple[str, list[str]]:
     stages = {m.group(1).lower() for m in _FROM_AS_RE.finditer(src)}
     bases: list[str] = []
 
@@ -282,10 +295,40 @@ def _qualify_dockerfile(df: Path) -> list[str]:
         bases.append(qualified)
         return m.group(1) + qualified + m.group(3)
 
-    out = _FROM_RE.sub(_rep, src)
+    return _FROM_RE.sub(_rep, src), bases
+
+
+def _qualify_dockerfile(df: Path) -> list[str]:
+    """Rewrite FROM image names in a staged Dockerfile in place; returns
+    referenced base images for pre-pull."""
+    src = df.read_text(encoding="utf-8", errors="replace")
+    out, bases = _qualify_dockerfile_text(src)
     if out != src:
         df.write_text(out, encoding="utf-8")
     return bases
+
+
+def _build_qualified_dockerfile(context_dir: Path, dockerfile: Path,
+                                tag: str) -> tuple[int, bytes]:
+    """Build `dockerfile` against `context_dir` after qualifying short FROM
+    references in a temp Containerfile copy (never mutates the git clone and
+    never stalls on hosts without podman short-name aliasing)."""
+    src = dockerfile.read_text(encoding="utf-8", errors="replace")
+    out, _ = _qualify_dockerfile_text(src)
+    if out == src:
+        return _podman("build", "-t", tag, "-f", str(dockerfile),
+                       str(context_dir), timeout=_PODMAN_BUILD_TIMEOUT_S)
+    fd, tmp_name = tempfile.mkstemp(prefix="benchlab-df-", suffix=".Containerfile")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(out)
+        return _podman("build", "-t", tag, "-f", tmp_name,
+                       str(context_dir), timeout=_PODMAN_BUILD_TIMEOUT_S)
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
 
 
 def tb_image_tag(task_dir: Path) -> str:
@@ -310,6 +353,23 @@ def tb_image_tag(task_dir: Path) -> str:
     raise SkipTask("no environment/Dockerfile or environment.docker_image")
 
 
+def tb_verifier_image_tag(task_dir: Path) -> str | None:
+    """Return a content-hashed verifier image tag when the Harbor task uses a
+    separate verifier container (`tests/Dockerfile`), else None."""
+    info = parse_tb_task(task_dir)
+    vdf = info["verifier_dockerfile"]
+    if not info["verifier_separate"] or vdf is None:
+        return None
+    tests_dir = task_dir / "tests"
+    h = hashlib.sha256()
+    h.update(vdf.read_bytes())
+    for f in sorted(tests_dir.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            h.update(f.relative_to(tests_dir).as_posix().encode())
+    slug = re.sub(r"[^a-z0-9]+", "-", task_dir.name.lower()).strip("-") or "task"
+    return f"benchlab-tb-{slug}-v-{h.hexdigest()[:12]}"
+
+
 def build_tb_image(task_dir: Path, tag: str) -> str:
     """Ensure the task's base image exists locally: returns 'cached',
     'built' (from environment/Dockerfile), or 'pulled' (docker_image)."""
@@ -318,8 +378,8 @@ def build_tb_image(task_dir: Path, tag: str) -> str:
         return "cached"
     info = parse_tb_task(task_dir)
     if info["dockerfile"] is not None:
-        rc, out = _podman("build", "-t", tag, str(info["env_dir"]),
-                          timeout=_PODMAN_BUILD_TIMEOUT_S)
+        rc, out = _build_qualified_dockerfile(
+            info["env_dir"], info["dockerfile"], tag)
         if rc != 0:
             tail = out.decode("utf-8", "replace")[-400:].strip()
             raise SkipTask(f"image build failed: {tail or 'podman build error'}")
@@ -329,6 +389,22 @@ def build_tb_image(task_dir: Path, tag: str) -> str:
         tail = out.decode("utf-8", "replace")[-400:].strip()
         raise SkipTask(f"image pull failed ({tag}): {tail or 'podman pull error'}")
     return "pulled"
+
+
+def build_tb_verifier_image(task_dir: Path, tag: str) -> str:
+    """Build or reuse a Harbor separate-mode verifier image (`tests/Dockerfile`)."""
+    rc, _ = _podman("image", "exists", tag)
+    if rc == 0:
+        return "cached"
+    info = parse_tb_task(task_dir)
+    vdf = info["verifier_dockerfile"]
+    if vdf is None:
+        raise SkipTask("separate verifier mode requested without tests/Dockerfile")
+    rc, out = _build_qualified_dockerfile(task_dir / "tests", vdf, tag)
+    if rc != 0:
+        tail = out.decode("utf-8", "replace")[-400:].strip()
+        raise SkipTask(f"verifier image build failed: {tail or 'podman build error'}")
+    return "built"
 
 
 LAYER_VERSION = "3"
@@ -587,12 +663,102 @@ sys.exit(0 if passed else 1)
 '''
 
 
-def build_container_checker(tests_dir, *,
-                            timeout_s: int = TB_DEFAULT_VERIFIER_TIMEOUT_S) -> str:
-    """Harbor container checker: stage `/tests` at grade time, run
-    `tests/test.sh` (or pytest fallback), and grade from
-    `/logs/verifier/reward.txt` (or `reward.json`, falling back to exit code)."""
+_HARBOR_SEPARATE_CHECKER_TEMPLATE = '''\
+import json, os, posixpath, shutil, subprocess, sys, tempfile
+
+CID = os.environ["EVAL_CONTAINER_ID"]
+WORKDIR = os.environ.get("EVAL_CONTAINER_WORKDIR") or "/app"
+VERIFIER_IMAGE = @VERIFIER_IMAGE@
+ARTIFACTS = @ARTIFACTS@
+TIMEOUT_S = @TIMEOUT_S@
+
+def _run(*argv, timeout):
+    return subprocess.run(list(argv), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=timeout)
+
+def _clean_path(raw):
+    p = posixpath.normpath(str(raw or "").strip())
+    if not p.startswith("/") or p == "/" or ".." in p.split("/"):
+        return None
+    return p
+
+start = _run("podman", "run", "-d", "--entrypoint", "", VERIFIER_IMAGE,
+             "sleep", "infinity", timeout=60)
+if start.returncode != 0:
+    print("verifier start failed:", start.stdout.decode("utf-8", "replace")[-500:])
+    sys.exit(1)
+vcid = start.stdout.decode("utf-8", "replace").strip().splitlines()[-1]
+stage = tempfile.mkdtemp(prefix="benchlab-artifacts-")
+try:
+    paths = ARTIFACTS or [WORKDIR]
+    for idx, raw in enumerate(paths):
+        norm = _clean_path(raw)
+        if not norm:
+            continue
+        dst = os.path.join(stage, f"art-{idx}")
+        cp_out = _run("podman", "cp", f"{CID}:{norm}", dst, timeout=60)
+        if cp_out.returncode != 0 or not os.path.exists(dst):
+            continue
+        if os.path.isdir(dst):
+            _run("podman", "exec", vcid, "rm", "-rf", norm, timeout=20)
+            _run("podman", "exec", vcid, "mkdir", "-p", norm, timeout=20)
+            _run("podman", "cp", os.path.join(dst, "."), f"{vcid}:{norm}", timeout=60)
+        else:
+            parent = posixpath.dirname(norm) or "/"
+            _run("podman", "exec", vcid, "mkdir", "-p", parent, timeout=20)
+            _run("podman", "cp", dst, f"{vcid}:{norm}", timeout=60)
+
+    _run("podman", "exec", vcid, "mkdir", "-p", "/logs/verifier", timeout=20)
+    proc = _run("podman", "exec", "-e", "TEST_DIR=/tests", vcid,
+                "bash", "/tests/test.sh", timeout=TIMEOUT_S)
+
+    passed = None
+    r_txt = _run("podman", "exec", vcid, "cat", "/logs/verifier/reward.txt", timeout=10)
+    if r_txt.returncode == 0 and r_txt.stdout.strip():
+        try:
+            passed = float(r_txt.stdout.decode("utf-8", "replace").strip().splitlines()[0]) >= 1.0
+        except ValueError:
+            passed = False
+    if passed is None:
+        r_json = _run("podman", "exec", vcid, "cat", "/logs/verifier/reward.json", timeout=10)
+        if r_json.returncode == 0 and r_json.stdout.strip():
+            try:
+                payload = json.loads(r_json.stdout.decode("utf-8", "replace"))
+                if isinstance(payload, dict) and "reward" in payload:
+                    passed = float(payload["reward"]) >= 1.0
+                elif isinstance(payload, dict) and payload:
+                    passed = all(float(v) >= 1.0 for v in payload.values())
+                else:
+                    passed = False
+            except (ValueError, TypeError):
+                passed = False
+    if passed is None:
+        passed = proc.returncode == 0
+
+    if not passed:
+        print(proc.stdout.decode("utf-8", "replace")[-3000:])
+    sys.exit(0 if passed else 1)
+finally:
+    _run("podman", "rm", "-f", vcid, timeout=30)
+    shutil.rmtree(stage, ignore_errors=True)
+'''
+
+
+def build_container_checker(tests_dir=None, *,
+                            timeout_s: int = TB_DEFAULT_VERIFIER_TIMEOUT_S,
+                            verifier_image: str | None = None,
+                            artifacts: list[str] | None = None) -> str:
+    """Harbor container checker: either runs a separate verifier container
+    image (copying declared artifacts from the agent container first) or
+    stages host-side `/tests` into the agent container, runs `tests/test.sh`
+    (or pytest fallback), and grades from `/logs/verifier/reward.txt`
+    (or `reward.json`, falling back to exit code)."""
     timeout_s = max(60, min(int(timeout_s or TB_DEFAULT_VERIFIER_TIMEOUT_S), 1200))
+    if verifier_image:
+        return (_HARBOR_SEPARATE_CHECKER_TEMPLATE
+                .replace("@VERIFIER_IMAGE@", repr(str(verifier_image)))
+                .replace("@ARTIFACTS@", repr(list(artifacts or [])))
+                .replace("@TIMEOUT_S@", str(timeout_s)))
     return (_HARBOR_CHECKER_TEMPLATE
             .replace("@TESTS_DIR@", repr(str(tests_dir)))
             .replace("@TIMEOUT_S@", str(timeout_s)))
@@ -606,14 +772,18 @@ def _rewrite_instruction_full(instruction: str) -> str:
               "(code.run/code.execute) only.")
 
 
-def tb_task_to_case(task_dir: Path, image: str, tests_stage: Path, *,
+def tb_task_to_case(task_dir: Path, image: str,
+                    tests_stage: Path | None = None, *,
                     compose_stage: Path | None = None,
-                    client_service: str = "main") -> dict:
+                    client_service: str = "main",
+                    verifier_image: str | None = None) -> dict:
     """Convert one Harbor-format Terminal-Bench 4.1 task into a container
     eval case (deterministic Harbor verifier, judge: off)."""
     info = parse_tb_task(task_dir)
     if info["gpus"] > 0:
         raise SkipTask(f"task requires {info['gpus']} container GPU(s)")
+    if not verifier_image and tests_stage is None:
+        raise SkipTask("either verifier_image or tests_stage is required")
     container: dict = {
         "image": str(image),
         "workdir": "/app",
@@ -640,7 +810,8 @@ def tb_task_to_case(task_dir: Path, image: str, tests_stage: Path, *,
         "container": container,
         "budget": {"turn_wall_clock_s": turn_cap},
         "expect": {"checker": build_container_checker(
-            tests_stage, timeout_s=verifier_timeout)},
+            tests_stage, timeout_s=verifier_timeout,
+            verifier_image=verifier_image, artifacts=info["artifacts"])},
     }
 
 

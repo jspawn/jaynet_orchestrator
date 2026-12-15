@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 import re
 import shutil
 import sys
@@ -121,8 +122,8 @@ class BenchFetch(Tool):
     requires_confirmation = True
     description = (
         "Download the Terminal-Bench 4.1 Harbor catalog (shallow git clone of "
-        "harborframework/terminal-bench@v4.1.0 into the benchlab cache under "
-        "the JayNet data dir; replaces any older TB 1.0 clone). Returns task "
+        "harbor-framework/terminal-bench@v4.1.0 into the benchlab cache under "
+        "the JayNet data dir; replaces any older clone). Returns task "
         "counts and host-compatible candidates. Does NOT import anything — "
         "run bench.import afterwards."
     )
@@ -174,10 +175,11 @@ class BenchFetch(Tool):
         })
 
     async def _sync_repo(self, cache: Path) -> str | None:
+        git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         if (cache / ".git").is_dir():
             rc, out, _ = await proc_run(
                 ["git", "-C", str(cache), "remote", "get-url", "origin"],
-                merge_stderr=True, timeout=30)
+                env=git_env, merge_stderr=True, timeout=30)
             origin = out.decode("utf-8", errors="replace").strip() if rc == 0 else ""
             if origin != importer.TB_REPO_URL:
                 shutil.rmtree(cache)
@@ -194,7 +196,7 @@ class BenchFetch(Tool):
             ]]
         for cmd in cmds:
             try:
-                rc, out, _ = await proc_run(cmd, merge_stderr=True,
+                rc, out, _ = await proc_run(cmd, env=git_env, merge_stderr=True,
                                             timeout=_GIT_TIMEOUT_S)
             except TimeoutError:
                 return f"git timed out after {_GIT_TIMEOUT_S}s"
@@ -284,21 +286,28 @@ class BenchImport(Tool):
                         f"task requires {info['gpus']} container GPU(s)")
                 base = importer.tb_image_tag(task_dir)
                 images[importer.build_tb_image(task_dir, base)] += 1
-                staged = importer.stage_tb_tests(task_dir, stage_root)
                 image = base
-                if not (staged / "test.sh").is_file():
-                    deps = importer.test_deps(
-                        {f.relative_to(staged).as_posix(): f.read_text(
-                            encoding="utf-8", errors="replace")
-                         for f in staged.rglob("*.py")})
-                    image = importer.build_test_layer(base, deps)
+                staged = None
+                verifier_image = importer.tb_verifier_image_tag(task_dir)
+                if verifier_image is not None:
+                    images[importer.build_tb_verifier_image(
+                        task_dir, verifier_image)] += 1
+                else:
+                    staged = importer.stage_tb_tests(task_dir, stage_root)
+                    if not (staged / "test.sh").is_file():
+                        deps = importer.test_deps(
+                            {f.relative_to(staged).as_posix(): f.read_text(
+                                encoding="utf-8", errors="replace")
+                             for f in staged.rglob("*.py")})
+                        image = importer.build_test_layer(base, deps)
                 compose_stage, client_service = None, "main"
                 if importer.tb_compose_dir(task_dir) is not None:
                     compose_stage, client_service = importer.stage_tb_compose(
                         task_dir, compose_root)
                 cases.append(importer.tb_task_to_case(
                     task_dir, image, staged,
-                    compose_stage=compose_stage, client_service=client_service))
+                    compose_stage=compose_stage, client_service=client_service,
+                    verifier_image=verifier_image))
             except importer.SkipTask as e:
                 skipped.append({"task": n, "reason": str(e)})
         result = importer.write_cases(cases, paths.CUSTOM_EVALS_DIR)
