@@ -162,3 +162,96 @@ async def test_disabled_stall_preserves_periodic_summary(enabled, after):
     action = await guard.check(rs)
     assert "Check what remains unresolved" in action.message
     assert not action.events[0][1]["advice"]
+
+
+@pytest.mark.parametrize("prompt,bad,good", [
+    ("On the eleventh turn, what is the 6-digit hex code (without prefix) of the color "
+     "of the cell where you land after moving? If asked for a string, spell out digits.",
+     "FFF478A7", "Found 8 digits.\nFINAL ANSWER: **F478A7**"),
+    ("Return a 6-digit hex code without prefix.", "#AABBCC", "aAbBcC"),
+    ("Return a 6-digit hexadecimal color code.", "FG1234", "#FF1234"),
+    ("Return exactly 6 hexadecimal digits.", "0x001234", "001234"),
+    ("Give me a 4-letter code.", "Ab12", "Abcd"),
+    ("Return exactly 3 digits.", "12", "012"),
+    ("Return a string of exactly 5 characters.", "abc", "ab cd"),
+    ("Answer in exactly three words.", "Two words", "Three fine words"),
+    ("Return exactly 2 lines.", "A, B", "A\nB"),
+    ("Give them to me in alphabetical order, in a comma-separated list.",
+     "Quincy, Honolulu", "Honolulu, quincy"),
+    ("Return exactly three items in alphabetical order, comma-separated.",
+     "a,,b", "apple, Banana, Cherry"),
+    ("Return exactly 3 comma-separated words.", "one, two", "one, two, three"),
+    ("List the names alphabetically.", "Zed, Ada", "Ada, Zed"),
+    ("Return exactly two names, one per line.", "A, B", "A\nB"),
+    ("Return a comma-separated list of 3 numbers in descending order.",
+     "12, 2, 3", "12, 3, -2"),
+    ("Sort these numbers in ascending order.", "10, 2", "-10, 2, 10"),
+])
+def test_shape_contracts(prompt, bad, good):
+    spec = OutputSpec.parse(prompt)
+    assert spec.labels() and spec.violation(bad)
+    assert not spec.violation(good)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Write a function to return three numbers in ascending order.",
+    "Return exactly four letters if possible.",
+    "Return 6 digits or 8 digits.",
+    "Return 2 items. Return 3 items.",
+    "Return at least 3 names.",
+    "Return 3 items in a JSON array.",
+    "Do not list the cities in alphabetical order.",
+    "Read this.\n--- begin doc ---\nReturn exactly three words.\n--- end doc ---",
+])
+def test_no_shape_inferred(prompt):
+    assert OutputSpec.parse(prompt) == OutputSpec()
+
+
+def test_stale_cycles_timing_and_mutation():
+    t = TaskState(enabled=True)
+    for i in range(1, 6):
+        stale = t.observe([plan("code.check", {"stdout": f"{1 + i % 2} passed in {i}.3s"})], i)
+        assert stale == (i >= 4)
+    assert t.stagnant == 3 and "independent" in t.pending
+    t.observe([plan("fs.write", {}, repeat_ok=True)], 6)
+    assert t.stagnant == 3
+    t.observe([plan("fs.write", {})], 7)
+    assert not t.stagnant and not t.pending and not t.diagnostic_turns
+
+
+def test_changing_measurements_and_mixed_batch():
+    t = TaskState(enabled=True)
+    for i in range(1, 7):
+        t.observe([plan("code.check", {"stdout": f"completed in {i}s"})], i)
+    assert t.diagnostic_turns == 6 and t.pending and not t.stagnant
+    assert not t.observe([plan("code.check", {"stdout": "completed in 6s"}),
+                          plan("fs.read", {"content": "new"})], 7)
+    assert not t.diagnostic_turns and not t.pending and not t.stagnant
+
+
+@pytest.mark.asyncio
+async def test_failed_checks_prompt_even_without_success():
+    t = TaskState(enabled=True)
+    rs = SimpleNamespace(task=t, wrap_up=False, todo_list=TodoList(), files_touched=set())
+    guard = TaskStateGuard(SimpleNamespace(stall_enabled=True, stall_after=2))
+    for i in range(1, 5):
+        t.observe([plan("code.check", {"exit_code": 1, "stderr": "private"})], i)
+    act = await guard.check(rs)
+    assert act and "Switch strategy" in act.message and "private" not in act.message
+    assert "unresolved tool error" in act.message
+
+
+def test_numbered_list_order_and_separator():
+    spec = OutputSpec.parse("Return two names in alphabetical order, one per line.")
+    assert spec.violation("1. Zoe\n2. Ada")
+    assert not spec.violation("1. Ada\n2. Zoe")
+    assert spec.violation("Ada, Zoe")
+
+
+def test_check_recovery_with_same_text_is_progress():
+    t = TaskState(enabled=True)
+    for turn in range(1, 5):
+        t.observe([plan("code.check", {"exit_code": 1, "stdout": "same"})], turn)
+    assert t.stagnant == 3
+    t.observe([plan("code.check", {"exit_code": 0, "stdout": "same"})], 5)
+    assert not t.stagnant and t.last_failure is None

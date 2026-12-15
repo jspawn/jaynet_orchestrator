@@ -3,12 +3,18 @@
 *Operators — the security posture and the accepted risks, stated plainly.*
 
 Posture in one paragraph: all HTTP is behind a deny-by-default auth middleware
-(sessions are HMAC-signed cookies; `/api/admin/*` needs `is_admin`); passwords
+(sessions are HMAC-signed cookies; `/api/admin/*` needs `is_admin`; personal
+`jn_…` API tokens are rejected with `403` on sensitive admin routes —
+`/api/admin/users*`, `/api/admin/studio*`, `/api/admin/plugins*`,
+`/api/admin/restore` — and account-security routes, and are automatically
+revoked on password change or logout-all); passwords
 are PBKDF2-HMAC-SHA256 (600k for new hashes; the iteration count is stored
-per-hash, so older 200k hashes keep verifying) with optional TOTP; all SQL is
-parameterized;
+per-hash, so older 200k hashes keep verifying; login hashing is
+concurrency-bounded with per-IP throttling) with optional TOTP (new backup
+codes include a 4-hex lookup prefix while legacy codes continue verifying); all
+SQL is parameterized;
 admin-grade tools (`ops.run`, `job.*`, `serve.*`, `model.use`, `model.measure`,
-`git.push`, `mcp.call`, `schedule.add`, `test.run`, `code.deps` —
+`git.push`, `mcp.call`, `test.run`, `code.deps` —
 `security.admin_only_tools`, which extends a code-side floor in
 `runtime/loop.py` `DEFAULT_ADMIN_ONLY_TOOLS` — a missing/misspelled
 `security` key can never silently turn the policy off, and `is_admin` fails
@@ -20,29 +26,46 @@ config pattern names the tool, with `tests/test_tool_tiers.py` refusing any
 process-spawning tool that neither declares the tier nor carries a
 justified exception)
 are hidden from tool selection AND refused at dispatch for non-admin accounts
-(including the `/ops.run` slash path, which bypasses the loop); `test.run`
+(including slash commands, which enforce cloud and role policies); `test.run`
 and `code.deps` are on that list because they execute host shell / install
 arbitrary packages as the service user, and confirmation is not a
-cross-account boundary — the same person approves their own run (the `all_owners=true` cross-user read escape on the knowledge stores and
-loading a stopped local preset via `/imp` or `POST /api/chat/model` are
-likewise admin-only, not just confirmation-gated — non-admins can switch to
+cross-account boundary — the same person approves their own run (the
+`all_owners=true` cross-user read escape on the knowledge stores, loading a
+stopped local preset via `/imp` or `POST /api/chat/model`, GPU slot swaps via
+`image.generate`, and keeping plugin GPU daemons warm after calls are likewise
+admin-only, not just confirmation-gated — non-admins can switch to
 already-live local presets or confirmation-gated cloud aliases only); personal
-remote MCP servers (`user_mcp.list` / `user_mcp.call`) are strictly
-owner-scoped, HTTP/HTTPS-only (never stdio), SSRF-checked on every connect,
-private-tainted, and confirmation-gated on every call, while global `mcp.*`
-remains `admin_only`; self-service user schedules stamp `created_by = owner`
+remote MCP servers (`user_mcp.list` / `user_mcp.call`), h5i browser sessions,
+and OmniVoice cloned voices are strictly owner-scoped (`user_mcp.*` is
+HTTP/HTTPS-only, never stdio, SSRF-checked on every connect, private-tainted,
+and confirmation-gated on every call, while global `mcp.*` remains
+`admin_only`); Admin → Recent runs (`/api/admin/logs`) redacts other users'
+run content; self-service user schedules stamp `created_by = owner`
 (disabled automatically if `schedules_allowed` is revoked; only explicit
 `created_by = "admin"` entries survive revocation) and enforce per-user account
 budget ceilings (tighten-only);
 Studio-authored `custom.*` tools are arbitrary Python, but the authoring
 routes (`/api/admin/studio`) are admin-gated — at runtime they are as
 trusted as any built-in and stay invocable by all accounts;
-file tools are confined to the run's workspace; URL tools resolve and block
+file tools are confined to the run's workspace and reject unsafe symlinks via
+`O_NOFOLLOW` regular-file operations (`runtime/workspace_io.py`); git tools
+verify `.git`/`gitdir:`/`commondir` metadata stays within workspace roots and
+SSRF-check SSH/git clone remotes; imported preset `.jaypack` archives strip
+host launch directives and `/api/admin/restore` enforces archive entry/size/
+regular-file caps; URL tools resolve and block
 loopback/link-local/CGNAT targets and re-check every redirect hop;
 `deliver.files` only hands over workspace files; inline previews use an explicit
 media allowlist, HTML/SVG get `Content-Security-Policy: sandbox`, and unknown
 markup-capable suffixes download as octet-stream attachments. Sandboxed Python
-uses Firejail whitelists for only its work/artifact paths and configured venv.
+and verifier checks (`runtime/verify.py`) use hardened Firejail whitelists
+(`--noprofile`, `--private-home`, `--read-only=/`, `--rlimit-nproc`, home
+blacklists) for only their work/artifact paths and configured venv.
+Opt-in scoped confirmation rules (`runtime/confirm_policy.py`:
+`confirmation.auto_approve_workspace_edits` for in-workspace `fs.write`/
+`fs.edit`/`code.patch`; `confirmation.allow_command_prefixes` strictly for
+single metacharacter-free `bash`/`sh` commands on sandboxed `code.run` inside
+the workspace, never `test.run`/`ops.run`/unsandboxed fallbacks/`env`/
+`network` overrides) never bypass `PrivacyGate` or cloud gates.
 The LiteLLM proxy binds 127.0.0.1
 only, so `LITELLM_MASTER_KEY` is optional for localhost-only installs — set it
 if the proxy is ever exposed beyond localhost. The session cookie's Secure
@@ -76,28 +99,36 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   shell command as the service user (cwd = the goal's workspace, env
   scrubbed to PATH+HOME, bounded by `goal.check_timeout_s`, 120 s default
   with no unbounded mode) on every completion declaration, with no human in
-  the loop. `| check:` is refused for non-admins — it ran unsandboxed as
+  the loop. `| check:` is refused for non-admins (and resuming a stored goal
+  with `| check:` re-verifies current admin rights) — it runs unsandboxed as
   the service user, so it is an admin trust decision. The command string is
   parsed only from the user's own slash message — prompt injection cannot
   reach it — so this is the same trust shape as a schedule you planted
   yourself: only `| check:` commands you would trust to fire unattended.
-- **Private-tainted web calls need explicit approval.** Cloud LLM and
-  web/browser calls are privacy-gated after private tool results, including
-  GET/HEAD and admin auto-confirm runs. `share_private` is the blanket opt-in.
-  Untainted outbound GETs remain ungated; POST+ keeps its normal confirmation.
+- **Private-tainted outbound calls need explicit approval.** Cloud LLM,
+  `web.*`, `browser.*`, `arxiv.*`, `user_mcp.*`, and connector calls are
+  privacy-gated after non-empty private tool results, including `GET`/`HEAD`
+  and admin auto-confirm runs (`llm.call` reading workspace images is also
+  privacy-gated even without prior taint, and local workspace image analysis
+  taints the run; taint propagates monotonically back from nested sub-agents).
+  Empty read-only lookups (`fs.list`/`find`/`grep`, `memory.search`/`list`,
+  `rag.search`, `mcp.list`) do not taint the run. `share_private` is the
+  blanket opt-in. Untainted outbound `GET`/`HEAD` calls remain ungated unless
+  saving to disk (`web.request` with `save_path` always requires approval);
+  `POST`+ keeps its normal confirmation.
 - **Self-re-injection amplifies planted content.** `note.set`, `context.pin`,
   the working anchor and the `todos` list re-feed model-authored text to
   every later turn, even after the source message is compacted away. That
   keeps the agent on-plan — and, symmetrically, keeps injected instructions
   that made it into those channels alive. Same trust domain as the
   transcript itself (local brain by default).
-- **`processes:` children inherit the orchestrator env.** Managed processes
-  from the runtime.yaml `processes:` block see the full service environment
-  (including cloud API keys and `LITELLM_MASTER_KEY`) — they need none of it,
-  but they are operator-chosen local binaries, so this is accepted. (Model
-  servers launched through the serve/preset layer get a secret-scrubbed
-  environment instead.) Don't point the launcher at binaries you wouldn't
-  hand your environment to.
+- **Managed process isolation (`processes:`).** Managed processes launched
+  from `runtime.yaml` (`runtime/process_manager.py`) run with a secret-scrubbed
+  environment (`scrub_env`) overlaid only with explicit `mp.env`, and are
+  terminated as full process groups on stop/exit (same scrubbed-env posture as
+  model servers launched through the serve/preset layer). Still treat
+  `processes:` entries as trusted host binaries, since they run as the service
+  user outside a container.
 - **`JAYNET_WEB_TOKEN` is full admin**, non-expiring and unscoped. It's the
   automation path; rotate it (env change + restart) if it may have leaked.
 - **Plugins are fully-trusted in-process Python.** There is no sandbox: an
@@ -137,8 +168,8 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   read/write to it — one account's `memory.search`/`rag.search`/`kg.query`
   can't return another's notes, facts or chunks (privacy-from-cloud is a
   different axis than isolation-between-users; this is the latter). The
-  read tools take `all_owners=true` as the cross-user escape, confirmation-
-  gated exactly like `trace.query`/`trace.mine`. The ownerless CLI/token
+  read tools take `all_owners=true` as the cross-user escape — admin-only and
+  confirmation-gated, matching `trace.query`/`trace.mine`. The ownerless CLI/token
   path is unfiltered (it already shells on the box as the operator), and
   rows from before the scoping change are assigned to the first admin
   account. pageindex (`doc.index`/`doc.tree`/`doc.pages`) scopes storage
@@ -176,13 +207,17 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   executes inside a per-run rootless podman container (toolchain image,
   `--rm`, `no-new-privileges`) instead of firejail: the container mounts
   exactly the run's workspace + tmp (same confinement shape), dependency
-  caches live on shared named volumes, and idle containers are reaped.
-  Network is on by default (dependency registries) but ALWAYS cut on
-  private-tainted runs, so a snippet can't curl workspace data out. The
-  container holds no orchestrator secrets (the podman client env is
-  scrubbed too). Accepted risk: the cargo/go/npm/nuget cache volumes are
-  shared by every run, so one run's poisoned dependency cache can affect
-  later runs — same-user trust domain, named here deliberately.
+  caches live on **per-owner, per-network-mode named volumes**
+  (`jaynet-devbox-<cache>-<owner_hash>-<online|offline>`), and idle containers
+  are reaped. Network is **off by default** — reaching registries requires
+  explicit opt-in (`tools.code.devbox.network`, `tools.code.run.allow_network`,
+  and `network: true` on the call, plus `share_private: true` when private
+  workspace files are mounted) — and private taint forces offline container
+  recreation so online cache volumes are detached as well. The container holds
+  no orchestrator secrets (the podman client env is scrubbed too). Accepted
+  risk: within the same owner and network lane, cargo/go/npm/nuget cache
+  volumes persist across runs, so a poisoned dependency cache could affect a
+  later run by the same owner in the same network mode.
 - **Admin is a trusted role.** An admin can edit preset fields that flow into
   launcher commands and process configs — admin access ≈ host access by
   design. Admin-only XSS self-interpolation in the admin UI is out of scope.

@@ -2,7 +2,7 @@
 
 *Contributors — the test-suite layout: what every file covers.*
 
-The pytest suite (~3,080 tests across 236 test files, no network, ~35 s with
+The pytest suite (~3,300 tests across 251 test files, no network, ~35 s with
 `-n 2`). For the in-agent `test.run`
 harness (the tool the model uses to run tests inside a project), see
 [testing-harness.md](testing-harness.md) — this page is about JayNet's own
@@ -40,13 +40,13 @@ Fixtures (`tests/conftest.py`):
 ## What the files cover
 
 The tables below highlight the anchor suites by subsystem (not every single
-`test_*.py` file — run `ls tests/test_*.py` for the full 236-file inventory).
+`test_*.py` file — run `ls tests/test_*.py` for the full 251-file inventory).
 
 ### Agent loop & budgets
 
 | File | What it pins |
 |---|---|
-| `test_loop_regressions.py` (85) | the regression battery: rejected tool calls, cancel, budget stops, compaction edge cases |
+| `test_loop_regressions.py` (265) | the regression battery: rejected tool calls, cancel, budget stops, compaction edge cases |
 | `test_budget.py` | token accounting — cached prompt tokens at reduced weight |
 | `test_agent_budget.py` | sub-agent (agent.spawn) budget assembly + clamping |
 | `test_model_concurrency.py` | per-backend model-call concurrency gate |
@@ -65,6 +65,9 @@ The tables below highlight the anchor suites by subsystem (not every single
 | `test_procedure_selector.py` | shape-procedure checkpoints plus attachment, document-size and repeated-failure skill gates, policy exclusions and resource paths |
 | `test_coding_flow.py` | the coding flow: repo map / project instructions (`context_pack`), the verify baseline "not worse" acceptance, `specialist.delegate` isolated worktrees (create/report/auto-clean), per-unit architect verify, spawn `work_root_path` confinement |
 | `test_recall.py` | explicit memory capture without duplicate writes, automatic substantive-query recall, privacy/allowlist caps and a real memory round-trip across isolated runs |
+| `test_task_state.py` · `test_unverified_completion.py` | `OutputSpec` / `OutputValidationGuard` (JSON/words/decimals + `unverified` completions on sync/SSE OpenAI & native paths) and `TaskStateGuard` progress snapshots / stagnation advice |
+| `test_ergonomics_upgrades.py` · `test_v1641_audit_fixes.py` · `test_v1651_review.py` | scoped confirmation policies (`confirm_policy`), resumable `child_id`/`resume_id` sub-agents + isolated worktree reuse, reactive job notifications, workspace/account isolation and security hardening |
+| `test_empty_lookup_privacy.py` · `test_gpu_swap_hygiene.py` | empty read-only lookup privacy non-tainting; lazy GPU sidecar release before swaps and GPU-exclusive tool serialization |
 
 ### Web, API & chats
 
@@ -135,7 +138,7 @@ The tables below highlight the anchor suites by subsystem (not every single
 
 | File | What it pins |
 |---|---|
-| `test_eval_harness.py` | the behavioural runner: expectation checks read the structural `tools_used` (hint-less + >14-call runs) and report rubric-required tools missing from the run's allowlist as a case/toolset problem; the eval toolset (sandbox-confined `fs.write`/`fs.edit` auto-approved, other gated tools out, `llm.call` in while the confirm gate can deny it); memory/RAG sandbox redirect, isolated turns with persistent stores, $-only budgets, judge state block + JSON-retry, judge fallback; the deterministic grading keys (`answer_exact_any` GAIA normalization, `checker` scripts) and the container-case lifecycle (preflight skip, start/exec/stop, tools_patch routing) |
+| `test_eval_harness.py` | the behavioural runner (`test_shipped_seeds_all_valid` verifies all 56 shipped `evals/*.yaml` cases load cleanly): expectation checks read the structural `tools_used` (hint-less + >14-call runs) and report rubric-required tools missing from the run's allowlist as a case/toolset problem; the eval toolset (sandbox-confined `fs.write`/`fs.edit` auto-approved, other gated tools out, `llm.call` in while the confirm gate can deny it); memory/RAG sandbox redirect, isolated turns with persistent stores, $-only budgets, judge state block + JSON-retry, judge fallback; the deterministic grading keys (`answer_exact_any` GAIA normalization, `checker` scripts) and the container-case lifecycle (preflight skip, start/exec/stop, tools_patch routing) |
 | `test_eval_routes.py` | the eval admin API: case CRUD/validate, local-only draft + make-test, the single-suite lock, proposals accept/reject, brain-overlay accept/retry/history/rollback, harness-experiment routes |
 | `test_harness_experiments.py` | Propose–Probe–Compose sequencing, two-cycle overlay carry-over, repetition/cancellation, singular/canonical overlay validation and isolation, evidence-classified lesson retrieval, regression rejection, editor retry with cumulative usage, unprobed-target refusal, atomic brain-overlay proposals |
 | `test_eval_stats.py` | eval.db statistics — KPIs, per-case flakiness, A/B period compare |
@@ -161,7 +164,7 @@ The tables below highlight the anchor suites by subsystem (not every single
 
 | File | What it pins |
 |---|---|
-| `test_protocol_v1.py` | Protocol v1 envelope and all 47 event kinds |
+| `test_protocol_v1.py` | Protocol v1 envelope and all 49 event kinds |
 | `test_tool_tiers.py` | `Tool.admin_only` intrinsic capability tier and process-spawning completeness sweep |
 | `test_guard_ablation.py` · `test_bash_control_variant.py` · `test_cache_telemetry.py` | `guards_off` rail ablation, bash-only benchmark control arm, prefix-cache telemetry |
 | `test_static_cache_buster.py` · `test_config_help.py` · `test_config_schema.py` | `?v=` cache busters on web static assets, config-help coverage, pydantic schema validation |

@@ -19,9 +19,10 @@ browser / voice client
         └─ cloud: Kimi, Qwen, Gemini, GLM (via llm.call, approval-gated)
 ```
 
-A run: `POST /api/chat` → slash commands routed (`/help`, `/goal`, `/compact`,
-`/imp`, `/impstop`, `/wgs`, `/selftest`, `/llmwiki`, `/charter`) or the agent
-loop starts. Tool selection ships 13 core tools and adds
+A run: `POST /api/chat` → slash commands routed (`/help`, `/goal`, `/loop`,
+`/compact`, `/imp`, `/impstop`, `/wgs`, `/selftest`, `/llmwiki`, `/charter`,
+`/skill`, `/chain`, `/prompt`, `/persona`; full list in [catalog.md](catalog.md))
+or the agent loop starts. Tool selection ships 13 core tools and adds
 namespaces by keyword (`tool_selection` in runtime.yaml); the set is frozen
 per run. State-changing and cloud calls pause for human approval. Every step
 is traced to `trace.db` and streamed to the UI over SSE.
@@ -33,7 +34,7 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
 | Path | What |
 |---|---|
 | `web/` | FastAPI server, auth, chats/users/goals/projects stores, watchdog, static UI |
-| `runtime/` | agent loop, guard pipeline (`run_state.py`, `turn_guards.py`, `final_guards.py`), tool registry/selector, scoped recall, budgets, evidence-aware compaction, scheduler, preset store, subprocess/background-task helpers (`proc.py`) |
+| `runtime/` | agent loop, guard pipeline (`run_state.py`, `turn_guards.py`, `final_guards.py`, `dispatch_guards.py`, `task_state.py`), scoped confirmation (`confirm_policy.py`), safe workspace I/O (`workspace_io.py`), tool registry/selector, scoped recall, budgets, evidence-aware compaction, scheduler, preset store, subprocess/background-task helpers (`proc.py`) |
 | `tools/` | tool implementations, one namespace per dir (fs, code, git, web, rag, llm, …) |
 | `skills/` | SKILL.md playbooks the model loads via `skill.load` |
 | `chains/` | named multi-step pipelines the model runs via `chain.run` |
@@ -44,32 +45,41 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
 | `systemd/` | user units (installed verbatim via `cp`) |
 | `example_configs/` | adapt-and-install templates: `jaynet.env.example` (secrets/paths/ports), `nginx.conf.example` (reverse proxy) |
 | `docs/` | everything you're reading |
-| `tests/` | pytest suite (~3,080 tests, no network) |
+| `tests/` | pytest suite (~3,300 tests, no network) |
 
 ## Notable subsystems
 
 - **Guard pipeline** (`runtime/run_state.py`, `runtime/turn_guards.py`,
-  `runtime/final_guards.py`, `runtime/dispatch_guards.py`) — every
+  `runtime/final_guards.py`, `runtime/dispatch_guards.py`,
+  `runtime/task_state.py`, `runtime/confirm_policy.py`) — every
   [rail](glossary.md#agent-runtime) in the loop is a registered guard class
   over per-run mutable state
   (`RunState`), in four registries: `DISPATCH_GATES` (pre-execution
-  tool-call gates — refusal, parse, rewrite; registry order is the
+  tool-call gates — refusal, parse, rewrite, privacy, and confirmation with
+  scoped auto-approval rules via `confirm_policy.py`; registry order is the
   historical inline order and only `ablatable` gates can be switched off),
-  `PRE_TURN_GUARDS` (turn start), `POST_TOOL_GUARDS` (after each tool
+  `PRE_TURN_GUARDS` (turn start, including `TaskStateGuard` bounded progress
+  snapshots and repeated-evidence advice), `POST_TOOL_GUARDS` (after each tool
   result), `FINAL_ANSWER_GUARDS` (before an answer is accepted, applied by
-  `apply_final_guards`; firing order is load-bearing, bounces capped by
-  `agent.max_bounces_per_answer`, 0 = off, cap emits `bounce_cap`). The
+  `apply_final_guards`, including `OutputValidationGuard` for independent
+  JSON/words/decimals verification; firing order is load-bearing, bounces
+  capped by `agent.max_bounces_per_answer`, 0 = off, cap emits `bounce_cap`).
+  At turn start, `_deliver_finished_jobs` also injects non-blocking completion
+  notices + bounded log tails for finished `job.start(notify=True)` background
+  jobs (mirrored in `/api/jobs/finished` with `log_tail`). The
   dispatch gates share a per-run `DispatchGateContext` that also owns the
   escalation helpers (auto-delegate, stuck-directive, todos sync); sub-agent
   spawning is the sibling `SpawnService` in `runtime/spawn_service.py`
-  (ctx.spawn). Every guard application also emits a uniform
-  `guard_fired` event (`{"name", "phase", "turn"}`), so each rail has a
-  measurable fire rate — benchmark variants can switch individual guards off
-  (`guards_off`, see docs/admin.md) to ablate them. Subprocesses and
-  background tasks go through `runtime/proc.py`: one `run()` helper that
-  kills the whole process group on timeout (no orphaned grandchildren), and
-  `spawn_background`/`shutdown_background` for tracked, shutdown-cancelled
-  asyncio tasks (same-loop only).
+  (ctx.spawn), which keeps bounded per-parent resumable sessions (`child_id`
+  / `resume_id`) with monotonic privacy taint propagation. Every guard
+  application also emits a uniform `guard_fired` event (`{"name", "phase",
+  "turn"}`), so each rail has a measurable fire rate — benchmark variants can
+  switch individual guards off (`guards_off`, see docs/admin.md) to ablate
+  them. Subprocesses and background tasks go through `runtime/proc.py`: one
+  `run()` helper that kills the whole process group on timeout (no orphaned
+  grandchildren), and `spawn_background`/`shutdown_background` for tracked,
+  shutdown-cancelled asyncio tasks (same-loop only); workspace reads/writes use
+  symlink-safe regular-file helpers in `runtime/workspace_io.py`.
 
 - **Goal mode** (`/goal`) — user-bound objective pursued one turn per run by
   the supervisor in `web/goals.py`, with ceilings, a completion judge and a
@@ -80,10 +90,15 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   (`tools/trace/exploration.py`) without storing a second transcript.
 - **Watchdog** (`web/watchdog.py`) — postmortem on stuck/failed runs; writes a
   capped, deduped report visible in the admin Flagged Chats page.
-- **Process manager** (`runtime/process_manager.py`, `runtime/launch_argv.py`) —
+- **Process manager & GPU hygiene** (`runtime/process_manager.py`,
+  `runtime/launch_argv.py`, `runtime/serving.py`) —
   launches/stops local model servers (llama.cpp, Saber, vLLM, radiance,
-  whisper) from the preset catalog inside the web unit's cgroup; replaces
-  systemd units for models.
+  whisper) from the preset catalog inside the web unit's cgroup with a
+  secret-scrubbed environment and process-group teardown; replaces
+  systemd units for models. Lazy GPU sidecars (such as OmniVoice `tts-server`)
+  register releasers via `register_gpu_releaser` so `model.use(swap=True)`
+  reclaims VRAM before tight full-card swaps, and turns containing
+  `Tool.gpu_exclusive` tools serialize automatically.
 - **Brain overlays** (`runtime/brain_overlays.py`) — versioned per-preset
   eval-lesson snapshots stored in `presets.db` (`preset_overlay_versions`),
   resolved by active slot with append-only history and copy-on-rollback.
@@ -154,7 +169,9 @@ Mechanism → file(s), with entry points: [code-map.md](code-map.md).
   pre-existing red is never chased or blamed on the change.
   `specialist.delegate isolated:true` runs the coder in a throwaway git worktree
   (`.jaynet-worktrees/`, own branch, spawn `work_root_path` confined to the
-  parent's roots); the live tree stays untouched and the diff is reviewed /
+  parent's roots), and passing `resume_id=<child_id>` continues the same
+  specialist session while reusing its retained isolated worktree; the live
+  tree stays untouched and the diff is reviewed /
   merged / discarded afterwards with the confirmation-gated git tools. The
   architect's UNITS carry `| check: <command>`; when every unit has one
   (`architect.per_unit_verify`), each unit executes as its own spawn gated

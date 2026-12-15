@@ -274,8 +274,8 @@ loopback by default.
 | Family | `SABER_MODEL` | Unified launcher | Notes |
 |---|---|---|---|
 | Qwen3.8 27B | unset/`27b` | `tools/serve_27b_native.sh` | TP1 and TP2 pack layouts are separate |
-| Qwen4 35B-A3B | `qwen4` | `tools/serve_qwen4_native.sh` | TP2 MXFP4 W4A8 + PLE + native BF16 vision + DFlash2, 262K ctx |
-| Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, trunk8 pack, optional `--fn-loop-adapter` (`T=2` recurrent depth) |
+| Qwen4 35B-A3B | `qwen4` | `tools/serve_qwen4_native.sh` | TP2 MXFP4 W4A8 or MACaQ W4A8-iu8 + PLE + native BF16 vision + DFlash2 + `--moe-topk 16 --moe-eq4`, 262K ctx |
+| Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, MACaQ int4 trunk8 pack (`Launch80/Qwen3.8-Flash-Next-MACaQ-SABER`), optional `--fn-loop-adapter` (`T=2` recurrent depth) |
 | Inkling 2 Mini | `inkling` | `tools/serve_inkling_native.sh` | TP2, text-only with reasoning/tool parsers; 256K/one sequence |
 | DaisyRose | `daisyrose` | `tools/serve_daisyrose_native.sh` | TP2 MACaQ W4A8 + DFlash2, 262K context |
 | Ripple-65B | `ripple` | `tools/ripple_serve_native.sh` | TP2 with its FP8 DFlash2 pack |
@@ -290,9 +290,10 @@ empty device env. The container runtime remains only as an explicit
 Qwen3.8 27B uses `specialist-qwen3.8-27b-saber-tp1.conf` or
 `specialist-qwen3.8-27b-saber-tp2.conf`. TP1 assets currently live under
 `saber-models/saber-packs`; TP2 needs its own two-rank target and DFlash2
-packs. Flash-Next uses `specialist-qwen3.8-flashnext-saber-tp2.conf`; keep the
-checkpoint at the absolute path recorded in its pack manifest and PLE index,
-and use `profile.system_first: true` for its strict template.
+packs. Flash-Next uses `specialist-qwen3.8-flashnext-saber-tp2.conf` (migrated to the
+MACaQ int4 trunk8 pack `qwen38-flashnext-macaq-tp2-trunk8`, ~2× lower KL vs
+MXFP4); keep the checkpoint at the absolute path recorded in its pack manifest
+and PLE index, and use `profile.system_first: true` for its strict template.
 
 DaisyRose uses `brain-daisyrose-27b-saber-tp2.conf`, the compatibility
 template `tools/templates/daisyrose_trailing_system.jinja`,
@@ -329,11 +330,15 @@ context, and a strict leading-system template (~252–260 tok/s greedy code,
 `brain-occamy-fp8-saber-tp2.conf` (official FP8 routed experts + BF16
 dense/shared packs) remains as a compatibility reference.
 
-Qwen4-35B-A3B uses `brain-qwen4-35b-a3b-w4a8-saber-tp2.conf` (`SABER_MODEL=qwen4`):
-an MXFP4 W4A8 TP2 pack with per-layer embeddings (PLE), native BF16 vision, and
-a bundled DFlash2 drafter at 262K context. Looped Flash-Next
-(`specialist-qwen38-flashnext-loop-saber-tp2.conf`) passes `--fn-loop-adapter`
-on top of the Flash-Next trunk8 pack for `T=2` recurrent-depth execution.
+Qwen4-35B-A3B has two Saber TP2 presets (`SABER_MODEL=qwen4`), both enabling
+test-time MoE active-expert scaling (`EXTRA_ARGS=--moe-topk 16 --moe-eq4`,
+EMNLP 2026 Eq. 4 token-alpha router normalization) with PLE, native BF16
+vision, and a bundled DFlash2 drafter at 262K context:
+`brain-qwen4-35b-a3b-macaq-saber-tp2.conf` (MACaQ W4A8-iu8 with W8 output
+projections and BF16/W8 `lm_head`, ~2.0–2.4× lower KL than MXFP4) and
+`brain-qwen4-35b-a3b-w4a8-saber-tp2.conf` (MXFP4 W4A8). Looped Flash-Next
+(`specialist-qwen3.8-flashnext-loop-saber-tp2.conf`) passes `--fn-loop-adapter`
+on top of the Flash-Next MACaQ trunk8 pack for `T=2` recurrent-depth execution.
 
 Prebuilt, self-contained Apache-2.0 Saber packs for dual-R9700 hosts (target +
 bundled drafter) are published on Hugging Face under

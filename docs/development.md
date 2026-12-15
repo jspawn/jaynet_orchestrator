@@ -44,7 +44,9 @@ act: the commit message needs a `baseline-bump: <what> (<reason>)` line
 one-in-one-out: fold a new clause into an existing rule or cut equivalent
 words; net growth is the exception and must be justified in the bump
 reason. And
-pip-audit over all three lockfiles (litellm's under Python 3.13). Local green does
+`scripts/check_dep_audit.sh` runs pip-audit over all three lockfiles (litellm's
+under Python 3.13 in CI; `requirements-litellm.lock` is also pinned for
+Python 3.14). Local green does
 not guarantee CI green — the dev box has
 system packages the runner lacks. The pre-push dry run replicates the runner
 in a clean container (pristine checkout, only git added):
@@ -61,10 +63,10 @@ podman run --rm -v /tmp/ci-checkout:/src:Z -w /src python:3.14-slim bash -c "
 
 (The pattern for a separate live install: never edit the live checkout
 directly — develop elsewhere, deploy = git pull +
-`systemctl --user restart`. When `requirements-litellm.lock` moved — e.g.
-the litellm 1.87.0 → 1.102.1 refresh, 69 known advisories → 0 — re-run
-`scripts/setup.sh` first: it re-syncs the existing `litellmenv` from the
-lock.)
+`systemctl --user restart`. When `requirements-litellm.lock` moves — e.g.
+the `litellm==1.113.3` / `meteorjson` bump (migrating off `orjson`, zero known
+advisories) — re-run `scripts/setup.sh` first: it re-syncs the existing
+`litellmenv` from the lock.)
 
 Conventions: no cross-test imports (copy helpers), monkeypatch instead of
 network, comments short and plain. Shelling out and background tasks are
@@ -74,6 +76,10 @@ orphaned grandchildren) instead of hand-written
 `wait_for(communicate())` copies, and `spawn_background()` /
 `shutdown_background()` (tracked tasks, exceptions logged, cancelled on
 server shutdown, same-loop only) instead of bare `asyncio.create_task`.
+For workspace file I/O use `runtime/workspace_io.py` (`open_regular`/
+`replace_regular` with `O_NOFOLLOW`), and for tools use the helpers in
+`runtime/tool_base.py` (`scrub_env`, `empty_lookup_is_private`,
+`Tool.gpu_exclusive`).
 See `docs/testing.md` for the suite
 layout (what every test file covers) and `docs/testing-harness.md` for the
 `test.run` harness; `ToDos_for_later.md` holds parked ideas.
@@ -138,7 +144,7 @@ version per release commit**: commit the metadata surfaces (`runtime/__init__.py
 `.venv/bin/python scripts/tag_release.py vX.Y.Z` instead of bare `git tag`.
 The wrapper reads the committed HEAD, refuses mismatches and existing tags,
 and only then creates the lightweight tag; `--check` validates without tagging.
-Current: **1.65.x**.
+Current: **1.66.x**.
 
 **1.0+ posture = "I found most of the quirks by using it."** It means a stranger can
 install, run and rely on JayNet:

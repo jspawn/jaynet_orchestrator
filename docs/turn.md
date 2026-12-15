@@ -7,7 +7,8 @@ the dispatch pipeline (`runtime/dispatch_guards.py`), run-settings parsing
 `runtime/final_guards.py`). The per-rail table with config keys and live-case
 origins is [rails.md](rails.md) (generated).*
 
-One `run()` iteration is: compaction pass → **pre-turn guards** → **model
+One `run()` iteration is: budget tick → watched-job completion notices →
+compaction pass → **pre-turn guards** → **model
 turn** → either the **final-answer path** (no tool calls) or the **tool
 path**. The tool path resolves every call through the **tool-call gates**
 (the pre-exec `DISPATCH_GATES` pipeline in `runtime/dispatch_guards.py`),
@@ -18,7 +19,7 @@ with a `verify=` check).
 
 ```mermaid
 flowchart TB
-    START(["turn start — budget.tick + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → wrap_up → diagnosing_skill → task_state"]
+    START(["turn start — budget.tick + watched-job notices + compaction pass"]) --> PRE["PRE-TURN GUARDS<br/>budget_warning → budget_final_notice →<br/>context_warning → stall_check →<br/>deliverable_warn → wrap_up → diagnosing_skill → task_state"]
     PRE --> MT["MODEL TURN<br/>persisted budget/compaction notes +<br/>ephemeral turn anchor; usage/cost accounted"]
     MT -->|"text, no tool calls"| FA["FINAL-ANSWER GUARDS<br/>cap → trunc → empty → markup →<br/>requirements → deliverable →<br/>verify_delegate → just_reply → procedure → output_validation"]
     FA -->|"a guard nudges"| BC{"bounce cap<br/>agent.max_bounces_per_answer<br/>default 3"}
@@ -29,7 +30,7 @@ flowchart TB
     VER -->|"fail: report fed back"| MT
     MT -->|"tool calls"| GATES["TOOL-CALL GATES — DISPATCH_GATES, sequential<br/>malformed → admin-only → allowlist →<br/>phantom_tool → stall hard-stop →<br/>repeat-error block → j-space badge → strength →<br/>dispatch → delegate-enforce → JSON parse →<br/>fresh-retry → strength_assist → duplicate →<br/>near-duplicate → privacy → confirmation"]
     GATES -->|"rejected: error result,<br/>never executed"| POST
-    GATES --> EXEC["EXECUTE<br/>sequential, or parallel opt-in<br/>(runtime.parallel_tools)"]
+    GATES --> EXEC["EXECUTE<br/>parallel (parallel_tools.enabled, default on)<br/>serialized on GPU-exclusive tools"]
     EXEC --> POST["POST-TOOL GUARDS<br/>failure_streak → host_give_up →<br/>verify_arm → research_synthesis →<br/>delegate_nudge → badge_watch<br/>(hints reassemble fail → research → delegate → badge → host)"]
     POST -->|"results + hints appended"| MT
 ```
@@ -60,6 +61,17 @@ Notes that don't fit the diagram:
 - The wrap-up endgame (tools OFF for the rest of the run) is announced by
   the pre-turn `wrap_up` guard; a model that still emits tool calls on the
   wrap-up turn is cut, not re-gated.
+- **GPU-exclusive serialization:** With `parallel_tools.enabled` on (default),
+  independent approved tool calls run concurrently — except any turn containing
+  a GPU-exclusive tool (`Tool.gpu_exclusive = True`, e.g. `specialist.delegate`,
+  `model.use`, `model.measure`, `serve.start`/`stop`, `image.generate`,
+  `audio.speak`/`clone`), which automatically executes sequentially.
+- **Privacy & confirmation dispatch gates:** `privacy` covers cloud LLM calls,
+  `web.*`, `browser.*`, `arxiv.*`, `user_mcp.*`, connectors, and `llm.call`
+  workspace image reads; `confirmation` checks `runtime/confirm_policy.py`
+  (`confirmation.auto_approve_workspace_edits` and sandboxed `code.run`-only
+  `confirmation.allow_command_prefixes`) before prompting, without ever
+  bypassing `privacy` or cloud gates.
 - Under `tools.code.brain_mode: dispatch` the model turn runs on the lean
   dispatch prompt (`orchestrator.dispatch_prompt`, shipped
   `prompts/orchestrator-dispatch.md`) instead of the gate prompt — the pick

@@ -20,14 +20,18 @@ Then check **Admin → Status & Usage → Overview** (services up, version tile 
 number) and run a short chat turn.
 
 Notes:
-- A restart **drops runs in flight** (they are marked `interrupted` in the
-  Logs view) — deploy when the household is quiet.
+- A restart **drops runs in flight** (they are marked `interrupted` in
+  **Admin → Status & Usage → Recent runs**) — deploy when the household is quiet.
 - **Admin overrides survive `git checkout <tag>`**: config keys persisted
   via *Admin → Harness → Runtime → Persist as overrides* live in users.db, not in
   runtime.yaml, so a rollback does not revert them. The merged result is
   visible (and resettable per key) in Admin → Harness → Runtime.
-- Changed Python dependencies? Reinstall from the locks BEFORE the restart:
-  `uv pip install --python .venv/bin/python -r requirements.lock`.
+- Changed Python dependencies? Reinstall from the lockfiles BEFORE the restart
+  (or re-run `scripts/setup.sh`, which syncs both venvs):
+  ```bash
+  uv pip install --python .venv/bin/python -r requirements.lock          # or requirements-tools.lock
+  uv pip install --python litellmenv/bin/python -r requirements-litellm.lock
+  ```
 
 If the checkout has local edits you want to keep, `git stash` before the
 pull and `git stash pop` after.
@@ -62,9 +66,11 @@ upgrading from a very old checkout.
   keys and may conflict with local edits (`git stash` flow above). Skim
   `git diff <old>..<new> -- config/runtime.yaml` after pulling; new keys
   ship with comments explaining themselves.
-- **New Python dependencies**: compare `requirements*.txt` changes in the
-  pull and reinstall into the venv(s) if they moved:
-  `uv pip install --python .venv/bin/python -r requirements.txt …`
+- **New Python dependencies**: compare `requirements*.lock` / `requirements*.txt`
+  changes in the pull and reinstall into `.venv` and `litellmenv` (e.g.
+  `uv pip install --python .venv/bin/python -r requirements-tools.lock` and
+  `uv pip install --python litellmenv/bin/python -r requirements-litellm.lock`,
+  or re-run `scripts/setup.sh`).
 - **Breaking changes** are listed in `CHANGELOG.md` under the version —
   read it before upgrading across a minor bump (e.g. `1.56 → 1.57`), not just
   patches.

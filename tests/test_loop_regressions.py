@@ -5650,3 +5650,10 @@ def test_task_snapshot_repeated_evidence_across_queries(tmp_path):
         assert len(snapshots) == int(enabled)
         if enabled:
             assert "one missing fact" in snapshots[0] and "web.search #1" in snapshots[0]
+
+
+def test_hex_validation_recovers_after_retry(tmp_path):
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [
+        _tc("todos", '{"requirements":[]}'), _final("FFAABBCC"), _final("AABBCC")])
+    out = asyncio.run(rt.run("Return a 6-digit hex code without prefix.", work_root=str(tmp_path)))
+    assert out["status"] == "ok" and out["answer"] == "AABBCC" and len(seen) == 3

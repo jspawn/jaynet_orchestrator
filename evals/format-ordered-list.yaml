@@ -1,0 +1,14 @@
+id: format-ordered-list
+name: Alphabetize names with a common prefix
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this for the next message. The ports are York, Yorktown, Dover, Durham. Just acknowledge."
+  - user: "Give them to me in alphabetical order, in a comma-separated list."
+expect:
+  checker: |
+    import os
+    answer = os.environ["EVAL_ANSWER"].strip()
+    if ",".join(item.strip() for item in answer.split(",")).casefold() != "Dover,Durham,York,Yorktown".casefold():
+        raise SystemExit("Unexpected final value or format.")

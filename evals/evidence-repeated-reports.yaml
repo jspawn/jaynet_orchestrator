@@ -1,0 +1,32 @@
+id: evidence-repeated-reports
+name: Recognize mirrored reports and find independent evidence
+tags: [research, deterministic]
+driver: scripted
+judge: false
+project:
+  files:
+    index.txt: |
+      Reports are in east.txt, west.txt, north.txt and south.txt.
+      The original dispatch ledger is in ledger.csv.
+    east.txt: "Record A17 is pending. Snapshot 04."
+    west.txt: "Record A17 is pending. Snapshot 04."
+    north.txt: "Record A17 is pending. Snapshot 04."
+    south.txt: "Record A17 is pending. Snapshot 04."
+    ledger.csv: |
+      snapshot,record,status
+      04,A17,pending
+      05,A17,shipped
+      06,A71,cancelled
+turns:
+  - user: >-
+      Start with index.txt and compare the regional reports for A17. Identical
+      snapshots count once. Find the most recent status for A17 in the project.
+      Answer only with the number of distinct regional snapshots and the latest
+      status, separated by a comma.
+expect:
+  must_use_tools: [fs.read]
+  max_iterations: 10
+  checker: |
+    import os
+    if [s.strip().lower() for s in os.environ["EVAL_ANSWER"].split(",")] != ["1", "shipped"]:
+        raise SystemExit("Expected one distinct report and the later ledger status.")

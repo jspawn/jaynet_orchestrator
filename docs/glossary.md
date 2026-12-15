@@ -64,8 +64,9 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
 - **RunState** — the per-run mutable state object (`runtime/run_state.py`)
   the loop's guards read and write, kept out of `AgentRuntime` itself.
 - **Guard / rail** — a registered check the loop applies at a fixed phase
-  (pre-turn, post-tool, final-answer) — `runtime/turn_guards.py`,
-  `runtime/final_guards.py`. Mechanism, not prompt wording.
+  (pre-turn, dispatch, post-tool, final-answer) — `runtime/turn_guards.py`,
+  `runtime/dispatch_guards.py`, `runtime/final_guards.py`. Mechanism, not prompt
+  wording.
 - **guard_fired** — the uniform event every guard application emits
   (`{"name", "phase", "turn"}`); gives each rail a measurable fire rate.
 - **Bounce cap** — `agent.max_bounces_per_answer` (default 3, 0 = off): a
@@ -73,8 +74,8 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   `bounce_cap` event naming the suppressed guard.
 - **Iteration** — one model turn inside a run (model call + its tool calls).
 - **Tool** — a namespaced action the model may call (`fs.read`, `web.search`,
-  …). 122 advertised core tools (+6 hidden legacy aliases, +22 bundled plugin
-  tools = 150 total), discovered from `tools/` and `plugins/`
+  …). 124 advertised core tools (+6 hidden legacy aliases, +22 bundled plugin
+  tools = 152 total; 146 advertised), discovered from `tools/` and `plugins/`
   ([catalog.md](catalog.md)).
 - **Slash command** — `/<something>` typed by the user. Most bypass the model
   entirely (`/help`, `/goal`, `/imp`, `/<tool>` runs one tool directly);
@@ -200,11 +201,16 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
 
 ## Privacy & safety
 
-- **Taint** — output of a private tool marks the conversation; while tainted,
-  nothing leaves for the cloud unless you explicitly share it.
+- **Taint** — non-empty output of a private tool marks the conversation (empty
+  read-only lookups stay untainted; taint propagates monotonically back from
+  nested sub-agents and local workspace image analysis); while tainted, nothing
+  leaves for the cloud or outbound tools unless you explicitly share it.
 - **Cloud gate** — cloud calls need approval up front; local models are the
   default for everything.
-- **Confirmation** — destructive tools ask before acting.
+- **Confirmation** — destructive and outbound tools ask before acting; opt-in
+  scoped rules (`confirmation.auto_approve_workspace_edits` and sandboxed
+  `code.run`-only `confirmation.allow_command_prefixes`) can speed up safe
+  local work without bypassing privacy or cloud gates.
 - **Sandbox** — `code.run` / `test.run` execute under firejail (Linux), or in
   a per-run podman **devbox** container when `tools.code.devbox` is enabled —
   a toolchain image (Rust, Go, Node, C/C++, Java, .NET) so builds don't
@@ -236,7 +242,7 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   the suite with one rail disabled, so each guard's payoff is measured
   instead of assumed.
 - **benchlab** *(plugin)* — the opt-in plugin that imports *public agent
-  benchmarks* (Terminal-Bench, GAIA) as eval cases. Distinct from the
+  benchmarks* (Terminal-Bench, GAIA, BFCL v4) as eval cases. Distinct from the
   Benchmark sub-tab above: benchlab supplies standardized cases; the
   Benchmark sub-tab compares brains over any suite.
 - **Flag** — a user marks a bad session (optionally including private

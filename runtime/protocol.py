@@ -236,6 +236,7 @@ EVENTS: dict[str, EventSpec] = {
     "task_state": EventSpec(
         required={"observed": (int,), "stagnant": (int,),
                   "advice": (bool,), "compacted": (bool,)},
+        optional={"diagnostic_turns": (int,)},
         doc="bounded task snapshot and evidence progress counts"),
     "requirements_gate": EventSpec(
         required={"open": (list,)},

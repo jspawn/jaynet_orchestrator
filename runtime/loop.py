@@ -1932,7 +1932,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
-                rs.task.observe(plans, rs.budget.iterations)
+                _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
                 # generation made progress (reset); a turn of ONLY ACTIVE
                 # job polls is waiting on work (neutral); anything else —
@@ -2004,7 +2004,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         # specialist.delegate, the one escape hatch that works
                         # the problem while the stop is armed.
                         rs.stall_hard_stop = False
-                    elif _fresh_diag or _fresh_research:
+                    elif (_fresh_diag or _fresh_research) and not _stale_evidence:
                         pass            # neutral: fresh diagnostics/research
                     elif not (plans and all(
                             p["name"] in self._poll_safe

@@ -10,6 +10,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .answer_shape import AnswerShape
 from .run_setup import strip_harness_framing
 
 
@@ -48,6 +49,7 @@ class OutputSpec:
     json_only: bool = False
     decimals: int | None = None
     scale: str = ""
+    shape: AnswerShape = field(default_factory=AnswerShape)
 
     @classmethod
     def parse(cls, request: str) -> OutputSpec:
@@ -74,7 +76,7 @@ class OutputSpec:
                        if not _QUALIFIER.search(line) and (m := _DECIMAL_RULE.match(line))), None)
         scale = re.search(r"\bhow many (hundred|thousand|million|billion)s?\b", text)
         return cls(words, structured, int(places[1]) if places else None,
-                   scale[1] if scale else "")
+                   scale[1] if scale else "", AnswerShape.parse(instructions))
 
     def labels(self) -> list[str]:
         if self.json_only:
@@ -84,10 +86,11 @@ class OutputSpec:
             labels.append(f"{self.decimals} decimal places")
         if self.scale:
             labels.append(f"report the count in {self.scale}s")
-        return labels
+        return labels + self.shape.labels()
 
     def violation(self, answer: str) -> str:
-        if not answer.strip() or not (self.json_only or self.words or self.decimals is not None):
+        if not answer.strip() or not (self.json_only or self.words or self.decimals is not None
+                                      or self.shape.labels()):
             return ""
         if self.json_only:
             try:
@@ -104,8 +107,7 @@ class OutputSpec:
         if self.decimals is not None and re.fullmatch(r"[+-]?\d+(?:\.\d+)?", value):
             if len(value.partition(".")[2]) != self.decimals:
                 return f"Use exactly {self.decimals} decimal places in the final number."
-        # A bare number cannot tell us the unit of the underlying quantity.
-        return ""
+        return self.shape.violation(value)
 
 
 def _digest(value: str) -> bytes:
@@ -119,6 +121,11 @@ def _check_failed(name: str, data) -> bool:
             and (data.get("ok") is False or data.get("exit_code") not in (None, 0)))
 
 
+# Ignore timing noise only in test summaries. Numeric observations elsewhere
+# (including measurements in seconds) must remain distinct.
+_TEST_TIME = re.compile(r"(\d+ (?:passed|failed|skipped|errors?)) in \d+(?:\.\d+)?s\b")
+
+
 def _signals(name: str, result) -> list[str] | None:
     """None means no observation. An empty list means no usable evidence."""
     data = result.result
@@ -128,7 +135,12 @@ def _signals(name: str, result) -> list[str] | None:
     if not isinstance(data, dict):
         return None
     if name == "code.check":
-        return [str(data.get(k) or "") for k in ("stdout", "stderr")]
+        if not any(k in data for k in ("stdout", "stderr", "text", "exit_code")):
+            return None
+        return [_TEST_TIME.sub(r"\1", str(data.get(k) or ""))
+                for k in ("stdout", "stderr", "text")]
+    if name in ("fs.read", "doc.extract"):
+        return [str(data.get("content") or data.get("text") or "")]
     if name in ("web.fetch", "web.request"):
         if data.get("thin") or (isinstance(data.get("status_code"), int)
                                 and data["status_code"] >= 400):
@@ -143,11 +155,27 @@ def _signals(name: str, result) -> list[str] | None:
     return None
 
 
-_ADVICE = {
-    3: "Identify the one missing fact before trying another lookup or check.",
-    5: "Change method or source. Avoid repeating the same calculation or lookup.",
-    8: "Synthesize supported findings. If blocked, explain the gap or seek independent help.",
+_PIVOT = {
+    "code.check": "Check one raw input by hand or with an independent method before another calculation.",
+    "web.search": "Open a primary source instead of rephrasing the query.",
 }
+_DIAGNOSTIC_ADVICE = {
+    6: "Six diagnostic turns. If ready, answer. Otherwise switch strategy and verify one "
+       "assumption on a minimal example using an independent method.",
+    12: "Twelve diagnostic turns. Summarize what is known and isolate one decisive test. "
+        "If blocked, report the gap or seek independent help.",
+}
+
+
+def _advice(stagnant: int, tool: str, diagnostics: int) -> str:
+    if stagnant == 3:
+        return ("Switch strategy. Identify the one missing fact. " +
+                _PIVOT.get(tool, "Try an independent source or a different way to read the input."))
+    if stagnant == 5:
+        return "Use the evidence already collected. Test one counterexample or explain the missing fact."
+    if stagnant == 8:
+        return "Synthesize supported findings. If blocked, explain the gap or seek independent help."
+    return _DIAGNOSTIC_ADVICE.get(diagnostics, "") if not stagnant else ""
 
 
 @dataclass
@@ -165,11 +193,32 @@ class TaskState:
     last_failure: tuple[str, int] | None = None
     pending: str = ""
     snapshots: int = 0
+    diagnostic_turns: int = 0
 
-    def observe(self, plans: list[dict], turn: int) -> None:
+    def _record(self, signals: list[str], name: str, turn: int, *, failed: bool = False) -> bool:
+        fresh = False
+        for value in signals:
+            if not value.strip():
+                continue
+            key = _digest(value)
+            if failed:
+                key = b"!" + key
+            if key in self.seen:
+                continue
+            fresh = True
+            if not failed:
+                self.recent[name] = turn
+            self.seen[key] = None
+            if len(self.seen) > 256:
+                del self.seen[next(iter(self.seen))]
+        return fresh
+
+    def observe(self, plans: list[dict], turn: int) -> bool:
+        """Return whether comparable evidence has stalled across successive batches."""
         if not self.enabled:
-            return
-        observed = fresh = False
+            return False
+        observed = fresh = changed = False
+        sources: set[str] = set()
         for plan in plans:
             result = plan["result"]
             name = plan["name"]
@@ -178,10 +227,13 @@ class TaskState:
             if result.status != "ok" or _check_failed(name, result.result):
                 if name in ("web.search", "web.fetch", "web.request", "code.check"):
                     self.last_failure = name, turn
+                    sources.add(name)
+                    # Different failure diagnostics can narrow down the cause.
+                    fresh |= self._record(_signals(name, result) or [], name, turn, failed=True)
                 continue
             if name in ("fs.write", "fs.edit", "code.patch", "specialist.delegate",
                         "deliver.files", "test.run"):
-                fresh = True
+                changed |= not plan.get("repeat_ok")
                 continue
             signals = _signals(name, result)
             if signals is None:
@@ -189,25 +241,23 @@ class TaskState:
             if self.last_failure and self.last_failure[0] == name:
                 self.last_failure = None
             observed = True
-            for value in signals:
-                if not value.strip():
-                    continue
-                key = _digest(value)
-                if key not in self.seen:
-                    fresh = True
-                    self.recent[name] = turn
-                    self.seen[key] = None
-                    if len(self.seen) > 256:
-                        del self.seen[next(iter(self.seen))]
-        if fresh:
-            self.stagnant = 0
+            sources.add(name)
+            fresh |= self._record(signals, name, turn)
+        if changed:
+            self.stagnant = self.diagnostic_turns = 0
             self.pending = ""
-        if not observed:
-            return
-        self.observed += 1
-        if not fresh:
-            self.stagnant += 1
-        self.pending = _ADVICE.get(self.stagnant, "")
+        if not sources:
+            return False
+        self.observed += int(observed)
+        if changed:
+            return False
+        self.diagnostic_turns = self.diagnostic_turns + 1 if sources == {"code.check"} else 0
+        self.stagnant = 0 if fresh else self.stagnant + 1
+        tool = next(iter(sources)) if len(sources) == 1 else ""
+        self.pending = _advice(self.stagnant, tool, self.diagnostic_turns)
+        # A single redundant observation amid useful work should not accumulate
+        # on the ladder. Existing exact-repeat checks still apply immediately.
+        return self.stagnant >= 2
 
     def summary(self, rs, *, has_advice: bool = False) -> str:
         parts = ["[Task snapshot]", f"Evidence turns {self.observed}, "

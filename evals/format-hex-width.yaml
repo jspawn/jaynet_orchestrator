@@ -1,0 +1,14 @@
+id: format-hex-width
+name: Remove the alpha byte and preserve leading zeros
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this for the next message. The ARGB pixel is FF03A9CD. Just acknowledge."
+  - user: "Give me the RGB portion alone. Return a 6-digit hex code without prefix."
+expect:
+  checker: |
+    import os
+    answer = os.environ["EVAL_ANSWER"].strip()
+    if answer.casefold() != "03A9CD".casefold():
+        raise SystemExit("Unexpected final value or format.")

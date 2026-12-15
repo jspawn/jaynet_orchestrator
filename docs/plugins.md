@@ -117,6 +117,9 @@ Knowledge-surface bridges (both project-scoped, both surfaces `private`):
 - **`rag.search` excerpt** — a project-bound `rag.search` automatically gets
   a `graph_excerpt` attached: the 1-hop project-graph neighborhood around
   its hits (via the `rag_excerpt` hook; absent plugin → plain chunk hits).
+- **Hardening:** extraction rejects symlinks inside the workspace/wiki, and
+  CLI queries run with a scrubbed subprocess environment and `--` argument
+  separation.
 
 ### benchlab — public benchmark tasks as eval cases
 
@@ -170,7 +173,9 @@ environments in containers, close to the official protocol; the remaining
 divergences are no agent-phase network, our tool surface instead of a raw
 shell, and our per-case budgets instead of their step limits. Numbers
 compare your brains and harness variants against each other and over time;
-treat cross-leaderboard comparisons as approximate.
+treat cross-leaderboard comparisons as approximate. Fixture/compose staging
+skips symlinks and escaping paths, checker paths are validated, and temporary
+staging directories clean up via `atexit`.
 
 ### h5i — the red-team browser
 
@@ -216,7 +221,9 @@ message ids):
   it carries `requires_confirmation`.
 
 Chromium (Playwright) stays for PDFs. No pip dependencies; the h5i binary is
-the only requirement.
+the only requirement. Browser session IDs are validated and owner-scoped via
+`plugins/h5i/session_id.py` (shared with `on_run_end` cleanup), and subprocess
+environments are scrubbed.
 
 ### jev — decision-model routing (Open-Jev / jevify)
 
@@ -249,7 +256,9 @@ local sidecar options, both speaking the same Jev API:
   (2026-09-22): the idea works** — hosted TypeSafe Jev routed 20 real
   prompts nearly perfectly where keywords miss — **but the open 2B
   checkpoint doesn't** (OOD training data), and cloud-routing every request
-  is the wrong privacy default, so it ships disabled. Numbers and revisit
+  is the wrong privacy default, so it ships disabled. The jevify sidecar is
+  managed through the plugin lifecycle (`startup_hooks`/`shutdown_hooks`),
+  reading live config and honoring `plugins.jev.enabled`. Numbers and revisit
   conditions: docs/brain-bakeoff.md lesson 5.
 
 ### clm — contrastive decision model (CLM-8B)
@@ -291,6 +300,10 @@ JayNet shutdown path — no GPU-resident orphan if the service stops mid
 keep-warm. `plugins.imagegen.backend` selects the engine (`sd` by default);
 new backends implement the small transport contract in `server.py` and reuse
 the same slot/output lifecycle without changing `image.generate`.
+`image.generate` carries `gpu_exclusive = True` (serialized against sibling GPU
+tools); GPU slot swaps (`swap_slots` non-empty) require admin access, non-admins
+have `keep_warm_s` forced to `0`, and invalid/non-finite `keep_warm_s` values
+are rejected before any slot hibernation runs.
 
 ### omnivoice — local text-to-speech (omnivoice.cpp)
 
@@ -305,8 +318,13 @@ by name). One `tts-server` binary plus two small GGUFs (~1 GB, Q8_0 —
 in the plugin README. The server is OpenAI-compatible on loopback, starts
 on first call, and a keep-warm reaper (default 600 s) shuts it down when
 idle — no slot hibernation needed at this footprint. Cloned voices live in
-server RAM: re-register after a backend restart. Registered on the JayNet
-shutdown path like imagegen.
+server RAM: re-register after a backend restart. Cloned voice names are
+owner-scoped (each account only sees and uses its own cloned voices), non-admins
+have `keep_warm_s` forced to `0`, and both `audio.speak` and `audio.clone`
+carry `gpu_exclusive = True`. `TtsServer.release` registers with
+`runtime.serving.register_gpu_releaser("omnivoice", ...)` so warm `tts-server`
+automatically releases VRAM before `model.use(swap=True)` swaps, in addition to
+the JayNet shutdown path like imagegen.
 
 ### pageindex — vectorless tree index for long PDFs
 
@@ -325,8 +343,8 @@ when the run holds private tool results and sharing is off). For reports, contra
 manuals too long to read inline and for repeat questions over the same
 document; `doc.extract` and the long-document skill stay right for short
 docs. Needs `pip install pageindex` into the venv (one restart for the
-dep); setup and caveats (text-based PDFs only, no OCR) in the plugin
-README.
+dep); setup, scrubbed-env API key injection, and caveats (text-based PDFs only,
+no OCR) in the plugin README.
 
 ## Writing a plugin
 
@@ -381,7 +399,7 @@ requires_bins: [podman]        # executables features degrade without —
     `projects_dir` is the resolved root, honoring a custom `web.projects_dir`
   - `on_run_end(payload)` — fired once per run at finish on every terminal
     path (ok/error/cancelled/budget), with `payload = {"request_id",
-    "status", "tools": [used tool names], "config": <runtime.yaml dict>}`.
+    "status", "owner", "tools": [used tool names], "config": <runtime.yaml dict>}`.
     For per-run cleanup that must not depend on the model remembering (the
     h5i plugin closes the run's browser session here, resolving the binary
     from `plugins.h5i.binary` first). The fire runs through

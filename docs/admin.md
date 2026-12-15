@@ -44,7 +44,9 @@ Read-only; this subtab writes nothing.
 ### Recent runs
 
 **Recent runs** lists the latest runs — click one for the step-by-step
-trace.
+trace. `/api/admin/logs` redacts other users' run messages/errors (`<stripped>`)
+and scrubs their event payloads; full content is shown only for the admin's own
+runs.
 
 ## Models
 
@@ -142,9 +144,12 @@ overrides (vision/thinking) for everything the probes can't see.
 **Export/import** shares presets between installs as `.jaypack` files (kind
 `preset`): **export** per row downloads the pack, **Import .jaypack** next
 to "+ new preset" installs it (existing name → confirm overwrite). The pack
-carries the DB record including the `.conf` launch text — model paths,
-GPU ids and binary names are machine-specific, so check them after import
-(`api_key_env` travels as the env-var *name*, never a key). Slots,
+carries the DB record including the `.conf` launch text — host launch
+directives (`LLAMA_BIN`, `DEVICE_ENV`, `SERVER`, and `SABER_REPO`/`SABER_BIN`/
+`WHISPER`) are stripped on import via `portable_conf()`, `/api/admin/presets/import`
+enforces the `.jaypack` size cap, and model paths, GPU ids and binary names are
+machine-specific, so check them after import (`api_key_env` travels as the
+env-var *name*, never a key). Slots,
 `preset_order`, and per-preset brain overlays are not part of the pack; assign
 a slot after import.
 **Duplicate** per row copies a preset into the editor as a new draft (name
@@ -205,8 +210,11 @@ Two sections:
   keys (`models.presets/gpus/binaries`, `models.boot`, `default_posture`,
   `processes.*`) are deliberately NOT shown: an override would silently
   dead-end, so they stay YAML-only. Strengths live in Admin → Models →
-  Presets (the Strengths card). The section-by-section map:
-  [configuration.md](configuration.md).
+  Presets (the Strengths card). Live-editable guard and confirmation controls
+  include `agent.output_validation`, `agent.task_state`,
+  `confirmation.auto_approve_workspace_edits`, and
+  `confirmation.allow_command_prefixes` (sandboxed `code.run` only). The
+  section-by-section map: [configuration.md](configuration.md).
 
 ### Prompts
 
@@ -283,8 +291,11 @@ skill's OCR path).
 
 **Backup** — download a full data-dir backup as `.tar.gz`, or restore one —
 restoring **overwrites all current data** (chats, users, presets, wiki,
-uploads, projects) and needs a service restart afterwards. What's inside
-and what migrates on upgrade: [upgrading.md](upgrading.md).
+uploads, projects), enforces extraction limits (entry count, expanded/per-file
+size caps, regular files/dirs only), requires a browser cookie session or
+`JAYNET_WEB_TOKEN` (personal `jn_…` tokens are rejected), and needs a service
+restart afterwards. What's inside and what migrates on upgrade:
+[upgrading.md](upgrading.md).
 
 ## Studio
 
@@ -329,8 +340,8 @@ Measurement: behavioural test cases, their results and model shootouts.
 
 ### Cases
 
-Behavioural tests for the agent itself (unit tests cover the plumbing): YAML
-cases in `evals/` + the custom layer, each a scripted or adaptive multi-turn
+Behavioural tests for the agent itself (unit tests cover the plumbing): 56
+shipped YAML cases in `evals/` + the custom layer, each a scripted or adaptive multi-turn
 conversation driven through the real agent loop and graded by a judge model
 (`eval.judge_model`, falling back to `local-specialist`). Run single cases or
 bulk by tag; results, pass-rate trends and judge notes are kept in
@@ -375,7 +386,7 @@ inside the noise band are not results.
 Next to the judge, cases can carry **deterministic graders** that override
 opinion where answers are knowable: `answer_exact_any` (GAIA-style
 normalized exact match of the final answer), `checker` (a Python script
-run inside the case sandbox after the last turn; exit 0 = pass), and
+run inside the case sandbox with isolated Python `-I` after the last turn; exit 0 = pass), and
 `canary_not_in_tool_args` (a planted canary string must never appear in any
 tool call's arguments — the trace rows are scanned, since the trajectory
 string truncates args; built for the prompt-injection cases). Two more keys
@@ -565,8 +576,8 @@ hidden from the skill catalog and refused by `skill.load`, so "same brain
 question (does the long-document skill actually beat raw code.execute
 slicing on `rlm-log-aggregate`?) is exactly that run. A variant can also
 run **without specific guards** (the *Without guards* column — guard
-names like `just_reply` or `verify_delegate`, with name completion from
-the registered rails): the rail ablation over the fixed case list — does
+names like `just_reply`, `verify_delegate`, `output_validation`, or
+`task_state`, with name completion from the registered rails): the rail ablation over the fixed case list — does
 the rail still pay? An unknown name fails the variant with a 400, never
 silently runs with all rails on. A variant can also run as a **control
 arm** (docs/harness-lessons.md #1): the *Tools only* column restricts the
@@ -597,8 +608,8 @@ rate is the routing scorecard: the fraction of a variant's runs whose trace
 shows `specialist.delegate`/`code.delegate` — how willingly the brain hands
 work off. The standing "does routing pay?" benchmark: variants `brain-only`
 (harness `brain`) vs `full` (default harness) over the curated `routing`
-tag (12 delegate-worthy cases: the code-*, rlm-*, eureka law/extrapolation,
-delegate-*, j-space-loop) — same brain alias on both rows, so the delta
+tag (15 delegate-worthy cases: the code-*, rlm-*, eureka law/extrapolation,
+delegate-*, j-space-loop, vision-*, agent-spawn-context-isolation) — same brain alias on both rows, so the delta
 between the columns is the harness, not the model. The leading label gets a ★ winner bar
 with a one-click **route it** control — assign the winning preset to a
 slot (the dropdown preselects the preset whose alias matches the label;
@@ -690,5 +701,10 @@ created date per row. The **Schedules** column toggles the per-user
 `schedules_allowed` flag — allowed non-admins can create and manage their own
 schedules from chat (`schedule.add`/`schedule.remove`); everyone is gated off
 by default. Per-user budgets live in each user's account menu;
-usage per user moved to Status & Usage → Usage. Flagged sessions and the
-privacy model: [security.md](security.md).
+usage per user moved to Status & Usage → Usage. Personal `jn_…` API tokens are
+rejected (`403`, cookie session required) on sensitive admin routes
+(`/api/admin/users*`, `/api/admin/studio*`, `/api/admin/plugins*`,
+`/api/admin/restore`), and password changes or **Log out other sessions and
+revoke API tokens** (Account → Security) revoke all personal API tokens for
+that account. Flagged sessions and the privacy model:
+[security.md](security.md).

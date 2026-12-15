@@ -14,8 +14,10 @@ Two systemd user units do everything:
 
 - `jaynet-web.service` — the Python service (web console, agent loop,
   tool registry) **and** the supervised local model servers (llama.cpp, Saber,
-  vLLM, radiance, whisper, and plugin sidecars). Stopping it
-  also kills stray model servers (`KillMode=mixed`).
+  vLLM, radiance, whisper, and plugin sidecars). Managed processes spawn with a
+  secret-scrubbed environment (`scrub_env`) and terminate as full process groups
+  (`pgid`) on stop/exit; stopping the service also kills stray model servers
+  (`KillMode=mixed`).
 - `litellm-proxy.service` — the OpenAI-compatible proxy on `:4000` that
   unifies local and cloud models.
 
@@ -42,13 +44,19 @@ Small mechanics worth knowing:
   **✎ edit** drops all later turns (with a confirm) and puts the prompt back
   in the composer; **↻ retry** appears on empty answers and re-fires the
   same prompt.
-- **Message queue.** While a run is live, typing text and hitting Enter
-  queues it as a removable chip above the composer — it auto-fires when the
-  run finishes, errors or is cancelled. Sending with an empty composer is
-  still **Stop**.
-- **Job announcements.** Background jobs (`job.start`) post a chat line when
-  they reach a terminal state ("✔ job succeeded (exit 0)"), so you can keep
-  chatting and get told.
+- **Message queue & stream resume.** While a run is live (including while the
+  first submit request is still pending), typing text and hitting Enter queues
+  it as a removable chip above the composer — it auto-fires when the run
+  finishes, errors or is cancelled. Sending with an empty composer is still
+  **Stop**. SSE streams resume from integer cursors, ignore late events from
+  prior chats, and preserve prompts on reconnect; logging out clears saved
+  drafts.
+- **Job announcements.** Background jobs (`job.start`, defaulting to
+  `notify=True`) inject non-blocking completion notices with bounded log tails
+  into active runs at turn start, and post a chat line when they reach a
+  terminal state ("✔ job succeeded (exit 0)") with the log tail and a one-click
+  **"Inspect & continue"** button (which preserves your composer draft, queued
+  attachments, and pinned skill). Pass `notify=False` to mute both.
 - **Delegation feed.** When the brain hands work to a specialist, the
   `◇ coder` row narrates the child's progress live — route decision, model
   swap out/in, tool ✓/✗ lines, thinking — and auto-collapses when the child
@@ -58,8 +66,12 @@ Small mechanics worth knowing:
   the Requirements section of the ToDos side panel; an open `[must]` bounces
   the final answer once instead of letting it slide. Turn-0 seeds from
   `agent.exactness_gate`, `agent.output_spec_gate` (format constraints with
-  two synthetic `OK / NOT` examples), and `/goal`'s "done when" persist there
-  immediately before the first model turn.
+  concrete scale-accurate `OK / NOT` examples), and `/goal`'s "done when"
+  persist there immediately before the first model turn. Independently of todos,
+  `agent.output_validation` checks final answers for JSON syntax,
+  numbers-in-words, and decimal precision (retrying once or keeping the answer
+  as `unverified`), while `agent.task_state` surfaces bounded progress snapshots
+  and repeated-evidence advice in the chat timeline.
 
 ## Runs and traces
 
@@ -74,7 +86,9 @@ Every run — web chat, CLI, chains, scheduled jobs — is logged step by step t
 
 Ways to look:
 
-- **Admin → Status & Usage → Recent runs** — click a run for the step-by-step view.
+- **Admin → Status & Usage → Recent runs** — click a run for the step-by-step
+  view (other users' run messages, errors, and event payloads are redacted;
+  full content is visible only for the admin's own runs).
 - **CLI:** `scripts/orch --trace <run_id_prefix>` replays a run;
   `scripts/orch --details "<msg>"` adds a per-tool usage breakdown to a fresh
   one.
@@ -149,7 +163,8 @@ with `JAYNET_BACKUPS`), keeps 7 dailies + 4 Sunday weeklies, mode 0600.
 a backup on the same filesystem as `/srv/data` dies in the same event
 (rsync to another box is enough).
 
-Restore procedure and what migrates automatically on upgrade:
+Restore procedure (archive extraction enforces entry-count, size, and
+regular-file limits) and what migrates automatically on upgrade:
 [upgrading.md](upgrading.md#data-safety). The archive deliberately excludes
 secrets: a bare-metal rebuild also needs `~/.config/jaynet.env`,
 `~/.config/systemd/user/*.service` and the live `config/runtime.yaml` — keep

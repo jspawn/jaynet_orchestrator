@@ -1,0 +1,14 @@
+id: format-item-count
+name: Select precisely the requested number of entries
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this for the next message. The queue in order is cedar, birch, elm, fir, oak. Just acknowledge."
+  - user: "Take the first three from the queue in their original order. Return exactly three comma-separated items."
+expect:
+  checker: |
+    import os
+    answer = os.environ["EVAL_ANSWER"].strip()
+    if ",".join(item.strip() for item in answer.split(",")).casefold() != "cedar,birch,elm".casefold():
+        raise SystemExit("Unexpected final value or format.")

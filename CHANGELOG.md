@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.66.0 — 2026-12-15
+
+- **Answer validation.** Explicit requests for hex width, exact length,
+  item counts and ordering get one correction attempt. If the answer
+  still violates the format, JayNet marks it unverified.
+- **Progress tracking.** Repeated evidence can advance the stall counter
+  even when queries or commands change. The agent gets suggestions for
+  switching sources or methods. Six and twelve diagnostic turns with
+  fresh results trigger advice without forcing a stop.
+- **Evaluations.** Six new cases cover output constraints, duplicate
+  reports and independent verification of a calculation.
+- **Documentation.** Updated the guides and screenshots for chat,
+  administration and model management.
+
 ## 1.65.2 — 2026-12-14
 
 - **Workspace isolation.** Verifier checks use the same filesystem and

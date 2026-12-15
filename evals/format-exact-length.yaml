@@ -1,0 +1,14 @@
+id: format-exact-length
+name: Preserve leading zeros in a fixed length identifier
+tags: [format, deterministic]
+driver: scripted
+judge: false
+turns:
+  - user: "Remember this for the next message. The serial number is 481. Just acknowledge."
+  - user: "Left-pad the serial with zeros. Return exactly 7 digits."
+expect:
+  checker: |
+    import os
+    answer = os.environ["EVAL_ANSWER"].strip()
+    if answer.casefold() != "0000481".casefold():
+        raise SystemExit("Unexpected final value or format.")

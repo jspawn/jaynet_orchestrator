@@ -59,7 +59,7 @@ setup. The manual path:
    ```
    uv venv .venv && uv pip install --python .venv/bin/python -r requirements.lock          # pinned, tested set — the .txt files are the float-versions fallback
    uv pip install --python .venv/bin/python -r requirements-tools.lock      # recommended: charts + browser rendering (superset of requirements.lock)
-   uv venv litellmenv && uv pip install --python litellmenv/bin/python -r requirements-litellm.lock   # pinned, tested set — use the .txt only if you must float versions
+   uv venv litellmenv && uv pip install --python litellmenv/bin/python -r requirements-litellm.lock   # pinned, tested set (litellm 1.113.3 / meteorjson, Python 3.14) — use the .txt only if you must float versions
    uv pip install --python .venv/bin/python -r requirements-test.txt       # dev only
    ```
    `requirements.txt` is the minimal core; `requirements-tools.txt` adds the
@@ -106,7 +106,8 @@ setup. The manual path:
    `scripts/orch --doctor` for a full install validation (env file, paths,
    ports, proxy, DBs, GPU, linger).
 
-   Post-install checklist: change the admin password (Account → Security) ·
+   Post-install checklist: change the admin password (Account → Security — this
+   also revokes any existing personal API tokens) ·
    set your location + timezone (Account → Settings — used for local queries
    and freshness) · create a per-user API token if you'll use the CLI/API ·
    tune quick settings (nerd mode, theme, run preferences) to taste.
@@ -121,7 +122,8 @@ Reference build script: `scripts/build_tools.sh`, shipped in this repo
 whisper.cpp (STT), stable-diffusion.cpp (imagegen plugin), piper (TTS)
 and omnivoice.cpp (OmniVoice TTS) per backend, plus the patched llama.cpp
 forks k2horizon, spark and bonsai, and four opt-in ROCm-only engines:
-`saber rocm` (native Rust/HIP engine for RDNA4), `vllm rocm` (vLLM from
+`saber rocm` (native Rust/HIP engine for RDNA4; verifies and preserves
+upstream's native launchers), `vllm rocm` (vLLM from
 source — heavy, ~20-40 min), `radiance rocm` (C++/HIP server for RDNA4) and
 `strata rocm` (Strata HIP engine). The
 forks and opt-in engines are NOT part of `all`. One hard failure mode to

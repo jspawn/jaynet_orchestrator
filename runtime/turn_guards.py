@@ -527,9 +527,11 @@ class TaskStateGuard(PreTurnGuard):
 
     async def check(self, rs: RunState) -> PreTurnAction | None:
         task = rs.task
-        if not task.enabled or rs.wrap_up or not task.observed:
+        if not task.enabled or rs.wrap_up or not (task.observed or task.pending):
             return None
         advice = task.pending if self.tctx.stall_enabled and self.tctx.stall_after else ""
+        if getattr(rs, "stall_hard_stop", False):
+            advice = ""
         due = task.observed - task.last_snapshot >= 8
         recovered = task.compacted and task.observed != task.last_snapshot
         task.compacted = False
@@ -545,7 +547,8 @@ class TaskStateGuard(PreTurnGuard):
             note += "\n" + advice
         return PreTurnAction(message=note, events=[(self.name, {
             "observed": task.observed, "stagnant": task.stagnant,
-            "advice": bool(advice), "compacted": recovered})])
+            "advice": bool(advice), "diagnostic_turns": task.diagnostic_turns,
+            "compacted": recovered})])
 
 
 #: The pre-turn guard chain, in firing order (the historical order of the

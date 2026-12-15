@@ -44,7 +44,7 @@ distinguishes "not available" from "attempted and failed".
 second client grows against ad-hoc dicts.
 
 **Stages 1+2: SHIPPED.** The event stream is typed by `runtime/protocol.py`:
-a registry of every event type (47) with its required/optional `data` fields,
+a registry of every event type (49) with its required/optional `data` fields,
 one `build_envelope` as the only envelope producer (the loop's emit seam plus
 every web fast-path literal now goes through it), and a `check()` at the seam
 that warns once per distinct violation in production and raises under

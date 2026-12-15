@@ -4,13 +4,16 @@
 
 A plain-language map of what JayNet actually has, what each part is good at,
 how the pieces play together — and where they get in each other's way.
-Written against the v1.1.0 code and maintained through v1.57.0 (devbox
-containers, strength routing with real swaps, backend-typed presets including
-Saber, brain overlays, Turn-1 pre-warm, smart recall + reranker gate,
-output-spec `[must]` seeding, the loop's enforcement machinery — routing
-nudge, stall ladder, deliverable check, procedure checkpoints — the merged
-`code.run`, `/loop` + `| check:`, guided start, connector packages, judge
-calibration, benchmark skill/guard A/Bs);
+Written against the v1.1.0 code and maintained through v1.65.2 (devbox
+containers with opt-in network & per-owner caches, strength routing with real
+swaps & warm GPU sidecar release, backend-typed presets including Saber MACaQ,
+brain overlays, Turn-1 pre-warm, smart recall + reranker gate, output-spec
+`[must]` seeding, `output_validation` & `task_state` guards, scoped
+auto-approval, resumable subagents, reactive job notifications, empty-lookup
+privacy exemption, the loop's enforcement machinery — routing nudge, stall
+ladder, deliverable check, procedure checkpoints — the merged `code.run`,
+`/loop` + `| check:`, guided start, connector packages, judge calibration,
+benchmark skill/guard A/Bs);
 every claim here was checked against the implementations, not just the
 descriptions.
 
@@ -29,10 +32,13 @@ sub-agents, or (approval-gated) to a cloud model.
 Four ideas run through everything:
 
 - **Local first, cloud by explicit choice.** Every tool that talks to a
-  remote LLM is confirmation-gated, and results from "private" tools (files,
-  memory, graphs…) [taint](glossary.md#privacy--safety) the run: they never
-  leave the box to a cloud model without a human approving that specific
-  call.
+  remote LLM is confirmation-gated, and non-empty results from "private" tools
+  (files, memory, graphs…; empty read-only lookups such as `fs.list`/`find`/
+  `grep`, `memory.search`/`list`, `rag.search`, and `mcp.list` stay untainted,
+  while taint propagates monotonically back from nested agents and local
+  workspace image analysis) [taint](glossary.md#privacy--safety) the run: they
+  never leave the box to a cloud model or outbound tool without a human
+  approving that specific call.
 - **Context is the scarce resource.** The loop runs budgets, compacts old
   history into briefs, and re-injects anchors (goal, note,
   [todos](glossary.md#agent-runtime)) so long runs don't forget what they're
@@ -42,8 +48,13 @@ Four ideas run through everything:
   knowledge graph, RAG chunks, research claims,
   [traces](glossary.md#agent-runtime), eval results, schedules — lives in
   small local SQLite DBs. No vector DB service, no external state.
-- **Humans stay in the loop.** Writes, git mutations, jobs, cloud calls and
-  MCP calls pause for approval. A decline is final.
+- **Humans stay in the loop.** Writes, git mutations, jobs, saved web
+  responses (`web.request` with `save_path`), cloud calls and MCP calls pause
+  for approval. A decline is final. Opt-in scoped rules
+  (`confirmation.auto_approve_workspace_edits` for in-workspace edits, and
+  `confirmation.allow_command_prefixes` strictly for single metacharacter-free
+  sandboxed `code.run` commands inside the workspace) never bypass privacy or
+  cloud gates.
 
 The building blocks: **tools** (things the agent can *do*), **skills**
 (how-to documents the agent *reads* on demand), **chains** (fixed YAML
@@ -77,7 +88,12 @@ bounces a final answer that never wrote the task-named file (with an early
 warning at 75% of the iteration budget); **badge watch** reminds once when
 a loaded skill asks for a status badge; the **verify-the-delegate bounce**
 rejects a final answer that delivers a specialist's implementation without
-running a check after it returned; and **procedures** (see §2.2) carry
+running a check after it returned; **`output_validation`** independently
+verifies explicit JSON, numbers-in-words, and decimal-precision formats even
+after todos clear (retrying once, or retaining the answer with terminal
+status `unverified`); **`task_state`** appends bounded progress snapshots and
+repeated-evidence advice on long runs without copying raw tool output; and
+**procedures** (see §2.2) carry
 checklists the loop itself checks against. Each is config-gated, one-shot
 where it should be, and none of it costs an LLM call. The hardest variant
 is **dispatcher mode** (`tools.code.brain_mode: dispatch`): with a coding
@@ -91,13 +107,14 @@ the rest of the field landed on (see `docs/brain-bakeoff.md`, lesson 6).
 
 ### 2.1 Tools — the agent's hands
 
-122 shipped tools advertised to the model, plus 6 hidden
+124 shipped tools advertised to the model, plus 6 hidden
 legacy aliases that stay callable but out of the schema (`docs/catalog.md`
 has the full list), plus 22 plugin tools when the bundled plugins are
-enabled (144 advertised / 150 total; catalogued separately, tagged with their plugin). Every tool
+enabled (146 advertised / 152 total; catalogued separately, tagged with their plugin). Every tool
 declares flags: `private` (its
 results may not leave the box), `confirm` (asks the human first),
-`read_only`, `poll_safe`. The flags are enforced by the loop, not by the
+`read_only`, `poll_safe`, `gpu_exclusive` (serializes the turn's tool batch so
+GPU swaps/generations never race). The flags are enforced by the loop, not by the
 model's goodwill — and the capability tier (`admin_only` on the class)
 is enforced at selection, dispatch and slash, with a CI sweep that fails
 when a process-spawning tool forgets the declaration.
@@ -118,7 +135,7 @@ error from the tool and a mic button that never renders.
 
 ### 2.2 Skills — the agent's playbooks
 
-34 built-in SKILL.md documents (+4 from plugins). A skill is
+35 built-in SKILL.md documents (+4 from plugins). A skill is
 markdown know-how: when to use it, which tools to reach for, in what order,
 and where the traps are. The catalog (name + when-to-load) sits in the
 system prompt; the full body loads via `skill.load` only when needed —
@@ -256,11 +273,14 @@ rootless podman container instead of firejail — an Ubuntu toolchain image
 (`scripts/devbox-build.sh`, ~3 GB) with Python, gcc, Rust, Go, Node, OpenJDK
 and .NET 8 + 10, so "compile this Rust" / "build this solution" stop being
 host-dependent. The run's workspace is bind-mounted (same confinement
-shape), cargo/go/npm/nuget caches live on shared volumes so iterative
-builds stay fast, and network — on by default for the registries — is cut
-automatically, live mid-run if necessary, the moment the run taints
-private. Podman or image missing → fallback to firejail with a
-`sandbox_warning` note.
+shape), cargo/go/npm/nuget caches live on **per-owner, per-network-mode**
+volumes so iterative builds stay fast without cross-user or online/offline
+leakage, and network is **off by default** (requiring explicit opt-in via
+`tools.code.devbox.network`, `tools.code.run.allow_network`, and `network: true`
+on the call, plus `share_private: true` when private files are mounted); the
+moment a run taints private, the container is recreated offline so online cache
+volumes are detached as well. Podman or image missing → fallback to firejail
+with a `sandbox_warning` note.
 
 The same tool with `language=python` is the snippet scratchpad: short
 Python in a firejail sandbox, no network, with `llm_query` subcalls
@@ -298,9 +318,11 @@ An honest escalation ladder:
 1. `web.search` — SearxNG if you self-host it, Tavily if you pay, DuckDuckGo
    HTML always. Works with zero keys.
 2. `web.fetch` — direct GET, main-content extraction via trafilatura (drops
-   the nav/footer/cookie boilerplate a tag-strip would bill you tokens for),
+   the nav/footer/cookie boilerplate a tag-strip would bill you tokens for,
+   while preserving newlines and indentation inside `<pre>` blocks),
    SSRF-guarded, with per-status recovery hints (a 403 tells the model to
-   retry with `js=true`, not to retry blindly).
+   retry with `js=true`, binary PDF responses point straight to PDF extraction /
+   `browser.pdf`).
 3. `web.fetch` with `js=true` — same page through headless Chromium, only
    when fetch came back thin.
 4. `web.extract` — structured JSON from one page, or across a paginated set
@@ -375,9 +397,13 @@ Six ways to spend model cycles, each with a distinct job:
 
 - `agent.spawn` — a nested sub-agent with its own context, a budget carved
   from the parent, and tools that can only be a *subset* of the parent's (no
-  privilege escalation; confirmations still surface to the human).
+  privilege escalation; confirmations still surface to the human; stays
+  read-only/general rather than coding/specialist swaps). Returns a `child_id`
+  and accepts `resume_id` to continue the same bounded per-parent session with
+  monotonic privacy taint propagation.
 - `specialist.delegate` — an opinionated wrapper over spawn: right model, right
-  toolset, one call. The "thin front door" pattern shows up everywhere in
+  toolset, one call (also returns `child_id` and accepts `resume_id`, reusing
+  retained isolated git worktrees on follow-ups). The "thin front door" pattern shows up everywhere in
   JayNet and it's a real design smell when it's missing. The enforcement
   ladder around it (the brain-search lessons, §3.16 of the learning guide):
   a strength gate rejects inline edits until the brain delegates, the loop
@@ -408,10 +434,14 @@ Six ways to spend model cycles, each with a distinct job:
   openings, then rebuttals), brain synthesizes. Runs the two GPUs in
   parallel; cloud panelists count against the run's cost ceiling.
 - `serve.*`/`model.*` — the process manager that launches/stops
-  llama-servers from the preset catalog and registers them as LiteLLM
+  model servers from the preset catalog and registers them as LiteLLM
   aliases mid-run, so "spin up an embedder for this task" is one tool call.
+  On `model.use(swap=True)`, warm lazy GPU sidecars (such as OmniVoice
+  `tts-server`) release VRAM automatically before tight swaps, and
+  `Tool.gpu_exclusive` serializes GPU-mutating tool batches.
   `model.measure` records a preset's REAL VRAM/RAM footprint (box-wide
-  hibernation, one probe, restore), and the loader packs models by measured
+  hibernation, one probe, restore, guaranteed restoration in `finally`), and the
+  loader packs models by measured
   fit instead of the `vram_gib` hand estimate — Admin → Models → Presets
   shows the numbers and has a per-row measure button.
 - **Decision classifiers** (`jev.decide`, `clm.decide`/`clm.rank` — plugins,
@@ -492,7 +522,9 @@ contrast over the live trace DB — the trim/develop candidates list).
 ### Operations, continuity & control — everything else
 
 `schedule.*` (unattended one-shot/recurring runs), `job.*` (detached GPU
-jobs), `gpu.status`, `ops.status` (is the stack even up? — asked before you
+jobs — `job.start` defaults to `notify=True`, injecting non-blocking turn-start
+completion notices + bounded log tails into active runs and surfacing a log tail
++ **"Inspect & continue"** button in chat), `gpu.status`, `ops.status` (is the stack even up? — asked before you
 debug a dead process), `archives.*`, `deliver.files`, `pdf.create`,
 `docs.summarize` (survey a document tree without blowing context).
 
@@ -527,11 +559,14 @@ finish line is machine-checkable.
 
 ### Media & senses — imagegen, omnivoice, the vision/stt slots
 
-All local, nothing leaves the box: `image.generate` (imagegen plugin) renders
+All local, nothing leaves the box: `image.generate` (imagegen plugin;
+`gpu_exclusive`, with GPU slot swaps gated to admins) renders
 a prompt with the local Qwen-Image — for a big generation it hibernates
 several slots, brain included, and restores them with a readiness wait, so
 the parent run never hits a dead model. `audio.speak`/`audio.clone`
-(omnivoice plugin) turn text into speech with cloned voices; the
+(omnivoice plugin; `gpu_exclusive`, with cloned voices strictly owner-scoped
+and warm `tts-server` releasing VRAM automatically before `model.use` swaps)
+turn text into speech with cloned voices; the
 `read-aloud` chain routes a text through the creative-writing specialist
 for emotion tags before the TTS pass — the first chain that drives model
 swaps. The **vision slot** (`llm.call images=[...]`, local by default) and
@@ -742,8 +777,8 @@ with every brain swap.
   that teaches the loop, beats either alone.
 - **Descriptions that tell the truth.** Checking them against the code, they
   hold up — including the warnings (what *not* to use a tool for, what costs
-  money, what leaves the box). That honesty is what makes a 122-tool
-  surface (144 advertised with the bundled plugins enabled) steerable at all.
+  money, what leaves the box). That honesty is what makes a 124-tool
+  surface (146 advertised / 152 total with the bundled plugins enabled) steerable at all.
 - **The measurement culture.** Eval deltas with McNemar discipline, guard
   telemetry (`eval-peek`), per-tool value telemetry (`tool_value.py`),
   measured VRAM scheduling, the strength matrix — design arguments end in

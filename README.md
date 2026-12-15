@@ -11,7 +11,7 @@ taint tracking, and everything lives in one Python service + web console.
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.65.2** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.66.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
@@ -112,15 +112,18 @@ Things to play with when you try it:
   case the MoE never passed. Two builds tied within noise; the abliterated
   MiniPlus quant is the reference GGUF preset, the official-weights Q4_K_M the
   alternate, and both Occamy 1.0 and Qwen4-35B-A3B now run natively on Saber
-  TP2 (prebuilt MXFP4 W4A8 packs on Hugging Face under
-  [`jaynet-orch`](https://huggingface.co/jaynet-orch)).
+  TP2 (prebuilt MXFP4 W4A8 and MACaQ packs on Hugging Face under
+  [`jaynet-orch`](https://huggingface.co/jaynet-orch), with test-time MoE
+  `k=16` + Eq. 4 token-alpha router normalization on Qwen4).
 - **You can watch it think.** Multi-step runs plan from a visible todo list,
   tool calls render inline while it works, a delegated specialist narrates
   its progress live under the `◇ coder` row (route, model swap, tool steps),
   and Admin → Status & Usage → Recent runs replays every run step by step. Finished responses carry
   ✎ edit / ↻ retry buttons, typing while a run is live queues the message as
-  a chip instead of interrupting, and background jobs announce their
-  completion in the chat. Generated media shows up as media, not as
+  a chip instead of interrupting, and background jobs (`job.start` with
+  `notify=True`) inject non-blocking completion notices with bounded log tails
+  into active runs and announce finished jobs in chat with a log tail and
+  one-click **"Inspect & continue"** action. Generated media shows up as media, not as
   download chips: images preview inline where they were delivered, and
   audio/video deliverables get an inline player. Nothing the agent does is hidden.
 - **Hard tasks earn working discipline.** The shipped `j-space` skill makes
@@ -139,9 +142,9 @@ Things to play with when you try it:
   used to fail there. Opt in once (`scripts/devbox-build.sh`, then
   `tools.code.devbox.enabled`) and `code.run` executes inside a per-run
   rootless podman container with Rust, Go, Node, C/C++, Java and .NET 8 + 10
-  preinstalled — dependency caches persist on shared volumes, and the
-  container's network is cut automatically the moment a run touches private
-  data. Without it, the firejail sandbox remains the default.
+  preinstalled — dependency caches persist on per-owner, per-network-mode
+  volumes, network access requires explicit opt-in, and any private data forces
+  offline execution. Without it, the firejail sandbox remains the default.
 - **It improves itself under supervision.** When a run gets stuck or fails,
   the watchdog writes a postmortem and surfaces it for review; a user can
   also flag a chat for debugging, and the Flagged Chats admin lane reviews
@@ -369,11 +372,18 @@ For the technically curious, the whole surface at a glance:
   brain's own coding tools are swapped for a verify-only `code.check`),
   explicit output requirements (`[must]` items, `/goal`'s done-criterion, an
   accuracy demand like "be exact", or explicit format constraints seeded at
-  Turn 0 by `agent.output_spec_gate` with synthetic `OK / NOT` examples) bounce
-  premature final answers until verified, a stall ladder escalates on frozen
+  Turn 0 by `agent.output_spec_gate` with concrete scale-accurate `OK / NOT`
+  examples) bounce premature final answers until verified; independently of
+  todos, `agent.output_validation` (`OutputValidationGuard`) checks final
+  answers for JSON syntax, numbers-in-words, and decimal precision (retrying
+  once or keeping the answer with terminal status `unverified`) while
+  `agent.task_state` (`TaskStateGuard`) injects bounded progress snapshots and
+  repeated-evidence nudges on long runs. A stall ladder escalates on frozen
   turns, a brain that ignores even the hard rejections gets the task
   **delegated for it** (`loop_guard.auto_delegate_after` — enforcement
-  beats entreaty, measured), finished delegations are **reviewed
+  beats entreaty, measured), `agent.spawn` and `specialist.delegate` support
+  **resumable sub-agents** (`child_id` / `resume_id`, reusing retained isolated
+  git worktrees), finished delegations are **reviewed
   fresh-context by the strongest available model** (never the brain),
   a deliverable check bounces final answers that never wrote the
   named file, and **procedures** — shape-tagged skills distilled from
@@ -435,9 +445,15 @@ For the technically curious, the whole surface at a glance:
   pages into project-graph nodes, `graph.seed_kg` seeds a project graph into
   the curated knowledge graph, and project-bound `rag.search` answers carry
   the graph neighborhood of their hits.
-- **Privacy guardrails** — private tool namespaces taint the conversation;
-  cloud calls refused while tainted unless explicitly shared; approval-gated
-  cloud escalation ([security posture](docs/security.md)).
+- **Privacy guardrails & scoped approvals** — private tool results taint the
+  conversation (empty read-only lookups stay untainted; taint propagates
+  monotonically back from nested sub-agents and local workspace image
+  analysis); cloud and outbound calls are refused while tainted unless
+  explicitly shared; cloud escalation is approval-gated; opt-in confirmation
+  policies (`confirmation.auto_approve_workspace_edits`, and
+  `confirmation.allow_command_prefixes` scoped strictly to metacharacter-free
+  sandboxed `code.run` inside the workspace) speed up safe local work without
+  bypassing privacy or cloud gates ([security posture](docs/security.md)).
 - **Verification** — decisions wired to real checkers (`test.run`,
   `code.run`); `verify.score` / `verify.rank` for deliverables without one.
 - **Behavioural evals — a closed improvement loop** — the agent tests

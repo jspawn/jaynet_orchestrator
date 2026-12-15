@@ -265,3 +265,26 @@ def test_failed_research_turns_still_escalate():
     assert out["status"] == "ok"
     assert any(e["type"] == "stall_hard_stop" and e["data"].get("armed")
                for e in events)
+
+
+def test_rotating_diagnostics_switch_strategy_before_hard_stop():
+    class Alternating(_Stub):
+        async def execute(self, args, ctx):
+            self._log.append(self.name)
+            return ToolResult("ok", {"stdout": str(len(self._log) % 2), "elapsed": len(self._log)})
+
+    log = []
+    _, events, _ = _run(log, [Alternating("code.check", log, read_only=False)],
+                        _checks(10) + [_final()])
+    pivot = next(i for i, e in enumerate(events) if e["type"] == "task_state" and e["data"]["advice"])
+    stop = next(i for i, e in enumerate(events) if e["type"] == "stall_hard_stop")
+    assert pivot < stop and events[pivot]["data"]["stagnant"] == 3
+
+
+def test_extended_diagnostics_prompt_without_escalating():
+    log = []
+    _, events, _ = _run(log, [_Stub("code.check", log, read_only=False, varying=True)],
+                        _checks(12) + [_final()])
+    assert [e["data"]["diagnostic_turns"] for e in events
+            if e["type"] == "task_state" and e["data"]["advice"]] == [6, 12]
+    assert not any(e["type"] == "stall_check" for e in events)

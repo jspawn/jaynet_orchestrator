@@ -11,8 +11,9 @@ must ignore unknown fields and event types**.
 Everything not listed here (admin routes, pages, studio, projects) is
 internal to the web UI and may change without notice. Admin-only routes
 worth knowing about for ops: `GET /api/admin/backup` downloads a `.tar.gz`
-of the data stores, and `POST /api/admin/restore` (multipart `file`) replaces
-them from such an archive (requires a service restart afterwards). Three
+of the data stores, and `POST /api/admin/restore` (multipart `file`; requires
+a browser cookie session or `JAYNET_WEB_TOKEN`, not a personal `jn_…` token)
+replaces them from such an archive (requires a service restart afterwards). Three
 more that automation tends to touch: `PUT /api/admin/preset-slots`
 (`{"updates": {slot: preset}}`) assigns the boot model slots and re-renders
 the proxy config; `GET /api/admin/flags` and `GET /api/admin/flags/{id}`
@@ -33,10 +34,16 @@ Authorization: Bearer jn_…
 ```
 
 The token acts as that user: budgets, tool toggles, chat/project ownership
-apply. `JAYNET_WEB_TOKEN` (server env) is a separate global *admin* bearer for
-server automation — never embed it in client apps.
+apply. Personal `jn_…` tokens are rejected with `403` (`cookie session
+required`) on sensitive admin routes (`/api/admin/users*`, `/api/admin/studio*`,
+`/api/admin/plugins*`, `/api/admin/restore`) and account-security routes
+(`/api/2fa/*` except `GET /api/2fa/status`, `/api/account/tokens*`,
+`/api/account/password`, `/api/account/logout-all`); changing your password or
+calling `POST /api/account/logout-all` immediately revokes all personal API
+tokens for that account. `JAYNET_WEB_TOKEN` (server env) is a separate global
+*admin* bearer for server automation — never embed it in client apps.
 
-Errors: `401` missing/invalid token · `404` unknown run · `422` invalid body.
+Errors: `401` missing/invalid token · `403` forbidden / cookie session required · `404` unknown run · `422` invalid body.
 
 ## Endpoints
 
@@ -89,15 +96,16 @@ symmetry but deliberately does not partition the shared prefix cache.
 ### `GET /api/stream/{run_id}` — SSE feed of a run
 
 One `event:` frame per event; the stream ends after `run_finish`. A `ping`
-keepalive arrives every ~15 s. Supports the `Last-Event-ID` header to resume
-after the given sequence number.
+keepalive arrives every ~15 s. Supports the `Last-Event-ID` header or `?after=<int>`
+query parameter (resuming from `max(after, Last-Event-ID)`) to resume after the
+given integer sequence number.
 
 Events a client should handle:
 
 | event | data highlights |
 |---|---|
 | `token` | streaming text delta of the reply |
-| `run_finish` | final `answer`, `status`, budget stats — then close |
+| `run_finish` | final `answer`, `status` (e.g. `completed`, `unverified`, `failed`, `cancelled`, `budget_exceeded`), budget stats — then close |
 | `confirmation_request` | agent asks approval → answer via `/api/approve` |
 | `questions_request` | ask.user questions → answer via `/api/answer` |
 
@@ -166,9 +174,9 @@ Every run event — on `/api/stream/{run_id}` and
  "type": "model_turn", "iteration": 3, "data": {…}}
 ```
 
-`seq` is per-run, monotonically increasing, and float-tolerant (the server
-may inject a notice at a fractional seq — treat it as an opaque ordering
-token, compare with `>` only). `iteration` is the agent-loop turn the event
+`seq` is a per-run, monotonically increasing **integer** cursor (startup
+notices reserve an integer replay slot rather than using fractional sequence
+numbers; compare with `>`). `iteration` is the agent-loop turn the event
 belongs to (0 for run-level events). The registry validates every payload at
 the emit seam — warn-only in production, strict in tests — so the following
 types are exhaustive for `v: 1`:
@@ -180,9 +188,9 @@ types are exhaustive for `v: 1`:
 | tools | `tool_selection`, `tool_result`, `output` (downloadable artifact) |
 | sub-agents | `subagent_start`, `subagent_finish`, `subcall`, `auto_delegate` |
 | human-in-the-loop | `confirmation`, `confirmation_request`, `questions_request` |
-| progress/planning | `progress` (free-form), `todos`, `ledger_check`, `badge`, `compaction` |
+| progress/planning | `progress` (free-form), `todos`, `task_state`, `ledger_check`, `badge`, `compaction` |
 | routing/setup | `route_decision` (free-form), `procedure_autoload`, `skill_autoload`, `plan_gate`, `architect_autostart`, `strength_gate` |
-| guard telemetry | `guard_fired` (uniform per-rail) plus the rails' own events: `budget_warning`, `context_warning`, `stall_check`, `stall_hard_stop`, `deliverable_warn`, `repeat_blocked`, `fresh_retry`, `bounce_cap`, `requirements_gate`, `deliverable_check`, `verify_check`, `just_reply_check`, `procedure_check`, `markup_leak`, `empty_final`, `model_turn_capped`, `model_turn_truncated` |
+| guard telemetry | `guard_fired` (uniform per-rail) plus the rails' own events: `budget_warning`, `context_warning`, `stall_check`, `stall_hard_stop`, `deliverable_warn`, `repeat_blocked`, `fresh_retry`, `bounce_cap`, `requirements_gate`, `deliverable_check`, `verify_check`, `just_reply_check`, `procedure_check`, `output_validation`, `markup_leak`, `empty_final`, `model_turn_capped`, `model_turn_truncated` |
 | verify gate | `verify`, `verify_giveup` |
 
 Per-type `data` fields: `runtime/protocol.py` `EVENTS` is the authoritative
@@ -201,7 +209,9 @@ aliases.
   `{"run_id": "…", "v": 1}`
 - `GET /api/v1/runs/{run_id}` — status from the trace store:
   `{"run_id", "v", "status", "started_at", "finished_at", "total_tokens",
-  "cost_usd", "owner"}`. `final_answer` is included only when the caller
+  "cost_usd", "owner"}` (`status` may be `"unverified"` when final output
+  validation fails after retry while retaining a nonempty answer).
+  `final_answer` is included only when the caller
   owns the run (admins get metadata, not another user's content). Unknown
   or foreign run → `404`.
 - `GET /api/v1/runs/{run_id}/events` — SSE, same semantics as

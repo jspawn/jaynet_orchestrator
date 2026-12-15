@@ -16,9 +16,12 @@ that have a deeper write-up link to it (`handoffs/` are the design docs).
 | `runtime/plan_gate.py` + `tools/agent/egm.py` | Deterministic auto/plan/direct architect routing, harness-side autostart/fail-closed completion; Goldfish comprehension, independent adversarial reviews and implementation-readiness. |
 | `runtime/skill_gate.py` | Trusted attachment/size/diagnosis triggers, policy-checked skill loading and bundled-resource rendering. Repeated failures enter through `DiagnosticSkillGuard`. |
 | `runtime/dispatch_guards.py` | `DISPATCH_GATES` — the pre-execution tool-call gate pipeline (refusals, parse, rewrites, privacy/confirmation) + `DispatchGateContext` (gate config snapshots and the escalation helpers: auto-delegate, stuck-directive, todos sync). Registry order is the historical inline order. |
-| `runtime/spawn_service.py` | `SpawnService` (ctx.spawn) — child allowlist narrowing, sub-budget carving + parallel cost/token reservation ledger, nested confirm/ask, cloud spawn gate, parent reconciliation; plus `_child_budget` and the nested-provider/event-forward helpers (re-exported from `loop.py`). |
-| `runtime/turn_guards.py` | Pre/post-turn guard pipeline: stall ladder, budget/context pressure, failure streaks, verify-arm, delegate nudge, wrap-up. Policy lives here. |
-| `runtime/final_guards.py` | Final-answer gate + `apply_final_guards`: requirements `[must]`, deliverables, verify-the-delegate bounce, truncation, just-reply. Rejections feed `loop_guard.max_rejections`. |
+| `runtime/confirm_policy.py` | Opt-in scoped auto-approval rules (`confirmation.auto_approve_workspace_edits` for in-workspace writes/patches, and `confirmation.allow_command_prefixes` strictly for single metacharacter-free sandboxed `code.run` commands inside the workspace). Never bypasses privacy or cloud gates. |
+| `runtime/spawn_service.py` | `SpawnService` (ctx.spawn) — child allowlist narrowing, sub-budget carving + parallel cost/token reservation ledger, resumable per-parent child sessions (`child_id`/`resume_id`, `session_info`/`update_session_meta`, monotonic privacy taint propagation), nested confirm/ask, cloud spawn gate, parent reconciliation; plus `_child_budget` and the nested-provider/event-forward helpers (re-exported from `loop.py`). |
+| `runtime/turn_guards.py` | Pre/post-turn guard pipeline: stall ladder, budget/context pressure, `task_state` progress snapshots / stagnation advice, failure streaks, verify-arm, delegate nudge, wrap-up. Policy lives here. |
+| `runtime/final_guards.py` | Final-answer gate + `apply_final_guards`: requirements `[must]`, deliverables, verify-the-delegate bounce, truncation, just-reply, `output_validation`. Rejections feed `loop_guard.max_rejections`. |
+| `runtime/task_state.py` | `OutputSpec` final-answer format validation (`agent.output_validation`, JSON/words/decimals with `unverified` fallback) and bounded `TaskState` evidence fingerprints / progress snapshots (`agent.task_state`). |
+| `runtime/workspace_io.py` | Symlink-safe regular workspace file read and atomic replace helpers (`open_regular`, `replace_regular` with `O_NOFOLLOW`). |
 | `runtime/budget.py` | `Budget` + `BudgetExceeded` — iteration/cost/token/wall ceilings, child carve-outs. |
 | `runtime/compact.py` + `runtime/context_compaction.py` | Whole-chat `/compact` vs. in-run tool-result compaction: stale-read dedupe, evidence-preserving log pruning, recency/pin protection and savings telemetry. `loop.py` invokes the latter. |
 | `runtime/verify.py` | `VerifyMixin` — verify bounce, authored checks, fresh-context delegation review; module-level check sandbox (`run_check`/`run_authored_check`) + the git baseline plumbing (tree snapshots, detached baseline worktrees) shared by the delegate and the acceptance ledger. |
@@ -38,9 +41,9 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 
 | File | What lives here |
 |---|---|
-| `runtime/process_manager.py` | `ProcessManager` — autostart/stop/monitor/restart of local model servers (llama.cpp, Saber, vLLM, radiance, whisper) and plugin sidecars. |
+| `runtime/process_manager.py` | `ProcessManager` — autostart/stop/monitor/restart of local model servers (llama.cpp, Saber, vLLM, radiance, whisper) and plugin sidecars with secret-scrubbed env (`scrub_env`) and full process-group teardown (`os.killpg()`). |
 | `runtime/model_usage.py` | Per-process RAM, per-GPU VRAM, and model-artifact disk usage behind the admin process usage view. |
-| `runtime/serving.py` | Serve primitives: launch/stop/wait-healthy, VRAM probes, port picking, litellm register/deregister. |
+| `runtime/serving.py` | Serve primitives: launch/stop/wait-healthy, VRAM probes, port picking, litellm register/deregister, lazy GPU sidecar releasers (`register_gpu_releaser` / `release_gpu_daemons`). |
 | `runtime/preset_store.py` | `PresetStore` — presets.db (SQLite), slot assignment (`resolve_slot`/`set_slot`), seeds from `presets/*.conf`; per-model harness profiles (`profile` column, `profile_for` alias resolution — §4b). |
 | `runtime/serve_preset.py` | Flat KEY=VALUE preset parser (model path, MMPROJ, ALIAS, llama-server flags). |
 | `runtime/boot_posture.py` | Serves `models.boot:` presets at startup. |
@@ -49,7 +52,7 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 | `tools/serve/lifecycle.py` | Agent-facing `serve.*` tools (start/stop/list/status/health). |
 | `scripts/start-model.sh` | Multi-backend server launcher (preset-DB mode or `--preset` headless); hands vllm/radiance/saber binaries off to `runtime/launch_argv.py`. |
 | `scripts/saber-serve.sh` | Native Saber dispatcher (raises `ulimit -Sn 65536`, dispatches `SABER_MODEL` to unified checkout launchers, translates SIGTERM → process-group SIGINT). |
-| `runtime/launch_argv.py` | Per-backend argv renderer — translates a preset `.conf` into vllm, radiance or Saber (7 model families incl. Occamy W4A8/W4A8-MTP) argv + env (llama argv stays in `start-model.sh`). |
+| `runtime/launch_argv.py` | Per-backend argv renderer — translates a preset `.conf` into vllm, radiance or Saber (8 model families: `27b`, `qwen4`, `flashnext`, `inkling`, `daisyrose`, `ripple`, `kolibri`, `occamy`) argv + env (llama argv stays in `start-model.sh`). |
 | `scripts/brain-swap.sh` | CLI slot swap via `PUT /api/admin/preset-slots`. |
 | `runtime/cloud_store.py` | DB-backed cloud catalog; keys stay env-var names only. |
 | `runtime/cloud_gate.py` | Cloud gate — privacy/confirmation enforcement on anything landing on a cloud alias. |
@@ -66,7 +69,7 @@ prompt cache and in-flight runs never notice.
 
 | File | What lives here |
 |---|---|
-| `runtime/tool_base.py` | The contract: `Tool`, `ToolResult`, `ToolContext`, path-root confinement, `role_sampling`. |
+| `runtime/tool_base.py` | The contract: `Tool`, `ToolResult`, `ToolContext`, path-root confinement, `role_sampling`, `Tool.gpu_exclusive`, `empty_lookup_is_private()`, and `scrub_env`. |
 | `runtime/caveman.py` | Scoped Caveman Compression instructions for reasoning, handoffs and model-to-model calls. |
 | `runtime/registry.py` | Auto-discovery of `tools/<ns>/<verb>.py`, custom layer, connector instances. |
 | `runtime/confirm.py` | Confirmation providers (web future, TTY fallback). |
@@ -87,6 +90,7 @@ config-driven (`privacy:` in runtime.yaml) with enforcement in
 | `runtime/hooks.py` | Hook registry plugins implement against. |
 | `runtime/plugins.py` | Plugin lifecycle: scan/load, hot `enable_live`/`disable_live`, routes registration. Manifest: `plugin.yaml`. |
 | `plugins/graphify/` | The reference plugin shape (hooks + routes + tools + skills). |
+| `plugins/h5i/session_id.py` | Validated, owner-scoped h5i browser session IDs shared between tools and `on_run_end` cleanup. |
 | `tools/chain/engine.py` | Chain engine — its module docstring is the semantic reference. |
 | `runtime/connectors.py` + `tools/connector/` | Connector state + declarative YAML connector builder (`.jayconn`). |
 | `runtime/jaypack.py` | `.jaypack` export/import bundles. |
@@ -109,7 +113,7 @@ Handoffs: `skills.md`, `chains.md`, `plugins.md`, `connectors.md` in `handoffs/`
 | `web/routes_openai.py` | OpenAI-compatible `/v1/models` and `/v1/chat/completions` (sync + SSE) authenticated with per-user `jn_…` tokens. |
 | `web/routes_eval.py` | `/api/admin/evals/*` + flag→make-test + procedure mining (`runtime/procedure_miner.py`). |
 | `web/routes_brain_overlays.py` | Proposal accept plus per-brain overlay history/rollback routes. |
-| `web/auth.py` | `UserStore` (users.db), TOTP, sessions, throttling. |
+| `web/auth.py` | `UserStore` (users.db), TOTP, lookup-prefixed backup codes, sessions, API token revocation on password change / logout-all, throttling. |
 | `web/store.py` | `ChatStore` (including atomic scheduled-chat append), `FlagStore`, `ReportStore`, `ScheduleRunStore` (chats.db). |
 | `web/goals.py` | Goal supervisor (multi-run `/goal` loop with judge double-check). |
 | `web/watchdog.py` | Run coroner — post-mortems for distressed runs. |
@@ -128,9 +132,9 @@ Handoff: [../handoffs/web-ui.md](../handoffs/web-ui.md).
 | `runtime/brain_overlays.py` | Append-only per-preset snapshots, merge/config composition, idempotent accept and copy-on-rollback. |
 | `runtime/eval_stats.py` | Wilson intervals, McNemar pairing. |
 | `runtime/trace.py` | trace.db — per-step trajectory log (eval evidence source). |
-| `evals/*.yaml` | Shipped cases + judge calibration. |
+| `evals/*.yaml` | 56 shipped cases + `judge-calibration.json`. |
 
-Docs: [testing-harness.md](testing-harness.md).
+Docs: [admin.md](admin.md#eval) · [testing.md](testing.md#eval-harness--gate-prompt).
 
 ## Config
 

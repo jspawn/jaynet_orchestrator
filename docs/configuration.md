@@ -79,8 +79,14 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   "be exact" / "don't guess" force verification/voting), the output-spec gate
   (`agent.output_spec_gate`, default on — explicit format constraints like
   "without abbreviations", "how many thousand", "comma-separated" seed a
-  Turn-0 `[must]` requirement asking for two synthetic `OK / NOT` examples
-  before dropping), worker prompts (`agent.worker_prompt` — specialist children run on the lean
+  Turn-0 `[must]` requirement with concrete scale-accurate `OK / NOT` examples),
+  final-answer format validation (`agent.output_validation`, default on —
+  independently validates JSON syntax, numbers in words, and decimal places
+  after todos clear, retrying once or retaining the answer as `unverified`; see
+  [turn.md](turn.md#output-rules)), task progress snapshots (`agent.task_state`,
+  default on — bounded evidence fingerprints, progress summaries, and
+  repeated-result advice on long top-level runs; see
+  [turn.md](turn.md#progress-snapshots)), worker prompts (`agent.worker_prompt` — specialist children run on the lean
   `prompts/worker[-<tag>].md` instead of the full gate prompt), strength
   routing & role temperatures (`agent.strength_gate`, `agent.role_temperature`,
   `agent.just_reply_check`, `agent.fresh_retry`, `agent.procedure_selector`,
@@ -111,11 +117,21 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   the newest image stays inline. Controls: read dedupe, size threshold,
   recent/pinned-result protection, pass frequency. Full evidence remains in
   the trace; events report exact saved characters and estimated saved tokens.
-- **Parallel Tools** — run independent approved tool calls of one turn
-  concurrently.
-- **Privacy & Confirmation** — the taint model (private results never reach
-  a cloud model without approval), the human-approval gate for
-  state-changing/cloud calls, and the role policy
+- **Parallel Tools** — `parallel_tools.enabled` (default `true`) runs
+  independent approved tool calls of one turn concurrently; any batch
+  containing a `Tool.gpu_exclusive` tool (`specialist.delegate`, `model.use`,
+  `model.measure`, `serve.*`, `image.generate`, `audio.speak`/`clone`)
+  automatically runs sequentially.
+- **Privacy & Confirmation** — the taint model (non-empty private results never
+  reach cloud/outbound tools without approval; empty read-only lookups stay
+  untainted; taint propagates through nested agents and local workspace image
+  analysis), the human-approval gate for state-changing/cloud calls, opt-in
+  scoped confirmation rules (`confirmation.auto_approve_workspace_edits`,
+  default `false`, for `fs.write`/`fs.edit`/`code.patch` strictly inside the
+  workspace; `confirmation.allow_command_prefixes`, default `[]`, strictly for
+  single metacharacter-free `bash`/`sh` commands on sandboxed `code.run` inside
+  the workspace — never `test.run`, `ops.run`, unsandboxed fallbacks, `env`/
+  `network` overrides, or privacy/cloud gates), and the role policy
   (`security.admin_only_tools` — admin-grade tools hidden from selection and
   refused at dispatch for non-admin accounts; extends a code-side floor in
   `runtime/loop.py` that can't be disabled; `auto_confirm` forced off for
@@ -139,8 +155,12 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   `processes.*` (supervisor defs, boot-only). See [models.md](models.md).
 - **Tools: …** — per-tool-family knobs: `ops` (allowlisted host commands),
   `fs` (`compile_check` for `.py` edits),
-  `code`/`lint` (sandbox, interpreters, delegate model, and `subcalls.*`:
-  the mediated `llm_query` seam for snippets — caps, timeout, kill switch),
+  `code`/`lint` (sandbox, interpreters, `devbox.*` rootless podman container
+  options — `enabled`, `image`, `network`, `idle_ttl_s`, `env` — with opt-in
+  network requiring `devbox.network` + `code.run.allow_network` + `network: true`
+  on the call and per-owner/per-mode cache volumes, delegate model, and
+  `subcalls.*`: the mediated `llm_query` seam for snippets — caps, timeout,
+  kill switch),
   `web`/`browser` (search backends, headless rendering),
   `llm` (`vision_timeout_s`), `audio` (`stt_url`),
   `memory` (optional `rerank_url` override; falls back to `tools.rag.rerank_url`),

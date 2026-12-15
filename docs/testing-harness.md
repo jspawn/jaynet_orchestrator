@@ -26,7 +26,8 @@ and hermetic.
 
 ## The tool
 
-`test.run` (private, admin-only, requires confirmation):
+`test.run` (private, admin-only, requires confirmation — `confirmation.allow_command_prefixes`
+never waives confirmation for `test.run`):
 
 | arg | meaning |
 |-----|---------|
@@ -46,9 +47,10 @@ read-only, the secret-bearing home dirs blacklisted; unlike `code.run` the
 default keeps network on, since tests may need their deps). A missing firejail
 binary degrades to a bare run with a `sandbox_warning` in the result;
 `sandbox_prefix: []` disables the sandbox entirely. **Detached mode** hands the
-same command to `job.start`, so the
-suite runs in the background and is tracked by `job.status` / `job.logs` /
-`job.list` like any other job (a 0 exit code means it passed).
+same command to `job.start` (defaulting to `notify=True` reactive completion
+notices + log tails), so the suite runs in the background and is tracked by
+`job.status` / `job.logs` / `job.list` like any other job (a 0 exit code means
+it passed).
 
 Tests can import the orchestrator's own code (`web.server`, `runtime.*`,
 `tools.*`) because the project root is on `PYTHONPATH`.

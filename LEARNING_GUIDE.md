@@ -113,10 +113,14 @@ on a stall watchdog plus the other three). Hit one and the run ends loudly
 with `budget_exceeded`, it never runs away. This is the discipline that
 makes Level 1 safe to own.
 
-**The privacy gate → taint.** Tools in private namespaces (files, RAG,
-notes) *taint* the conversation. While tainted, calls to cloud LLM tools are
-refused unless you explicitly opt in (`share_private`). Coarse, but actually
-enforced — at the dispatcher, where the model can't paraphrase around it.
+**The privacy gate → taint.** Non-empty results from private namespaces (files,
+RAG, notes — empty read-only lookups such as `fs.list`/`find`/`grep`,
+`memory.search`/`list`, `rag.search`, and `mcp.list` do not taint) *taint* the
+conversation, and taint propagates monotonically back from nested sub-agents
+and local workspace image analysis. While tainted, calls to cloud LLM and
+outbound tools are refused unless you explicitly opt in (`share_private`).
+Coarse, but actually enforced — at the dispatcher, where the model can't
+paraphrase around it.
 Try it: index a private note, then ask the brain to have a cloud model
 summarize it without opting in, and read the refusal in the trace.
 
@@ -318,7 +322,14 @@ rather than picked. Both charge the parent budget, and both route through
 at, one shared resolver picks the live specialist for the tag — so the
 27B coder gets the coding whether the caller is a delegate, a spawn or a
 fan-out child. Honest caveat the tool descriptions carry: same-model
-children serialize on one GPU, and N samples cost N completions.
+children serialize on one GPU, and N samples cost N completions. Both
+`agent.spawn` and `specialist.delegate` also return a `child_id` and accept
+`resume_id` to continue an existing sub-agent's bounded per-parent session
+history (preserving its model, tools, monotonic privacy taint, and — for
+isolated `specialist.delegate` runs — its retained git worktree) instead of
+starting cold on follow-ups; `agent.spawn` stays read-only/general within the
+parent's tool ceiling while coding and specialist swaps go through
+`specialist.delegate`.
 
 ### 3.8 Compaction: when the window fills
 
@@ -440,10 +451,13 @@ when the host has no Rust. The **devbox** answers that without widening
 the blast radius: opt in once and each run gets its own rootless podman
 container from a toolchain image (Rust, Go, Node, C/C++, Java, .NET),
 mounting exactly the same two roots firejail would — same confinement
-shape, real compilers inside. Dependency caches live on shared volumes so
-iterative builds stay fast, and the privacy rule holds *live*: network is
-on for the registries, but the moment a run touches private data the
-running container's network is cut mid-run, not just on the next start.
+shape, real compilers inside. Dependency caches live on per-owner, per-network-mode volumes so iterative
+builds stay fast without cross-user or online/offline leakage, and the privacy
+rule holds *live*: network is **off by default** (requiring explicit opt-in via
+`tools.code.devbox.network`, `tools.code.run.allow_network`, and `network: true`
+on the call, plus `share_private: true` when private files are mounted), and the
+moment a run touches private data the container is recreated offline so online
+cache volumes are detached as well.
 Podman missing or image not built → it falls back to firejail and says
 so. The transferable lesson: degrade one-directional and safe, and make
 the privacy rule a property of the mechanism, not of the prompt.
@@ -494,14 +508,17 @@ Every chapter above kept saying "the loop enforces it" — this section is the
 *how*. A **guard** (rail) is a registered class the loop consults at a fixed
 phase, over per-run state kept in one place (`RunState`). Four phases,
 four registries: **pre-turn** guards fire at turn start (budget warnings,
-the stall ladder), **dispatch** gates (`DISPATCH_GATES` in
+the stall ladder, `TaskStateGuard` bounded progress snapshots and
+repeated-evidence nudges via `agent.task_state`), **dispatch** gates (`DISPATCH_GATES` in
 `runtime/dispatch_guards.py`) check each tool call before execution (role
 policy, allowlist, repeat-error hard block, badge/strength/dispatch gates,
-privacy/confirmation), **post-tool** guards fire after each tool result
+privacy/confirmation including `runtime/confirm_policy.py` scoped rules), **post-tool** guards fire after each tool result
 (failure streaks, research synthesis, the delegate nudge), and **final-answer**
 guards decide whether a candidate answer is accepted or *bounced* back with a
 reason (truncation, open `[must]` requirements including Turn-0
-`agent.output_spec_gate` format checks, missing deliverable,
+`agent.output_spec_gate` format checks, independent `OutputValidationGuard`
+JSON/words/decimals verification via `agent.output_validation` which keeps the
+answer as `unverified` if a retry still fails, missing deliverable,
 verify-the-delegate).
 
 Two mechanisms make this more than a tidy refactor. First, telemetry: every
@@ -960,7 +977,7 @@ When you want to go deeper:
 | RAG | retrieve relevant document chunks, inject into the prompt |
 | Trace | persistent per-step log of a run, for replay and debugging |
 | Loop guard | refusal of the same tool call repeated 3× with no write between — degenerate-loop tripwire |
-| Guard / rail | a registered check the loop applies at a fixed phase (pre-turn, post-tool, final-answer); a mechanism, not a prompt wish |
+| Guard / rail | a registered check the loop applies at a fixed phase (pre-turn, dispatch, post-tool, final-answer); a mechanism, not a prompt wish |
 | guard_fired | uniform event every guard application emits (`{"name","phase","turn"}`) — the rails' fire-rate telemetry |
 | Bounce cap (`max_bounces_per_answer`) | a final answer bounces at most N times (default 3, 0 = off), then is accepted with a `bounce_cap` event |
 | Repeat hard block (`hard_block_repeat_errors`) | the 4th identical (tool, args, error) failure refused at dispatch (default 3, 0 = off) |
@@ -991,7 +1008,9 @@ When you want to go deeper:
 | Brain overlay | append-only per-preset snapshots of accepted lessons; active-slot scoped, hot-applied, reversible without deleting history |
 | Caveman Compression | scoped generation-time compact style for internal reasoning and handoffs; exact artifacts and user-facing prose are never post-processed |
 | Turn-1 pre-warm | one-token static prefix warmup on New Chat / project switch so the first real turn hits warm KV cache (`runtime/prewarm.py`) |
-| Output-spec gate | `agent.output_spec_gate`: seeds a Turn-0 `[must]` requirement on explicit format constraints, asking for two synthetic `OK / NOT` examples before dropping |
+| Output-spec gate | `agent.output_spec_gate`: seeds a Turn-0 `[must]` requirement on explicit format constraints with concrete scale-accurate `OK / NOT` examples |
+| Output validation (`output_validation`) | `agent.output_validation`: independently checks final answers for JSON syntax, numbers in words, and decimal precision after todos clear; retries once, else finishes with status `unverified` |
+| Task-state snapshot (`task_state`) | `agent.task_state`: bounded pre-turn progress summary of tool evidence, task IDs, and repeated-result stagnation nudges on long top-level runs |
 | Saber | native Rust/HIP RDNA4 inference backend (`type: saber` preset, `scripts/saber-serve.sh`) alongside llama.cpp, vLLM and radiance |
 
 ---
@@ -1168,5 +1187,5 @@ ablation says prove it.
 
 ---
 
-*Theory companion for JayNet v1.65.x. Operations live in [docs/](docs/);
+*Theory companion for JayNet v1.66.x. Operations live in [docs/](docs/);
 the product story in [README.md](README.md).*

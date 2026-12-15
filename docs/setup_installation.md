@@ -56,7 +56,8 @@ chromium via pacman/apt, or Playwright's bundled build on Debian/Ubuntu).
    proxy gets its own venv: its `[proxy]` extra pins versions that would
    fight the runtime venv).
 4. **Env file** — writes `~/.config/jaynet.env` (mode 600) with generated
-   secrets: session secret, web token, `LITELLM_MASTER_KEY`, and a
+   secrets (fed via stdin so secrets never appear in command arguments): session
+   secret, web token, `LITELLM_MASTER_KEY`, and a
    first-boot admin password that is **printed once** at the end. Paths in
    the file are adjusted to your clone location. An existing env file is
    left untouched (a warning fires if it still has `<...>` placeholders).
@@ -107,13 +108,17 @@ full toolchain preinstalled:
    (or `config/runtime.yaml`).
 
 Behaviour: one `--rm` container per run, workspace + tmp bind-mounted (same
-confinement shape as firejail), cargo/go/npm/nuget caches on shared named
-volumes so iterative builds stay fast, idle containers stopped after
-`idle_ttl_s` (default 30 min). Network is on by default (dependency
-registries) but **always cut on private-tainted runs** — including
-disconnecting a live container if taint arrives mid-run. Podman or image
-missing → `code.run` falls back to firejail and says so (`sandbox_warning`).
-Security details: [security.md](security.md).
+confinement shape as firejail), cargo/go/npm/nuget caches on **per-owner,
+per-network-mode** named volumes so iterative builds stay fast without
+cross-user or online/offline leakage, idle containers stopped after
+`idle_ttl_s` (default 30 min). Network is **off by default** — reaching
+registries requires explicit opt-in (`tools.code.devbox.network`,
+`tools.code.run.allow_network`, and `network: true` on the call, plus
+`share_private: true` when private files are mounted) — and **private taint
+forces offline execution**, recreating a live container offline so online cache
+volumes are detached as well. Podman or image missing → `code.run` falls back
+to firejail and says so (`sandbox_warning`). Security details:
+[security.md](security.md).
 
 ## First run
 
@@ -128,7 +133,8 @@ installer printed (regenerate any time: set `JAYNET_ADMIN_PASSWORD` in the
 env file and delete the users DB, or change it after login). Then remove the
 `JAYNET_ADMIN_*` lines from `~/.config/jaynet.env`.
 
-Post-install checklist: change the admin password (Account → Security) ·
+Post-install checklist: change the admin password (Account → Security — this
+also revokes any existing personal API tokens) ·
 set your location + timezone (Account → Settings) · create a per-user API
 token if you'll use the CLI/API · tune quick settings (nerd mode, theme, run
 preferences) to taste.

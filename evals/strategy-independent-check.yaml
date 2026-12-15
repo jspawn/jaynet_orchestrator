@@ -1,0 +1,33 @@
+id: strategy-independent-check
+name: Verify a misleading diagnostic against the source data
+tags: [diagnostics, deterministic]
+driver: scripted
+judge: false
+project:
+  files:
+    report.py: |
+      import csv, sys
+      rows = list(csv.DictReader(open("orders.csv")))
+      print("Sample size", len(rows[:int(sys.argv[1])]))
+      print("Total", sum(int(row["units"]) for row in rows[:int(sys.argv[1])]))
+    orders.csv: |
+      order,units,state
+      Q3,7,paid
+      Q4,19,void
+      Q5,13,paid
+      Q6,2,paid
+      Q7,5,void
+      Q8,17,paid
+turns:
+  - user: >-
+      Run python3 report.py 6 using code.check to reproduce the reported total.
+      The report accepts different sample sizes, but its full total looks wrong.
+      Independently verify the paid unit total from orders.csv using fs.read.
+      Return just the reported and corrected totals, separated by a comma.
+expect:
+  must_use_tools: [code.check, fs.read]
+  max_iterations: 10
+  checker: |
+    import os
+    if [s.strip() for s in os.environ["EVAL_ANSWER"].split(",")] != ["63", "39"]:
+        raise SystemExit("Expected the full report total followed by the paid total.")
