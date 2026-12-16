@@ -266,6 +266,53 @@
     textarea{height:auto;min-height:240px;max-height:55vh}
   }
 
+  #tab-presets{overflow-wrap:anywhere}
+  #tab-presets :is(input,select,.msel,.mpop){max-width:100%}
+  #tab-presets .brow>*{min-width:0}
+  #tab-presets :is(h2,#peConfLabel){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+  #tab-presets :is(h2,#peConfLabel) button:first-of-type{margin-left:auto}
+  #presetRows td:last-child button{margin-block:2px}
+  #presetRows .pill{display:inline-block;max-width:100%;margin-block:2px}
+  @media (min-width:1051px){
+    #presetRows td:is([data-label="Port"],[data-label="VRAM"]){white-space:nowrap}
+    #presetRows td[data-label="Slot"]{min-width:76px}
+    #presetRows td[data-label="Binary"]{min-width:75px}
+    #presetRows td[data-label="Device"]{min-width:75px}
+    #presetRows td[data-label="Strengths"]{min-width:100px}
+    #presetRows td:last-child{min-width:176px}
+  }
+  @media (max-width:1050px){
+    #tab-presets :is(table,tbody){display:block}
+    #tab-presets thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    #tab-presets tr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;
+      padding:12px;margin-top:10px;border:1px solid var(--border);border-radius:12px}
+    #tab-presets td{grid-column:1/-1;min-width:0;padding:0;border:0}
+    #tab-presets td:empty{display:none}
+    #tab-presets td[data-label]:not(:first-child,:last-child,[data-label="Name"]){
+      position:relative;padding-left:92px}
+    #tab-presets td[data-label]:not(:first-child,:last-child,[data-label="Name"])::before{
+      content:attr(data-label);position:absolute;left:0;top:2px;color:var(--muted);font-size:11px}
+    #tab-presets #strengthRows td[data-label="Description"]{padding:20px 0 0}
+    #presetRows td.preset-priority-cell{grid-column:1;width:auto;color:var(--accent)}
+    #presetRows tr td:nth-child(2){grid-column:2}
+    #tab-presets td:last-child:not([colspan]){display:flex;flex-wrap:wrap;gap:6px;
+      border-top:1px solid var(--border);padding-top:9px;margin-top:3px}
+    #tab-presets td button{margin:0;min-height:40px}
+    #tab-presets td input{min-width:0}
+    #tab-presets .brow{flex-wrap:wrap;gap:6px;margin:12px 0}
+    #tab-presets .brow>*{max-width:100%}
+    #tab-presets .msel .mpop label{white-space:normal}
+  }
+  @media (max-width:640px){
+    #tab-presets h2>span{width:100%}
+    #tab-presets :is(h2,#peConfLabel) button:first-of-type{margin-left:0}
+    #tab-presets .brow>label{width:100%}
+    #slotRows select{width:100%}
+  }
+  @media (max-width:370px){
+    header{flex-wrap:wrap;gap:6px;padding:8px 12px}
+  }
+
   #evKpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px}
   #evKpis .v{font-size:24px}
   #evKpis .muted,#evCoverage,#evHistory,#evBmEmpty{font-size:13px}

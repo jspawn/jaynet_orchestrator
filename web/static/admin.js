@@ -520,6 +520,19 @@ async function loadStrengths(){
   _strengths={tags,ov:d.overrides||{}};
   renderStrengths();
 }
+// Reuse the table headings when rows stack on small screens. Cloud
+// availability occupies the four local deployment columns.
+function labelPresetCells(body){
+  const headings=body.closest("table").tHead.rows[0].cells;
+  for(const row of body.rows){
+    let col=0;
+    for(const cell of row.cells){
+      if(cell.colSpan!==headings.length)
+        cell.dataset.label=cell.colSpan===4?"Availability":headings[col].textContent;
+      col+=cell.colSpan;
+    }
+  }
+}
 function renderStrengths(){
   if(!_strengths) return;
   const carriers=Object.create(null);
@@ -536,6 +549,7 @@ function renderStrengths(){
       <td style="white-space:nowrap"><button data-st-save="${esc(t)}">Save</button>
         ${edited?`<button data-st-reset="${esc(t)}" title="remove the override — a shipped default reverts, a custom tag disappears">Reset</button>`:""}</td></tr>`;
   }).join("")||`<tr><td colspan="5" class="muted">no tags registered</td></tr>`;
+  labelPresetCells($("#strengthRows"));
   $("#strengthRows").querySelectorAll("[data-st-save]").forEach(b=>b.onclick=()=>stSave(b.dataset.stSave));
   $("#strengthRows").querySelectorAll("[data-st-reset]").forEach(b=>b.onclick=()=>stReset(b.dataset.stReset));
 }
@@ -838,13 +852,14 @@ function renderPresetRows(){
       <td class="muted">${esc(p.alias||"")}</td><td>${vramCell(p)}</td>
       <td>${(p.strengths||[]).map(t=>`<span class="pill" title="${esc(presetStrengthRank(p,t)+" — exact-tag holders in catalog order")}">${esc(t)}</span>`).join(" ")}</td>
       <td class="muted" style="font-size:12px">${esc(p.role||"")}</td>
-      <td style="text-align:right;white-space:nowrap">
+      <td style="text-align:right">
         ${p.remote_host||p.archived||!p.alias?"":`<button data-measure="${esc(p.name)}" title="model.measure: hibernates ALL models (brain too), loads this preset, probes it once, writes the real VRAM/RAM into the catalog, then restores — a few minutes, chat down meanwhile">measure</button>`}
         <button data-edit="${esc(p.name)}">edit</button>
         <button data-dup="${esc(p.name)}" title="Copy as a new preset">duplicate</button>
         <button data-x="${esc(p.name)}" title="Export as .jaypack (shareable preset pack)">export</button>
         <button class="danger" data-del="${esc(p.name)}">delete</button></td></tr>`;
   }).join("");
+  labelPresetCells($("#presetRows"));
   $("#presetRows").querySelectorAll("[data-cloud-edit]").forEach(b=>b.onclick=async()=>{
     await loadCloud();
     goTab("models","cloud");
