@@ -128,7 +128,8 @@ Handoff: [../handoffs/web-ui.md](../handoffs/web-ui.md).
 | `runtime/eval_cases.py` | Case YAML schema + layered loading. |
 | `runtime/eval_runner.py` | The harness: run_case/run_suite, judge, container sandboxing, expectation checkers, proposals. |
 | `runtime/eval_store.py` | eval.db — results, proposals, harness experiments, strength matrix. |
-| `runtime/eval_privacy.py` | Opt-in BrowseComp public-research isolation: canonical CSV hash check, confined scratch workspace, non-executable local tool guard, and privacy-decision summaries. |
+| `runtime/eval_privacy.py` | Automated BrowseComp public-research isolation (`Auto` / `Standard only` / `Require verified BrowseComp`): canonical CSV hash check, confined scratch workspace, non-executable local tool guard, and privacy/interruption summaries. |
+| `plugins/benchlab/` | Benchmark importer (`importer.py`, `tools/bench.py`, `routes.py`, `archive.py`): Terminal-Bench 4.1 (Harbor), BrowseComp, and BFCL v4 per-category import preview and hash-verified archive/restore. |
 | `runtime/harness_experiments.py` | Admin-only Propose–Probe–Compose experiments; validated run-scoped overlays and evidence. |
 | `runtime/brain_overlays.py` | Append-only per-preset snapshots, merge/config composition, idempotent accept and copy-on-rollback. |
 | `runtime/eval_stats.py` | Wilson intervals, McNemar pairing. |

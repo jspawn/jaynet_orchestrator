@@ -134,10 +134,13 @@ press **open** on its row for the plugin's own admin page (fetch catalog,
 import Terminal-Bench 4.1 / BrowseComp / BFCL v4, clean retired TB 1.0 / GAIA
 cases, live job status), or drive it from chat:
 `bench.fetch` (clones the Terminal-Bench 4.1 Harbor catalog into
-`$JAYNET_DATA/benchlab/`), `bench.import` (writes `tb-*`/`bc-*`/`bfcl-*`
-cases into
-the custom evals layer), `bench.sources` (what's imported, including any
-retired legacy cases). The cases show up
+`$JAYNET_DATA/benchlab/`), `bench.import` (supports `preview: true`,
+`per_category`, and `category_limits` to inspect category counts before writing
+`tb-*`/`bc-*`/`bfcl-*` cases into the custom evals layer), `bench.sources`
+(what's imported, including any retired legacy cases). The plugin's admin pane
+also provides **Clean up installed cases** (previewing unchanged imports before
+archiving batches under `custom/evals/.benchlab-archive/` while keeping edited
+files/symlinks protected, with hash-verified **Restore** across restarts). The cases show up
 in Admin → Eval → Cases and work with suite runs and the Benchmark subtab like
 any other case.
 

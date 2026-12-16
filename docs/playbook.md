@@ -4,9 +4,11 @@
 
 A plain-language map of what JayNet actually has, what each part is good at,
 how the pieces play together — and where they get in each other's way.
-Written against the v1.1.0 code and maintained through v1.69.0 (unified
+Written against the v1.1.0 code and maintained through v1.70.1 (unified
 local+cloud specialist priority ranking, per-chat `Local only` / `All models`
-scope, BrowseComp isolated public-research evals, devbox
+scope, automated verified BrowseComp public-research evals, BenchLab
+per-category import preview & reversible archive cleanup, scoped eval preflight
+health checks, devbox
 containers with opt-in network & per-owner caches, strength routing with real
 swaps & warm GPU sidecar release, backend-typed presets including Saber MACaQ,
 brain overlays, Turn-1 pre-warm, smart recall + reranker gate, output-spec
@@ -507,14 +509,19 @@ bind projects
 container** — the case then runs against the container's real environment
 with `code.run` routed inside it; missing podman or image skips the
 case, never fails it. And cases no longer have to be home-grown: the
-`benchlab` plugin imports Terminal-Bench 4.1, BrowseComp and BFCL v4 tasks, graded by their
+`benchlab` plugin imports Terminal-Bench 4.1, BrowseComp and BFCL v4 tasks with
+per-category preview limits and reversible archive cleanup, graded by their
 own tests ([plugins.md](plugins.md) for the honesty note on
-JayNet-condition numbers). BrowseComp runs also offer an opt-in **Public
-research** checkbox in Eval → Cases and Benchmark: the server verifies each
-selected case against the official CSV hash, runs it in an empty isolated
-workspace with a restricted non-executable local toolset (no private
-namespaces, shell, browser, LAN fetches or cloud fallback), tags results with a
-`-public` suffix, and records privacy decisions in Results → Run history. In Eval → Cases, case rows click-select for the
+JayNet-condition numbers). BrowseComp runs default to **Auto** public research
+in Eval → Cases, Benchmark, and scheduled suites (with **Standard only** and
+**Require verified BrowseComp** overrides): verified cases on compatible local
+brains automatically run in an empty isolated workspace with a restricted
+non-executable local toolset (no private namespaces, shell, ledger checks,
+browser, RFC1918 LAN fetches, or cloud fallback), unattended `browsecomp`/
+`research` cases drop `ask.user` and finish with collected evidence after any
+privacy denial, results carry a `-public` suffix with privacy/interruption
+telemetry in Results → Run history, and preflight/retry health checks inspect
+only the fallback sources relevant to that suite or case. In Eval → Cases, case rows click-select for the
 run bar and a confirmed **Run all** plays the whole library — the most
 expensive run, so it asks first; **Run delta** skips cases that passed their
 last 3 runs but spot-checks a random 10% of them (the routine-regression

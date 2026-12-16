@@ -136,12 +136,12 @@ The tables below highlight the anchor suites by subsystem (not every single
 
 | File | What it pins |
 |---|---|
-| `test_eval_harness.py` | the behavioural runner (`test_shipped_seeds_all_valid` verifies all 56 shipped `evals/*.yaml` cases load cleanly): expectation checks read the structural `tools_used` (hint-less + >14-call runs) and report rubric-required tools missing from the run's allowlist as a case/toolset problem; the eval toolset (sandbox-confined `fs.write`/`fs.edit` auto-approved, other gated tools out, `llm.call` in while the confirm gate can deny it); memory/RAG sandbox redirect, isolated turns with persistent stores, $-only budgets, judge state block + JSON-retry, judge fallback; the deterministic grading keys (`answer_exact_any` GAIA normalization, `checker` scripts) and the container-case lifecycle (preflight skip, start/exec/stop, tools_patch routing) |
+| `test_eval_harness.py` | the behavioural runner (`test_shipped_seeds_all_valid` verifies all 56 shipped `evals/*.yaml` cases load cleanly): expectation checks read the structural `tools_used` (hint-less + >14-call runs) and report rubric-required tools missing from the run's allowlist as a case/toolset problem; the eval toolset (sandbox-confined `fs.write`/`fs.edit` auto-approved, other gated tools out, `llm.call` in while the confirm gate can deny it); memory/RAG sandbox redirect, isolated turns with persistent stores, $-only budgets, judge state block + JSON-retry, judge fallback; the deterministic grading keys (`answer_exact_any` GAIA/BrowseComp normalization, `checker` scripts), scoped preflight/retry fallback health checks, and the container-case lifecycle (preflight skip, start/exec/stop, tools_patch routing) |
 | `test_eval_routes.py` | the eval admin API: case CRUD/validate, local-only draft + make-test, the single-suite lock, proposals accept/reject, brain-overlay accept/retry/history/rollback, harness-experiment routes |
 | `test_harness_experiments.py` | Propose–Probe–Compose sequencing, two-cycle overlay carry-over, repetition/cancellation, singular/canonical overlay validation and isolation, evidence-classified lesson retrieval, regression rejection, editor retry with cumulative usage, unprobed-target refusal, atomic brain-overlay proposals |
-| `test_eval_stats.py` · `test_eval_admin.py` | eval.db statistics, matched outcomes, resolution time and benchmark ranking |
+| `test_eval_stats.py` · `test_eval_admin.py` | eval.db statistics, matched outcomes, interrupted-run/unknown-telemetry breakdown, resolution time and benchmark ranking |
 | `test_eval_delegation.py` | Specialist attribution, retained routing evidence and matched brain-only controls |
-| `test_eval_privacy.py` | Public case verification, scratch isolation and parent/worker privacy propagation |
+| `test_eval_privacy.py` | Automatic/explicit BrowseComp verification, scratch isolation, unattended `ask.user` suppression, and parent/worker privacy propagation |
 | `test_eval_integrity.py` | Eval isolation and invalid results after exposure to benchmark answers |
 | `test_gate_prompt.py` | the gate-prompt overlay — shipped vs overlay load, save, revert |
 

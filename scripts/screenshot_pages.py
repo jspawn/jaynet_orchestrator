@@ -364,6 +364,22 @@ def main():
                 # 40 blurred run rows make the page absurdly tall; six read fine
                 page.evaluate("""() => { const l = document.querySelector("#logs");
                      if (l) [...l.children].slice(6).forEach(el => el.remove()); }""")
+            elif name == "admin-eval.png":
+                page.evaluate("""() => { const tb = document.querySelector("#evCaseRows");
+                     if (tb) [...tb.children].slice(25).forEach(el => el.remove()); }""")
+            elif name == "admin-eval-results.png":
+                page.evaluate("""() => {
+                     for (const [sel, cap] of [["#evMatchedRows", 25], ["#evResultRows", 10]]) {
+                       const el = document.querySelector(sel);
+                       if (el) [...el.children].slice(cap).forEach(c => c.remove());
+                     }
+                }""")
+            elif name == "admin-eval-result-details.png":
+                page.evaluate("""() => { const tb = document.querySelector("#evCaseStatRows");
+                     if (tb) [...tb.children].slice(25).forEach(el => el.remove()); }""")
+            elif name == "admin-eval-proposals.png":
+                page.evaluate("""() => { const tb = document.querySelector("#evPropRows");
+                     if (tb) [...tb.children].slice(20).forEach(el => el.remove()); }""")
             shot(page, out, name, full=True, selectors=selectors)
 
         print(f"GET {base}/account")

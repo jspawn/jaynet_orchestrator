@@ -109,7 +109,9 @@ survive switching to a leaner one. The **device picker** is a checkbox per
 GPU (any subset, or CPU) with each card's live free VRAM shown next to it;
 the model file browser lives under [Files](#files), and each llama-server
 binary (Models → Servers) has a **help** button showing its `--help`
-output.
+output. On narrow/mobile screens, the preset catalog and strengths table switch
+to labeled cards and the editor controls, action buttons, and boot slot
+selectors stay contained within their panels.
 
 Retired presets get **archived**, not deleted (editor checkbox): a shelved
 preset stays listed (greyed, `archived` pill) but never routes — strength

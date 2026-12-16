@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.70.2 — 2026-12-16
+
+- **Docs & README refresh.** Tightened the README intro around JayNet's
+  single-service local-only ↔ hybrid ↔ full-cloud flexibility, and brought
+  `docs/playbook.md`, `docs/plugins.md`, `docs/admin.md`, `docs/code-map.md`,
+  and `docs/testing.md` in sync with `v1.70.0`/`v1.70.1` (BenchLab
+  per-category preview & archive cleanup, automatic verified BrowseComp public
+  research, scoped eval preflight, and mobile preset cards).
+- **Screenshots refresh (`v1.70.1` live UI).** Regenerated the full web console
+  gallery and parallel-swarm hero shots showing the `Local only | All models`
+  toggle, unified local+cloud Presets priority table, Cloud strengths, and
+  BrowseComp research privacy controls. Added eval-table row caps in
+  `scripts/screenshot_pages.py` to keep `admin-eval*.png` compact.
+
 ## 1.70.1 — 2026-12-16
 
 - **Eval preflight.** An unavailable cloud model outside the suite’s routing

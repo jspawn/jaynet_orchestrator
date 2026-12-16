@@ -1,22 +1,26 @@
 # JayNet
 
-**JayNet is a private, self-hosted AI assistant that flexes cleanly from 100% local-only to hybrid and full cloud integration.**
-By default, every chat starts in **Local only** (zero cloud calls — your resident "brain" model swaps local or adopted LAN specialist models in and out of your GPUs on demand, so one box acts like a team of experts). Flip the header switch to **All models** (`Alt+M`) and cloud models join the exact same harness: tag them with strengths and drag them into one unified priority order alongside local presets, call them directly via `llm.call`, or switch the brain itself to a cloud model via `/imp` or the sidebar selector. Privacy is enforced by taint tracking and per-call approval gates, and everything lives in one Python service + web console.
+**JayNet is a private, self-hosted multi-model AI assistant that flexes cleanly from 100% local-only to hybrid and full cloud integration — in one Python service and web console.**
+
+Most self-hosted AI stacks split chat UI, GPU model swapping, agent orchestration, privacy controls, and evals across five separate tools. JayNet unifies them around one guard-enforced agent loop:
+- **Local-only by default:** every chat starts in **Local only** (zero cloud calls; adopted LAN servers count as local), where a fast resident "brain" model swaps local specialist models (coding, security, research, vision, imagegen, TTS) in and out of your GPUs by measured VRAM fit.
+- **Seamless hybrid or full cloud:** flip the header switch to **All models** (`Alt+M`) to rank strength-tagged cloud models in the same drag/drop priority list alongside local presets, call them via `llm.call`, or switch the brain itself to a cloud model via `/imp` or the sidebar selector — keeping the exact same tools, sandboxes, and memory.
+- **Enforced privacy & self-improvement:** taint tracking and per-call approval gates protect private data across turns, sub-agents, plugins, and API runs, while a built-in eval harness (including Terminal-Bench 4.1, BrowseComp, and BFCL v4) measures regressions and versions reversible brain overlays.
 
 *Built as a daily-driven personal project (developed with LLM assistance and
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.70.1** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.70.2** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
 
-*Parallel local swarm in action — the brain dispatches 4 concurrent workers via `agent.fanout` (5.4 s) and merges the results in one timeline.*
+*Parallel local swarm in action (**Local only**, `$0.0000`) — the brain dispatches 4 concurrent workers via `agent.fanout` and merges the results into a comparison table in one timeline (19.4 s total).*
 
-![Admin → Models → Presets — the preset catalog with measured VRAM footprints, per-row measure buttons, the strength registry and the boot model slots](screenshots/admin-presets.png)
+![Admin → Models → Presets — unified drag/drop priority order across local presets and strength-tagged cloud models, measured VRAM footprints, the strength registry and the boot model slots](screenshots/admin-presets.png)
 
-*The swapper's cockpit — every preset with its real measured footprint, its strengths, and the slot it boots into.*
+*The swapper's cockpit — local presets (with real measured VRAM footprints) and cloud models ranked in one priority list, with the strength registry and boot slots below.*
 
 ## How it works
 
@@ -197,7 +201,8 @@ Things to play with when you try it:
 - **Capabilities are opt-in plugins.** Anything beyond the core — like the
   shipped graphify plugin, which maps each project into a queryable graph the
   agent queries instead of grepping files, benchlab, which imports public
-  agent benchmarks (Terminal-Bench 4.1, BrowseComp, BFCL v4) as eval cases, imagegen (backend-
+  agent benchmarks (Terminal-Bench 4.1, BrowseComp, BFCL v4) as eval cases with
+  per-category import preview and reversible archive cleanup, imagegen (backend-
   extensible local text-to-image — Qwen-Image on stable-diffusion.cpp by default; hibernates the
   configured slots for the VRAM while it draws, brain included when a big
   image needs both GPUs, and restores them with a readiness wait), omnivoice (local
@@ -500,8 +505,11 @@ For the technically curious, the whole surface at a glance:
   call — the prompt-injection cases) and even a podman container to run
   in, and
   the benchlab plugin imports Terminal-Bench 4.1 (Harbor), BrowseComp (with
-  automatic **Public research** for verified local runs and recorded privacy
-  decisions) and BFCL v4 tasks graded by their own tests.
+  per-category import preview, reversible archive cleanup, automatic verified
+  **Public research** on local brains, unattended `ask.user`-free execution, and
+  recorded privacy/interruption telemetry) and BFCL v4 tasks graded by their own
+  tests — with suite preflight and retry health checks scoped to only the
+  fallback sources relevant to each run.
 - **Multi-user** — accounts, roles, per-user budgets, 2FA, API tokens,
   flagged-session review.
 
