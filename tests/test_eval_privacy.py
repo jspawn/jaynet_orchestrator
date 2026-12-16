@@ -91,14 +91,24 @@ async def test_worker_notes_then_search(official, tmp_path, monkeypatch, public,
         return ToolResult(status="ok", result=[{"title": "test"}])
 
     monkeypatch.setattr(real["web.search"], "execute", search)
-    rt, seen = _runtime(_Registry([], real=real), [
+    rt, seen = _runtime(_Registry(["ask.user"], real=real), [
         _tc(worker, '{"task":"research","tools":["fs.write","web.search"]}'),
         _tc("fs.write", '{"path":"notes.txt","content":"public"}'),
         _tc("web.search", '{"query":"child"}'),
         _final("child done"),
-        _tc("web.search", '{"query":"parent"}'),
+        *([_tc("web.search", '{"query":"parent"}')] if public else []),
         _final("FINAL ANSWER: test"),
+        _final("FINAL ANSWER: test"),  # final-answer requirements check
     ])
+    schemas = []
+    original = rt._model_turn
+
+    async def record(messages, tools, **kwargs):
+        schemas.append(tools)
+        return await original(messages, tools, **kwargs)
+
+    rt._model_turn = record
+
     async def stream(messages, tools, emit, **kwargs):
         return await rt._model_turn(messages, tools, **kwargs)
 
@@ -108,7 +118,8 @@ async def test_worker_notes_then_search(official, tmp_path, monkeypatch, public,
     row = await eval_runner.run_case(rt, case, store)
     assert eval_integrity.ACTIVE.get() is None
     info = json.loads(row["privacy_json"])
-    assert len(seen) >= 6, str(row["transcript"])[:1000]
+    assert "ask.user" not in json.dumps(schemas)
+    assert len(seen) >= (6 if public else 5), str(row["transcript"])[:1000]
     if public:
         assert [q for q, _ in calls] == ["child", "parent"], str(row["transcript"])[:1000]
         assert not calls[0][1].exists()
@@ -117,5 +128,98 @@ async def test_worker_notes_then_search(official, tmp_path, monkeypatch, public,
     else:
         assert not calls
         assert info["first_private_tool"] == "fs.write" and info["from_child"]
-        assert info["blocked_calls"] == 2
+        assert info["blocked_calls"] == 1
+        assert schemas[3:] and not any(schemas[3:])
+        assert len(seen) <= 6
     store.close()
+
+
+def test_public_research_hardening_checks(tmp_path):
+    import ipaddress
+
+    from runtime.loop import _patch_tools_config
+    from tools.fs.ops import _resolve as fs_resolve
+    from tools.web.search_fetch import _ip_blocked
+    from web.routes_eval import _current_labels
+
+    p = eval_privacy.Privacy(public=True, allowed=frozenset(eval_privacy.implementations()))
+    overrides = {"config_patch": {}, "tools_patch": {}}
+    root = p.bind(tmp_path, overrides)
+    assert overrides["config_patch"]["agent"]["ledger_checks"] is False
+    assert overrides["config_patch"]["agent"]["ledger_commits"] is False
+    assert overrides["config_patch"]["models"]["model_scope"] == "local"
+
+    # Deep merge preserves other tools.code.delegate defaults
+    base_cfg = {"tools": {"code": {"delegate": {"default_iterations": 32, "auto_verify": True}}}}
+    patched = _patch_tools_config(base_cfg, overrides["tools_patch"])
+    assert patched["tools"]["code"]["delegate"]["default_iterations"] == 32
+    assert patched["tools"]["code"]["delegate"]["auto_verify"] is False
+
+    ctx = ToolContext(request_id="t", owner="_eval", config={}, budget=None, work_root=root)
+    impl = eval_privacy.implementations()
+
+    # Todos shell checks are blocked and returned as IntegrityRefusal
+    for bad_todos in (
+        {"action": "verify", "id": 1},
+        {"action": "add", "title": "x", "check": "id"},
+        {"action": "add", "title": "x | check: id"},
+        {"action": "add", "items": [{"title": "x", "check": "id"}]},
+        {"action": "add", "requirements": ["[must] ok | check: id"]},
+    ):
+        res = p.guard("todos", impl["todos"](), bad_todos, ctx)
+        assert isinstance(res, eval_integrity.IntegrityRefusal)
+    assert p.guard("todos", impl["todos"](), {"action": "add", "title": "read paper"}, ctx) is None
+
+    # Explicit None/empty optional args on web.request & web.extract stay allowed
+    assert p.guard("web.request", impl["web.request"](),
+                   {"url": "https://example.org", "method": None, "headers": None, "body": ""}, ctx) is None
+    assert p.guard("web.extract", impl["web.extract"](),
+                   {"url": "https://example.org", "max_pages": None}, ctx) is None
+
+    # Untainted worker error does not taint; tainted error or outside-root fs path does
+    assert p.scratch_result("agent.spawn", ToolResult(status="error", result={"status": "budget_exceeded"}), ctx)
+    assert not p.scratch_result("agent.spawn", ToolResult(status="error", result={"private_tainted": True}), ctx)
+    assert not p.scratch_result("fs.read", ToolResult(status="ok", result={"path": "/etc/passwd"}), ctx)
+
+    # Active public research blocks RFC1918 LAN IPs and fs.read host skill fallback
+    skill_dir = tmp_path / "skills"
+    skill_dir.mkdir()
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("secret")
+    ctx_skill = ToolContext(request_id="t", owner="_eval",
+                            config={"skills": {"dir": str(skill_dir)}},
+                            budget=None, work_root=root)
+    state = eval_integrity.Integrity("bc-0001", privacy=p)
+    tok = eval_integrity.ACTIVE.set(state)
+    try:
+        assert _ip_blocked(ipaddress.ip_address("192.168.1.10")) is not None
+        assert _ip_blocked(ipaddress.ip_address("10.0.0.5")) is not None
+        with pytest.raises(PermissionError):
+            fs_resolve(ctx_skill, str(skill_md), must_exist=True, write=False)
+    finally:
+        eval_integrity.ACTIVE.reset(tok)
+
+    # _current_labels recognizes -public brain labels so benchmark UI doesn't hide them
+    labels = _current_labels({"models": {"presets": {"qwen4": {"alias": "local-orchestrator"}}}})
+    assert "qwen4public" in labels
+
+
+def test_auto_select_mixed_and_unverified(official, monkeypatch):
+    rt, _ = _runtime(_Registry([]), [])
+    other = replace(official, id="custom", tags=["bench"])
+    cases = [other, official]
+    selected = eval_privacy.select_cases(cases, rt, [None], None)
+    assert selected[0] is other and selected[1].public_digest
+    assert eval_runner.result_label(rt, selected[1], None) == eval_runner.brain_label(rt) + "-public"
+    edited = replace(official, turns=["changed"])
+    assert not eval_privacy.select_cases([edited], rt, [None], None)[0].public_digest
+    assert eval_privacy.select_cases(cases, rt, [None, {"guards_off": ["x"]}], None) == cases
+
+    def unavailable():
+        raise OSError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(eval_privacy, "_official_cases", unavailable)
+        assert eval_privacy.select_cases(cases, rt, [None], None) == cases
+        with pytest.raises(OSError):
+            eval_privacy.select_cases([official], rt, [None], True)

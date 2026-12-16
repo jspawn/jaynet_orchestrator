@@ -113,7 +113,8 @@ setup. The manual path:
    tune quick settings (nerd mode, theme, run preferences) to taste.
 
 Optional pieces: see step 0 — plus cloud API keys in the env file for
-`llm.call` escalation.
+`llm.call` escalation, strength-ranked cloud specialists, or `/imp` cloud
+brains in **All models** chats.
 
 ## Preparing llama.cpp
 

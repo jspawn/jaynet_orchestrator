@@ -4,7 +4,9 @@
 
 A plain-language map of what JayNet actually has, what each part is good at,
 how the pieces play together — and where they get in each other's way.
-Written against the v1.1.0 code and maintained through v1.65.2 (devbox
+Written against the v1.1.0 code and maintained through v1.69.0 (unified
+local+cloud specialist priority ranking, per-chat `Local only` / `All models`
+scope, BrowseComp isolated public-research evals, devbox
 containers with opt-in network & per-owner caches, strength routing with real
 swaps & warm GPU sidecar release, backend-typed presets including Saber MACaQ,
 brain overlays, Turn-1 pre-warm, smart recall + reranker gate, output-spec
@@ -21,18 +23,25 @@ descriptions.
 
 ## 1. What JayNet is
 
-JayNet is a **local-first LLM orchestrator**: one service on your machine, a
-web console in the browser, and an **agent loop** at the center. You talk to a
-small, fast "[brain](glossary.md#the-big-picture)" model (a
-low-active-parameter MoE) that is cheap to run locally; when a task needs
-muscle, the brain doesn't try harder — it **delegates**: to a dense
-[specialist](glossary.md#the-big-picture) coder on the second GPU, to
-sub-agents, or (approval-gated) to a cloud model.
+JayNet is a **local-first LLM orchestrator that flexes cleanly from 100%
+local-only to hybrid and full cloud integration**: one service on your machine,
+a web console in the browser, and an **agent loop** at the center. By default,
+chats start in **Local only** (zero cloud calls) talking to a fast local
+"[brain](glossary.md#the-big-picture)" model that delegates heavy work to local
+or adopted LAN [specialists](glossary.md#the-big-picture). Switch a chat to
+**All models** (`Alt+M`) and cloud models plug into the exact same harness: as
+strength-ranked specialists in one unified priority order alongside local
+presets, as explicit one-shot `llm.call` targets, or as the brain itself via
+`/imp` or the Brain selector.
 
 Four ideas run through everything:
 
-- **Local first, cloud by explicit choice.** Every tool that talks to a
-  remote LLM is confirmation-gated, and non-empty results from "private" tools
+- **Local only by default, cloud by explicit choice.** Every new or reopened
+  chat (and API call) defaults to **Local only** (`model_scope="local"`,
+  including adopted LAN presets). Switching to **All models** unlocks cloud
+  specialists and cloud brains while keeping the full cloud and privacy gates:
+  every tool that talks to a remote LLM is confirmation-gated, and non-empty
+  results from "private" tools
   (files, memory, graphs…; empty read-only lookups such as `fs.list`/`find`/
   `grep`, `memory.search`/`list`, `rag.search`, and `mcp.list` stay untainted,
   while taint propagates monotonically back from nested agents and local
@@ -66,8 +75,9 @@ for creating custom versions of all of them outside the git tree.
 prompt persuasion; small brains ignored it. Now it's machinery: a **routing
 nudge** before the user turn names the specialist to delegate to (and the
 **strength gate** rejects inline edits until the first `specialist.delegate`,
-with real auto-swaps behind it — live holder → swap a stopped tagged preset
-onto the slot → allround as last resort); the **stall ladder** escalates
+with real auto-swaps and unified priority behind it — exact-tag holders in
+catalog priority order (local live/swapped presets, plus strength-tagged cloud
+models in **All models** chats) → `allround` → preferred brain as last resort); the **stall ladder** escalates
 three one-shot directives on frozen turns (a `code.check`-only turn of
 fresh diagnostics — new args, new results — is neutral: it neither
 escalates nor resets), and a run that spins through the
@@ -401,7 +411,10 @@ Six ways to spend model cycles, each with a distinct job:
   read-only/general rather than coding/specialist swaps). Returns a `child_id`
   and accepts `resume_id` to continue the same bounded per-parent session with
   monotonic privacy taint propagation.
-- `specialist.delegate` — an opinionated wrapper over spawn: right model, right
+- `specialist.delegate` — an opinionated wrapper over spawn: right model (from
+  the unified priority order of local presets and — in **All models** chats —
+  strength-tagged cloud models, falling through to local routes if an
+  auto-routed cloud specialist is declined or unavailable), right
   toolset, one call (also returns `child_id` and accepts `resume_id`, reusing
   retained isolated git worktrees on follow-ups). The "thin front door" pattern shows up everywhere in
   JayNet and it's a real design smell when it's missing. The enforcement
@@ -426,10 +439,12 @@ Six ways to spend model cycles, each with a distinct job:
   readings — possible test-weakening (the guard's job) vs a legitimate
   task-required edit, with the exact remedy: re-issue the delegation with
   `allow_test_edits: ['…']`.
-- `llm.call` — one stateless shot at a cloud model (Kimi for hard tasks,
-  Qwen for cheap bulk, Gemini for second opinions, GLM for 1M context) —
+- `llm.call` — explicit one-shot escalation to a cloud model (Kimi for hard
+  tasks, Qwen for cheap bulk, Gemini for second opinions, GLM for 1M context) —
   and, with `images=[...]`, a multimodal call that defaults to the local
-  vision slot instead of the cloud.
+  vision slot instead of the cloud. Cloud models can also carry strength tags
+  for automatic `specialist.delegate`/`agent.spawn`/`agent.fanout` routing or
+  serve as the brain via `/imp` / Brain selector in **All models** chats.
 - `council.debate` — a panel of models argues across rounds (independent
   openings, then rebuttals), brain synthesizes. Runs the two GPUs in
   parallel; cloud panelists count against the run's cost ceiling.
@@ -453,7 +468,8 @@ Six ways to spend model cycles, each with a distinct job:
   history).
 - The **strength tags** tie this family together: registered in Admin →
   Models → Presets → Strengths (name → one-line meaning + optional child
-  temperature), carried by presets, rendered into the brain's system
+  temperature), carried by both local presets and cloud models and ranked
+  together in Admin → Models → Presets, rendered into the brain's system
   prompt per run, routed on mechanically — and measured by the eval
   strength matrix, so a tag's value is a number, not a hope.
 - **`llm_query` subcalls** — the RLM primitive ([Recursive Language
@@ -493,7 +509,12 @@ with `code.run` routed inside it; missing podman or image skips the
 case, never fails it. And cases no longer have to be home-grown: the
 `benchlab` plugin imports Terminal-Bench 4.1, BrowseComp and BFCL v4 tasks, graded by their
 own tests ([plugins.md](plugins.md) for the honesty note on
-JayNet-condition numbers). In Eval → Cases, case rows click-select for the
+JayNet-condition numbers). BrowseComp runs also offer an opt-in **Public
+research** checkbox in Eval → Cases and Benchmark: the server verifies each
+selected case against the official CSV hash, runs it in an empty isolated
+workspace with a restricted non-executable local toolset (no private
+namespaces, shell, browser, LAN fetches or cloud fallback), tags results with a
+`-public` suffix, and records privacy decisions in Results → Run history. In Eval → Cases, case rows click-select for the
 run bar and a confirmed **Run all** plays the whole library — the most
 expensive run, so it asks first; **Run delta** skips cases that passed their
 last 3 runs but spot-checks a random 10% of them (the routine-regression
@@ -654,9 +675,11 @@ These pairings are designed as systems, and it shows:
    source, don't copy it"). The `knowledge-brief` chain is the first
    cross-surface consumer: recall locally, then spend web tokens only on
    the gaps, with `[known]`/`[new]` provenance per bullet.
-4. **The privacy gate is one mechanism, applied everywhere.** Spawned
-   children, council panelists, chain steps, MCP results, verifiers — every
-   path that could leave the box goes through the same cloud gate. This is
+4. **The privacy and model-scope gates are one mechanism, applied everywhere.**
+   `Local only` / `All models` (`model_scope`) is the outer per-turn boundary,
+   and taint + confirmation sit inside it — spawned children, council
+   panelists, chain steps, slash commands, plugins, verifiers, and API runs all
+   go through the same cloud gate. This is
    the kind of consistency you only get when one loop owns it.
 5. **Continuity anchors.** Goal + note + todos are re-injected into context
    after compaction, so a long run keeps its spine while its fat gets
@@ -675,7 +698,8 @@ These pairings are designed as systems, and it shows:
    `j-space-floor`) guard the doctrine: plan-before-edit and run-the-tests
    on the long pass, honest escalation on the "quick" one.
 8. **The strengths loop is closed.** A tag is registered in Admin → Models →
-   Presets → Strengths (meaning + child temperature), carried by presets, rendered
+   Presets → Strengths (meaning + child temperature), carried by local presets
+   and cloud models alike, ranked in one priority list, rendered
    into the brain's prompt per run, routed on by `specialist.delegate`/
    `agent.spawn` — and MEASURED by the eval strength matrix. Registering a
    new specialist capability is a click, and its value comes back as a

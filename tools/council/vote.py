@@ -156,6 +156,7 @@ class CouncilVote(Tool):
                                          {"role": "user",
                                           "content": f"{question}\n\n"
                                                      f"[ballot {nonce}]"}]}
+                    cloud_gate.guard_model_request(ctx.config, body)
                     r = await client.post(f"{base}/v1/chat/completions",
                                           json=body,
                                           headers={"Authorization":

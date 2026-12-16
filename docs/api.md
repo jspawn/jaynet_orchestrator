@@ -43,7 +43,7 @@ calling `POST /api/account/logout-all` immediately revokes all personal API
 tokens for that account. `JAYNET_WEB_TOKEN` (server env) is a separate global
 *admin* bearer for server automation — never embed it in client apps.
 
-Errors: `401` missing/invalid token · `403` forbidden / cookie session required · `404` unknown run · `422` invalid body.
+Errors: `401` missing/invalid token · `403` forbidden / cookie session required · `404` unknown run · `409` conflict (e.g. cloud brain selected in `model_scope="local"`) · `422` invalid body.
 
 ## Endpoints
 
@@ -210,10 +210,11 @@ Same auth (session cookie or `Bearer jn_…`), same bodies as the unversioned
 aliases.
 
 - `POST /api/v1/runs` — start a plain agent run. Body mirrors `POST
-  /api/chat` (`message` required; `history`, `think`, `project_id`,
-  `conversation_id`, plus the advanced overrides). Slash commands are a
-  `/api/chat` feature — a `message` starting with `/` gets `422`. →
-  `{"run_id": "…", "v": 1}`
+  /api/chat` (`message` required; `history`, `think`, `model_scope` defaulting
+  to `"local"` or `"all"` for cloud access, `project_id`, `conversation_id`,
+  plus the advanced overrides; a cloud `/imp` brain in `"local"` returns `409`).
+  Slash commands are a `/api/chat` feature — a `message` starting with `/` gets
+  `422`. → `{"run_id": "…", "v": 1}`
 - `GET /api/v1/runs/{run_id}` — status from the trace store:
   `{"run_id", "v", "status", "started_at", "finished_at", "total_tokens",
   "cost_usd", "owner"}` (`status` may be `"unverified"` when final output

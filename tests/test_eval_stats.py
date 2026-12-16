@@ -24,12 +24,12 @@ _DAY = 86400
 def _rec(s: EvalStore, test_id: str, ts: float, passed: bool, *,
          score: float | None = 8.0, judge_model: str = "cloud-judge",
          cost: float = 0.01, elapsed: float = 1.0, status: str = "ok",
-         brain: str | None = None, benchmark: bool = False) -> dict:
+         brain: str | None = None, benchmark: bool = False, privacy_json=None) -> dict:
     row = s.record_result(test_id=test_id, passed=passed, score=score,
                           judge_notes="n", judge_model=judge_model,
                           cost_usd=cost, tokens=10, elapsed_s=elapsed,
                           status=status, run_ids=[], transcript=[], brain=brain,
-                          benchmark=benchmark)
+                          benchmark=benchmark, privacy_json=privacy_json)
     with s._lock, s._conn:
         s._conn.execute("UPDATE results SET ts=? WHERE id=?", (ts, row["id"]))
     return row
@@ -696,3 +696,21 @@ def test_resolution_time_uses_measured_valid_passes(tmp_path):
     assert cells["a"]["avg_resolution_s"] == 42
     assert cells["b"]["avg_resolution_s"] is None
     s.close()
+
+def test_privacy_counts_only_valid_runs_with_known_telemetry(tmp_path):
+    store = EvalStore(tmp_path / "eval.db")
+    try:
+        for raw in (None, "bad", "{}", '{"blocked_calls":false}', '{"blocked_calls":-1}'):
+            _rec(store, "old", _NOW, False, privacy_json=raw)
+        blocked = '{"blocked_calls":3}'
+        _rec(store, "a", _NOW, True, privacy_json=blocked)
+        _rec(store, "a", _NOW, False, privacy_json='{"blocked_calls":0,"restricted_calls":2}')
+        _rec(store, "b", _NOW, False, privacy_json=blocked, status="invalid")
+        _rec(store, "c", _NOW - _DAY, False, privacy_json=blocked)
+        _rec(store, "d", _NOW, False, privacy_json=blocked, brain="variant", benchmark=True)
+        assert store.privacy_stats(_NOW - 1) == {
+            "unknown": {"runs": 5, "passes": 0}, "interrupted": {"runs": 1, "passes": 1},
+            "clear": {"runs": 1, "passes": 0}}
+        assert store.privacy_stats(brain="variant")["interrupted"] == {"runs": 1, "passes": 0}
+    finally:
+        store.close()

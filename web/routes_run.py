@@ -298,6 +298,14 @@ def _check_brain_scope(config: dict, selected: str) -> None:
                                  "Select All models or switch to a local brain with /impstop.")
 
 
+def _format_imp_cloud_set(spec: dict, config: dict) -> str:
+    msg = imp_mod.format_set(spec)
+    if cloud_gate.local_only(config):
+        msg += ("\n\n*Note:* this chat is currently in **Local only** — "
+                "switch to **All models** (`Alt+M`) to use this cloud brain.")
+    return msg
+
+
 async def _chat_mode_overrides(req: ChatRequest, runtime,
                                chat_mode: ChatModeManager,
                                recall_query: str) -> tuple[str | None, dict]:
@@ -690,7 +698,7 @@ def register(app, s):
                 return imp_mod.format_cloud_warning(target, runtime.cost_table or {})
             spec = _spec(target, "cloud")
             users.set_brain_override(username, spec)
-            return imp_mod.format_set(spec)
+            return _format_imp_cloud_set(spec, runtime.config)
 
         await emit("run_start", {"message": command})
         await emit("tool_selection", {
@@ -961,8 +969,15 @@ def register(app, s):
         deps = SimpleNamespace(runtime=runtime, users=users, chats=chats,
                                launch=_launch_agent_run,
                                state_root=_state_root)
-        goal_tasks[username] = spawn_background(
-            goals_mod.supervise(deps, username), name=f"goal-{username}")
+        # Background goal supervisors outlive the triggering chat turn; clear
+        # any per-turn chat_scope so start, resume, and boot restore behave
+        # consistently and never silently spend on cloud specialists.
+        scope_token = cloud_gate.chat_scope.set("")
+        try:
+            goal_tasks[username] = spawn_background(
+                goals_mod.supervise(deps, username), name=f"goal-{username}")
+        finally:
+            cloud_gate.chat_scope.reset(scope_token)
 
     s.goal_kick = _goal_kick   # web/routes_procs.py resumes goals on startup
     # /api/v1 (web/routes_api_v1.py) launches through the same governed seam

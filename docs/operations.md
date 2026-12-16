@@ -40,6 +40,12 @@ successful brain fallback cannot silently hide a specialist backend/template err
 
 Small mechanics worth knowing:
 
+- **Model access (`Local only` / `All models`, `Alt+M`).** Both settings run
+  the full harness. Every reload, new chat, or reopened chat defaults to
+  **Local only** (zero cloud LLM calls; adopted LAN presets count as local;
+  web tools keep working). Switch to **All models** to enable cloud brains
+  (via `/imp` or the sidebar Brain selector) and strength-ranked cloud
+  specialists while keeping taint and approval checks active.
 - **Turn actions.** Every finished response gets a button row after it:
   **✎ edit** drops all later turns (with a confirm) and puts the prompt back
   in the composer; **↻ retry** appears on empty answers and re-fires the
@@ -138,6 +144,7 @@ sensitive text in a SQLite file.
 | model card red in Admin → Models → Servers | server crashed / OOM | its log tail in the Servers subtab; [llama-ops.md](llama-ops.md#when-a-server-misbehaves) |
 | run ends `budget_exceeded` | ceilings too tight for the task | raise per-run (CLI flags / quick settings) or per-user budget |
 | `PrivacyViolation` | cloud tool called on a tainted conversation | expected behavior — opt in with `share_private` or restructure |
+| `HTTP 409` / `Local only blocks…` | cloud brain selected via `/imp` or Brain selector while chat is in **Local only** | switch header toggle to **All models** (`Alt+M`), send `model_scope="all"`, or run `/impstop` |
 | tool missing from the registry | import error in a tool file | boot log: "Failed to import tools.…"; `orch --list-tools` |
 | cloud call 5xx | key invalid / rate-limited / model id drifted | `~/.config/jaynet.env`; litellm.yaml header warns ids drift |
 | slow first request after restart | KV cache cold | normal; warms after one query |

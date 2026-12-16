@@ -87,6 +87,10 @@ HF_TOKEN in the env file only for gated repos). Suggest per tier:
   on CPU (RAG helpers, cheap).
 - 24+ GB VRAM: add a specialist (e.g. a 27–32B coder GGUF) or a bigger
   MoE brain (Qwen3-30B-A3B preset ships as example).
+- Hybrid / cloud-backed (optional, zero extra VRAM): add cloud API keys to
+  ~/.config/jaynet.env and configure models + strength tags in Admin → Models →
+  Cloud, then drag them into priority order under Presets. Chats still default
+  to Local only until switched to All models (Alt+M).
 License-clean picks are listed in docs/models.md. Match my choice to the
 presets in Admin → Models → Presets (the catalog seeds into
 $JAYNET_DATA/presets.db on first boot — afterwards edit it in the UI, YAML

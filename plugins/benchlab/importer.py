@@ -842,15 +842,15 @@ def decrypt_browsecomp(ciphertext_b64: str, canary: str) -> str:
     return bytes(a ^ b for a, b in zip(raw, key, strict=True)).decode("utf-8")
 
 
-def fetch_browsecomp_rows(limit: int = BROWSECOMP_DEFAULT_LIMIT) -> list[dict]:
+def fetch_browsecomp_rows(limit: int | None = BROWSECOMP_DEFAULT_LIMIT) -> list[dict]:
     """Download OpenAI's BrowseComp CSV and return the first `limit` rows."""
     raw = _http_get(BROWSECOMP_CSV_URL, None, timeout=90).decode("utf-8", "replace")
     reader = csv.DictReader(io.StringIO(raw))
     rows: list[dict] = []
-    cap = max(1, int(limit))
+    cap = None if limit is None else max(1, int(limit))
     for row in reader:
         rows.append(dict(row))
-        if len(rows) >= cap:
+        if cap is not None and len(rows) >= cap:
             break
     return rows
 
@@ -885,7 +885,7 @@ def browsecomp_row_to_case(row: dict, index: int) -> dict:
     }
 
 
-def browsecomp_cases(limit: int = BROWSECOMP_DEFAULT_LIMIT
+def browsecomp_cases(limit: int | None = BROWSECOMP_DEFAULT_LIMIT
                      ) -> tuple[list[dict], list[dict]]:
     """Fetch + convert the first `limit` BrowseComp rows."""
     rows = fetch_browsecomp_rows(limit)
@@ -1023,7 +1023,7 @@ def bfcl_row_to_case(category: str, row: dict,
 
 
 def bfcl_cases(categories: list[str] | None = None,
-               limit: int = BFCL_DEFAULT_LIMIT
+               limit: int | None = BFCL_DEFAULT_LIMIT
                ) -> tuple[list[dict], list[dict]]:
     cases: list[dict] = []
     skipped: list[dict] = []
@@ -1033,7 +1033,8 @@ def bfcl_cases(categories: list[str] | None = None,
         except RuntimeError as e:
             skipped.append({"category": cat, "reason": str(e)})
             continue
-        for row in data["rows"][:max(1, int(limit))]:
+        cap = None if limit is None else max(1, int(limit))
+        for row in data["rows"][:cap]:
             try:
                 gt = None
                 if BFCL_CATEGORIES[cat]:
@@ -1045,6 +1046,72 @@ def bfcl_cases(categories: list[str] | None = None,
                 skipped.append({"id": str(row.get("id") or "?"),
                                 "reason": str(e)})
     return cases, skipped
+
+
+# BrowseComp has no official topic labels. Score distinct clues in the
+# question only. Keep group membership out of the signed eval case itself.
+_TOPIC_WORDS = {
+    "Sports": "cricket match tournament athlete football league stadium championship coach olympic soccer wicket rugby medal team",
+    "Games": "videogame gameplay console developer playstation nintendo xbox steam rpg",
+    "Music": "music musician singer song album composer band concert track orchestra soundtrack lyrics",
+    "Film and TV": "film movie actor actress episode television tv director cinema screenplay cast documentary",
+    "Books and media": "book author novel publisher journalist newspaper magazine writer poet poem memoir publication",
+    "Science and research": "research journal study dissertation thesis university professor scientific scholar species researcher academic paper phd",
+    "Places and travel": "city town village river park mountain airport distance kilometer mile island map street road monument location museum",
+    "History and politics": "history war battle king queen government military president election minister army empire historical political governor",
+    "Business and technology": "company business founder technology software product corporate ceo startup founded industry corporation brand acquisition",
+}
+_TOPIC_PATTERNS = {name: re.compile(r"\b(?:" + words.replace(" ", "|") + r")s?\b")
+                   for name, words in _TOPIC_WORDS.items()}
+
+
+def browsecomp_topic(question: str) -> str:
+    text = question.lower()
+    scores = {name: len(set(pattern.findall(text))) for name, pattern in _TOPIC_PATTERNS.items()}
+    if re.search(r"\bvideo[- ]games?\b", text):
+        scores["Games"] += 4
+    best = max(scores, key=scores.__getitem__)
+    return best if scores[best] else "Other"
+
+
+def validate_limits(args: dict) -> None:
+    overrides = args.get("category_limits", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("category_limits must be an object")
+    if any(type(args[k]) is not int or args[k] < 1 for k in ("limit", "per_category") if k in args):
+        raise ValueError("Limits must be positive integers")
+    if overrides and "per_category" not in args:
+        raise ValueError("Set per_category before overriding category limits")
+    if any(type(v) is not int or v < 0 for v in overrides.values()):
+        raise ValueError("Category limits must be non-negative integers")
+
+
+def select_cases(rows: list, args: dict, out_dir: Path) -> tuple[list, dict]:
+    """Apply caps in source order. Preview and import use the same selection."""
+    validate_limits(args)
+    per = args.get("per_category")
+    total = args.get("limit")
+    overrides = args.get("category_limits", {})
+    installed = {f.stem for f in out_dir.glob("*.yaml")}
+    selected: list = []
+    groups: dict[str, dict] = {}
+    for category, cid, item in rows:
+        cap = overrides.get(category, per)
+        group = groups.setdefault(category, {"name": category, "available": 0,
+                                             "selected": 0, "existing": 0})
+        group["available"] += 1
+        if ((cap is not None and group["selected"] >= cap)
+                or (total is not None and len(selected) >= total)):
+            continue
+        group["selected"] += 1
+        group["existing"] += int(cid in installed)
+        selected.append(item)
+    if overrides.keys() - groups.keys():
+        raise ValueError("Unknown category. Refresh the preview.")
+    existing = sum(g["existing"] for g in groups.values())
+    return selected, {"available": len(rows), "selected": len(selected),
+                      "new": len(selected) - existing, "existing": existing,
+                      "categories": [groups[k] for k in sorted(groups)]}
 
 
 # ---- writing & legacy cleanup -------------------------------------------------

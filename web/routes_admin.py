@@ -480,6 +480,8 @@ def register(app, s):
     # than no row. They stay editable in config/runtime.yaml.
     _CONFIG_EDITOR_HIDDEN = (
         "models.presets",      # + models.presets_db (prefix match)
+        "models.cloud",        # edited in Admin → Models → Cloud
+        "models.routing_order",  # owned by presets.db (Admin → Models → Presets)
         "models.gpu",          # gpus + gpu_info
         "models.binaries",
         "models.boot",

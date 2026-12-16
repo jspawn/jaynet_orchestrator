@@ -118,7 +118,9 @@ def _current_labels(config: dict) -> list[str]:
     for key, p in ((config.get("models") or {}).get("presets") or {}).items():
         for v in (key, p.get("alias"), p.get("served_id")):
             if v:
-                out.add(str(v).strip().replace("-", "").replace("_", "").lower())
+                norm = str(v).strip().replace("-", "").replace("_", "").lower()
+                out.add(norm)
+                out.add(norm + "public")
     return sorted(out)
 
 
@@ -531,6 +533,7 @@ def register(app, s):
                    "brain": ",".join(brains) if brains else None,
                    "brains": brains or [],
                    "kpis": store.kpis(since, brain=brains),
+                   "privacy": store.privacy_stats(since, brain=brains),
                    "overview": store.overview(since, brain=brains),
                    "per_case": store.per_case_stats(since, brain=brains),
                    "series": store.series(since, brain=brains),
@@ -791,15 +794,8 @@ def register(app, s):
         return keep
 
     def _resolve_cases(case_id: str, tag: str, all_: bool = False,
-                       ids: list[str] | None = None,
-                       skip_stable: bool = False) -> list:
-        """id runs one case, ids an explicit multi-selection, tag every case
-        carrying it, all the whole library — exactly one of the four. Bulk
-        selectors (tag/all) skip admin-disabled cases; an explicit id/ids
-        selection runs even a disabled case (it was asked for by name).
-        skip_stable (bulk only) is delta mode: stable cases are dropped
-        except a random 10% spot-check sample. Explicit selections and
-        scheduled suites always run everything they named."""
+                       ids: list[str] | None = None) -> list:
+        """Bulk selectors skip disabled cases. Explicit selections always run."""
         ids = [i.strip() for i in (ids or []) if i and i.strip()]
         if sum([bool(case_id), bool(tag), bool(all_), bool(ids)]) != 1:
             raise HTTPException(status_code=400,
@@ -825,26 +821,19 @@ def register(app, s):
         store = _store()
         try:
             disabled = store.disabled_cases()
-            stable = (store.stable_passes(brain=eval_runner.brain_label(runtime))
-                      if skip_stable else set())
         finally:
             store.close()
         if all_:
             cases = [c for c in load_cases() if c.id not in disabled]
-            if skip_stable:
-                cases = _delta_pick(cases, stable)
             if not cases:
                 raise HTTPException(status_code=404,
                                     detail="no enabled eval cases to run")
             return cases
         cases = [c for c in load_cases()
                  if tag in c.tags and c.id not in disabled]
-        if skip_stable:
-            cases = _delta_pick(cases, stable)
         if not cases:
             raise HTTPException(status_code=404,
-                                detail=f"no enabled eval cases tagged '{tag}'"
-                                       + (" to run" if stable else ""))
+                                detail=f"no enabled eval cases tagged '{tag}'")
         return cases
 
     async def _acquire_suite_lock():
@@ -884,33 +873,41 @@ def register(app, s):
         finally:
             _release_suite_lock()
 
-    async def _public_cases(cases, variants):
-        if _RUN_LOCK.locked():
-            raise HTTPException(status_code=409, detail="An eval suite is already running")
+    async def _prepare_cases(cases, variants, mode=None, delta=False):
         try:
-            approved = await asyncio.to_thread(eval_privacy.approve, cases)
-            for variant in variants:
-                eval_privacy.validate(approved[0], runtime, variant)
-            return approved
+            selected = await asyncio.to_thread(eval_privacy.select_cases, cases, runtime, variants, mode)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Could not verify the public BrowseComp dataset") from exc
+        if not delta:
+            return selected
+        labels = {c.id: eval_runner.result_label(runtime, c, None) for c in selected}
+        store = _store()
+        try:
+            stable = {label: store.stable_passes(brain=label) for label in set(labels.values())}
+        finally:
+            store.close()
+        return _delta_pick(selected, {cid for cid, label in labels.items() if cid in stable[label]})
+
+    def _research_counts(cases):
+        total = sum("browsecomp" in c.tags for c in cases)
+        return ({"browsecomp": total, "public_cases": sum(bool(c.public_digest) for c in cases)}
+                if total else {})
 
     @app.post("/api/admin/evals/run")
     async def eval_run(req: EvalRunRequest):
         cases = _resolve_cases((req.id or "").strip(), (req.tag or "").strip(),
-                               bool(req.all), ids=req.ids,
-                               skip_stable=bool(req.skip_stable))
-        if req.public_research:
-            cases = await _public_cases(cases, [None])
+                               bool(req.all), ids=req.ids)
         await _acquire_suite_lock()
         try:
+            cases = await _prepare_cases(cases, [None], req.public_research,
+                                         req.skip_stable and (req.all or bool((req.tag or "").strip())))
             spawn_background(_suite_job(cases), name="eval-suite")
-        except Exception:
-            _RUN_LOCK.release()
+        except BaseException:
+            _release_suite_lock()
             raise
-        return {"started": True, "cases": len(cases)}
+        return {"started": True, "cases": len(cases), **_research_counts(cases)}
 
     # ---- scheduled-suite ticker (the endpoints live above /{case_id}) ----
     async def _eval_sched_tick() -> None:
@@ -940,13 +937,14 @@ def register(app, s):
             await _RUN_LOCK.acquire()     # uncontested: completes inline
             try:
                 _SUITE_STATE["cancelling"] = False
+                cases = await _prepare_cases(cases, [None])
                 store = _store()
                 try:
                     store.mark_schedule_fired(entry["id"])
                 finally:
                     store.close()
                 spawn_background(_suite_job(cases), name="eval-suite")
-            except Exception:
+            except BaseException:
                 _release_suite_lock()
                 raise
 
@@ -1017,9 +1015,12 @@ def register(app, s):
                                 detail=f"{total} runs requested — cap is "
                                        f"{_BM_MAX_TOTAL_RUNS}; trim cases, "
                                        "variants or reps")
-        if req.public_research:
-            cases = await _public_cases(cases, variants)
         await _acquire_suite_lock()
+        try:
+            cases = await _prepare_cases(cases, variants, req.public_research)
+        except BaseException:
+            _release_suite_lock()
+            raise
 
         async def _job():
             _SUITE_STATE.update(running=True, current=cases[0].id, last=None)
@@ -1083,7 +1084,7 @@ def register(app, s):
             _RUN_LOCK.release()
             raise
         return {"started": True, "cases": len(cases),
-                "variants": len(variants), "runs": total}
+                "variants": len(variants), "runs": total, **_research_counts(cases)}
 
     # ---- proposals inbox (gated improvement loop) ----
     _TWEAK_CAP = 5            # accepted tweak bullets per artifact, then consolidate

@@ -119,7 +119,7 @@ The tables below highlight the anchor suites by subsystem (not every single
 |---|---|
 | `test_preset_store.py` · `test_cloud_store.py` | preset catalog DB (+ JAYNET_HOME-relative seed paths, endpoint URLs, backend/caps); cloud catalog + keyless-proxy render |
 | `test_model_alias.py` | alias resolution and cross-config consistency (litellm ↔ runtime ↔ costs) |
-| `test_model_catalog.py` · `test_specialist_strengths.py` | model.list/model.use on local + adopted endpoints (multi-model matching, auth reporting); strengths & priors in the system prompt |
+| `test_model_catalog.py` · `test_specialist_strengths.py` · `test_cloud_strengths.py` | model.list/model.use on local + adopted endpoints (multi-model matching, auth reporting); strengths & priors in the system prompt; unified local+cloud specialist priority, `Local only`/`All models` scope enforcement, and cloud-to-local fallback |
 | `test_llm_call_coverage.py` · `test_spawn.py` | llm.call shaping; SpawnService & agent.spawn model/strength resolution |
 | `test_serve_lifecycle.py` · `test_process_manager.py` | serve.start/stop, path confinement, GPU releasers, boot posture; process manager lifecycle & MTP stats parsing |
 | `test_pid_reuse_guards.py` | job.cancel/serve.stop verify process identity and kill surviving process-group grandchildren |

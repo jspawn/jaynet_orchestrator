@@ -48,16 +48,20 @@ def route_request(user_message, config):
     s = client.settings(config if isinstance(config, dict) else {})
     if not s["route"]:
         return None
-    if s["backend"] == "openrouter" and not s["allow_cloud_route"]:
-        # Cloud routing sends EVERY request's text off-box at run start,
-        # before taint/approval can exist — explicit opt-in only, otherwise
-        # fall through to the keyword router (logged once per process).
-        if not getattr(route_request, "_cloud_warned", False):
-            route_request._cloud_warned = True
-            log.warning("jev route_request: openrouter backend refused "
-                        "(plugins.jev.allow_cloud_route is not true) — "
-                        "keyword routing continues")
-        return None
+    if s["backend"] == "openrouter":
+        from runtime import cloud_gate
+        if cloud_gate.local_only(config if isinstance(config, dict) else {}):
+            return None
+        if not s["allow_cloud_route"]:
+            # Cloud routing sends EVERY request's text off-box at run start,
+            # before taint/approval can exist — explicit opt-in only, otherwise
+            # fall through to the keyword router (logged once per process).
+            if not getattr(route_request, "_cloud_warned", False):
+                route_request._cloud_warned = True
+                log.warning("jev route_request: openrouter backend refused "
+                            "(plugins.jev.allow_cloud_route is not true) — "
+                            "keyword routing continues")
+            return None
     msg = (user_message or "").strip()
     if not msg:
         return None

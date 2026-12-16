@@ -66,6 +66,11 @@ async def _one(client: httpx.AsyncClient, model_in: str, messages: list[dict],
         body["max_tokens"] = max_tokens
     if want_json:
         body["response_format"] = {"type": "json_object"}
+    try:
+        cloud_gate.guard_model_request(ctx.config, body)
+    except ValueError as e:
+        return {"model": model_in, "model_name": model_name, "status": "error",
+                "error": str(e), "latency_ms": 0}
     headers = {"Authorization": "Bearer " + os.environ.get("LITELLM_MASTER_KEY", "")}
     start = time.monotonic()
     try:

@@ -318,6 +318,12 @@ async def _default_review_call(config: dict, alias: str,
             "messages": messages, "temperature": 0.0,
             "max_tokens": _REVIEW_MAX_TOKENS,
             "response_format": {"type": "json_object"}}
+    from runtime.cloud_gate import guard_model_request
+    try:
+        guard_model_request(config, body)
+    except ValueError as e:
+        return {"status": "error", "content": "", "served_model": "",
+                "error": str(e)}
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             r = await client.post(f"{base}/v1/chat/completions",
@@ -413,17 +419,19 @@ async def review_delegation(task: str, answer: str, evidence: dict,
     import time as _time
     call = call or _default_review_call
     from runtime import cloud_gate
-    if cloud_gate.local_only(config) or (private_taint and not share_private):
+    is_local_only = cloud_gate.local_only(config)
+    if is_local_only or (private_taint and not share_private):
+        reason = "local-only scope" if is_local_only else "privacy-tainted run"
         local = [a for a in aliases if cloud_gate.is_local_alias(a, config)]
         if len(local) < len(list(aliases)):
             logging.getLogger(__name__).info(
-                "delegation review: cloud aliases dropped for a "
-                "privacy-tainted run (%s kept)", local or "none")
+                "delegation review: cloud aliases dropped for %s (%s kept)",
+                reason, local or "none")
         aliases = local
         if not aliases:
             logging.getLogger(__name__).warning(
-                "delegation review skipped: no local alias available for a "
-                "privacy-tainted run")
+                "delegation review skipped: no local alias available for %s",
+                reason)
             return None
     ev_lines = []
     if evidence.get("verify_command"):

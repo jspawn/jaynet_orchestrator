@@ -18,8 +18,10 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   `local-orchestrator` alias and the `scripts/orch` CLI.
 - **Brain** — the model driving the reasoning loop (default alias
   `local-orchestrator`). Swap it via presets or `/imp`.
-- **Specialist** — a second model the brain loads for a task class (coding,
-  research, security) and hands back from. Up to three boot slots.
+- **Specialist** — a model the brain delegates a task class to (coding,
+  research, security): a local preset (up to three boot slots, or swapped on
+  demand), an adopted LAN preset, or — in **All models** chats — a
+  strength-tagged cloud model ranked in the same priority list.
 - **Alias** — the LiteLLM model name everything references
   (`local-orchestrator`, `local-specialist`, `glm-5.2`, …), never a file path.
 
@@ -40,8 +42,9 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   `audio.transcribe` tool and the chat composer's mic button
   ([models.md](models.md#vision-stt-helpers)).
 - **Remote preset** — an already-running OpenAI-compatible server (llama.cpp,
-  vLLM, Ollama, radiance) on another LAN box, treated like a local preset but
-  never launched/stopped by JayNet — probe only.
+  vLLM, Ollama, radiance) on another LAN box, treated like a local preset
+  (including inside **Local only** chats) but never launched/stopped by JayNet
+  — probe only.
 - **Backend-typed preset** — a local preset whose registered binary has type
   `vllm`, `radiance` or `saber` (default `llama`); JayNet launches it itself,
   with `runtime/launch_argv.py` translating the shared conf keys. GPU-only
@@ -54,8 +57,11 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   matched against what the preset claims to serve.
 - **Quant** — the GGUF compression level (`Q4_K_M`, `IQ4_XS`, …): smaller =
   faster + dumber.
-- **Cloud model** — an external provider alias; approval-gated and blocked by
-  taint (below).
+- **Cloud model** — an external provider alias configured in Admin → Models →
+  Cloud; can carry strength tags for automatic delegation in **All models**
+  chats (ranked alongside local presets under Presets), answer explicit
+  `llm.call` escalation, or serve as the brain via `/imp` / Brain selector.
+  Always gated by model scope, approval, and taint (below).
 
 ## Agent runtime
 
@@ -84,8 +90,10 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
   smoke test.
 - **Smoke test** — a bare `test` as the very first message: answered by a
   model-endpoint liveness probe, not an agent run.
-- **`/imp` (impersonate)** — user-bound temporary brain override (any running
-  local or configured cloud model); `/impstop` switches back.
+- **`/imp` (impersonate)** — user-bound temporary brain override (any local
+  preset or configured cloud model); `/impstop` switches back. Sending turns
+  with a cloud brain requires **All models** (`model_scope="all"`), otherwise
+  the request returns HTTP `409`.
 - **Goal (`/goal`)** — a user-bound objective pursued one turn per run until
   its done-criterion holds.
 - **Loop (`/loop`)** — the fresh-context sibling of `/goal` (the "Ralph"
@@ -201,6 +209,12 @@ and only exist when it's enabled ([plugins.md](plugins.md)).
 
 ## Privacy & safety
 
+- **Model scope (`Local only` / `All models`)** — per-chat header toggle
+  (`Alt+M`, API `model_scope="local"|"all"`). Both run the full harness; every
+  new or reopened chat defaults to **Local only** (zero cloud LLM calls;
+  adopted LAN presets count as local; web tools stay available), while **All
+  models** enables cloud brains and strength-ranked cloud specialists under
+  the existing taint and approval gates.
 - **Taint** — non-empty output of a private tool marks the conversation (empty
   read-only lookups stay untainted; taint propagates monotonically back from
   nested sub-agents and local workspace image analysis); while tainted, nothing

@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,10 @@ from typing import Any
 from . import cloud_gate, eval_privacy
 
 log = logging.getLogger(__name__)
+# Single-batch cloud approval for agent.fanout so N parallel workers on the
+# same cloud model prompt once instead of opening N concurrent modals.
+_BATCH_CLOUD_GRANT: ContextVar[dict | None] = ContextVar(
+    "spawn_batch_cloud_grant", default=None)
 
 
 def _child_budget(req: dict | None, db: dict | None, default_sub_iterations: int,
@@ -404,8 +410,10 @@ class SpawnService:
                     resume_id: str | None = None) -> dict:
         from runtime.preset_store import alias_allowed
         policy = eval_privacy.current()
-        if policy and (verify or resume_id or (work_root_path and Path(work_root_path) != policy.root)
-                       or (model and not cloud_gate.is_local_alias(model, self.run_config))):
+        eff_model = model or getattr(self.runtime, "model", None)
+        if policy and (verify or resume_id
+                       or (work_root_path and Path(work_root_path).resolve() != policy.root)
+                       or not cloud_gate.is_local_alias(eff_model, self.run_config)):
             return {"status": "error", "answer": "",
                     "error": "Public research requires fresh local workers without commands"}
         resumed_cid, sess, sess_err = self._lookup_session(resume_id)
@@ -417,6 +425,8 @@ class SpawnService:
             work_root_path=work_root_path, base_system=base_system,
             vision=vision, tool_expansion=tool_expansion,
             tool_ceiling=tool_ceiling)
+        if refusal := cloud_gate.local_only_refusal(model, self.run_config):
+            return {"status": "error", "answer": "", "error": refusal}
         if model and not alias_allowed(self.run_config, model):
             return {"status": "error", "answer": "",
                     "error": f"model '{model}' is not in this run's allowed_presets"}
@@ -439,31 +449,10 @@ class SpawnService:
         child_ask = (_NestedAsk(self.ask_provider, emit, self.run_id)
                      if self.ask_provider is not None else None)
         child_share = _narrow_share_private(self.share_private, share_private)
-        gate = cloud_gate.spawn_gate(model, self.run_config,
-                                     private_taint=bool(rs.private_taint or (sess and sess.get("private_tainted"))),
-                                     share_private=child_share)
-        if gate:
-            gate_args = {"task": task[:500], "model": model,
-                         "name": name or "sub-agent"}
-            if gate == "privacy":
-                ok = await self.runtime._confirm_privacy(
-                    "agent.spawn", gate_args, self.run_id, emit,
-                    self.confirm_provider, config=self.run_config)
-                if not ok:
-                    return {"status": "error", "answer": "",
-                            "error": f"blocked by privacy: the conversation contains "
-                                     f"private tool results and spawning a sub-agent "
-                                     f"on cloud model '{model}' was not approved. Use "
-                                     f"a local model instead, or ask the user to "
-                                     f"enable 'share with cloud' for this run."}
-            else:
-                ok = await self.runtime._confirm(
-                    "agent.spawn", gate_args, self.run_id, self.auto_confirm,
-                    emit, self.confirm_provider, config=self.run_config)
-                if not ok:
-                    return {"status": "error", "answer": "",
-                            "error": f"declined: human did not approve spawning a "
-                                     f"sub-agent on cloud model '{model}'"}
+        gate_err = await self._check_cloud_gate(
+            model, task, name, child_share, sess, emit)
+        if gate_err is not None:
+            return gate_err
         _child_wr, wr_err = self._resolve_child_work_root(work_root_path)
         if wr_err is not None:
             return wr_err
@@ -596,3 +585,82 @@ class SpawnService:
         if cur is not None and cur.cancelling() > 0:
             raise asyncio.CancelledError
         return child
+
+    async def _check_cloud_gate(self, model: str | None, task: str,
+                                name: str | None, child_share: bool,
+                                sess: dict | None, emit) -> dict | None:
+        tainted = bool(self.rs.private_taint or (sess and sess.get("private_tainted")))
+        gate = cloud_gate.spawn_gate(model, self.run_config,
+                                     private_taint=tainted,
+                                     share_private=child_share)
+        if not gate:
+            return None
+        grant = _BATCH_CLOUD_GRANT.get()
+        if (grant and grant.get("svc") is self and grant.get("model") == model
+                and grant.get("remaining", 0) > 0
+                and (not tainted or grant.get("privacy_ok"))):
+            grant["remaining"] -= 1
+            return None
+        gate_args = {"task": task[:500], "model": model,
+                     "name": name or "sub-agent"}
+        if gate == "privacy":
+            ok = await self.runtime._confirm_privacy(
+                "agent.spawn", gate_args, self.run_id, emit,
+                self.confirm_provider, config=self.run_config)
+            if not ok:
+                return {"status": "error", "answer": "",
+                        "error": f"blocked by privacy: the conversation contains "
+                                 f"private tool results and spawning a sub-agent "
+                                 f"on cloud model '{model}' was not approved. Use "
+                                 f"a local model instead, or ask the user to "
+                                 f"enable 'share with cloud' for this run."}
+            return None
+        ok = await self.runtime._confirm(
+            "agent.spawn", gate_args, self.run_id, self.auto_confirm,
+            emit, self.confirm_provider, config=self.run_config)
+        if not ok:
+            return {"status": "error", "answer": "",
+                    "error": f"declined: human did not approve spawning a "
+                             f"sub-agent on cloud model '{model}'"}
+        return None
+
+    @asynccontextmanager
+    async def cloud_batch_approval(self, model: str, count: int,
+                                   task_preview: str):
+        """Approve a parallel fan-out batch on one cloud model with a single
+        prompt instead of N concurrent modals. Yields None if approved/not
+        needed, or an error string if declined/blocked."""
+        tainted = bool(self.rs.private_taint)
+        gate = cloud_gate.spawn_gate(model, self.run_config,
+                                     private_taint=tainted,
+                                     share_private=self.share_private)
+        if not gate:
+            yield None
+            return
+        gate_args = {"task": task_preview[:500], "model": model,
+                     "name": f"fanout ({count} workers)"}
+        if gate == "privacy":
+            ok = await self.runtime._confirm_privacy(
+                "agent.fanout", gate_args, self.run_id, self.emit,
+                self.confirm_provider, config=self.run_config)
+            if not ok:
+                yield (f"blocked by privacy: the conversation contains private "
+                       f"tool results and spawning {count} workers on cloud "
+                       f"model '{model}' was not approved.")
+                return
+        else:
+            ok = await self.runtime._confirm(
+                "agent.fanout", gate_args, self.run_id, self.auto_confirm,
+                self.emit, self.confirm_provider, config=self.run_config)
+            if not ok:
+                yield (f"declined: human did not approve spawning {count} "
+                       f"workers on cloud model '{model}'")
+                return
+        token = _BATCH_CLOUD_GRANT.set({
+            "svc": self, "model": model, "remaining": count,
+            "privacy_ok": gate == "privacy",
+        })
+        try:
+            yield None
+        finally:
+            _BATCH_CLOUD_GRANT.reset(token)

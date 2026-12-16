@@ -722,6 +722,7 @@ class SpecialistDelegate(Tool):
             raise
         try:
             await self._spawn_child(run)
+            await self._maybe_fallback_from_cloud(run)
             from runtime.tool_base import cutoff_child_answer
             run.answer, run.cutoff_hint = cutoff_child_answer(run.child)
             await self._rerun_authored_check(run)
@@ -784,7 +785,8 @@ class SpecialistDelegate(Tool):
                               "target": target})
         return plans
 
-    async def _route_model(self, run: _DelegateRun) -> ToolResult | None:
+    async def _route_model(self, run: _DelegateRun, *,
+                           exclude_presets: set[str] | None = None) -> ToolResult | None:
         """Try strength candidates in catalog order, then the preferred brain."""
         model = run.model
         if model is None:
@@ -797,8 +799,10 @@ class SpecialistDelegate(Tool):
             )
             plans = await self._route_plans(run)
             failures = []
-            failed_presets = set()
+            failed_presets = set(exclude_presets or ())
             for plan in plans:
+                if plan.get("preset") in failed_presets:
+                    continue
                 if plan.get("mode") != "swap":
                     if plan.get("mode") == "cloud":
                         model, run.routed = plan["alias"], True
@@ -1182,6 +1186,31 @@ class SpecialistDelegate(Tool):
             upd = _spawn_session_fn(run.ctx, "update_session_meta")
             if upd is not None:
                 upd(run.child["child_id"], worktree=dict(run.wt))
+
+    async def _maybe_fallback_from_cloud(self, run: _DelegateRun) -> None:
+        """When an auto-routed cloud specialist is denied/blocked or errors
+        before modifying files, fall through to the next priority route."""
+        if (run.child.get("status") == "ok"
+                or not run.route_preset.startswith("cloud:")
+                or run.args.get("model") or run.cfg.get("model")
+                or run.child.get("files_changed")
+                or run.wt_reused):
+            return
+        failed_cloud = run.route_preset
+        failed_err = run.child.get("error") or run.child.get("status")
+        prev_model, prev_child = run.model, run.child
+        run.model, run.routed, run.route_preset = None, False, ""
+        run.fallback_aliases = []
+        route_err = await self._route_model(run, exclude_presets={failed_cloud})
+        if route_err is not None or not run.model or run.model == prev_model:
+            run.model, run.child, run.route_preset = prev_model, prev_child, failed_cloud
+            run.routed = True
+            return
+        await _progress(run.ctx,
+                        f"cloud specialist '{failed_cloud[6:]}' unavailable "
+                        f"({failed_err}) — falling back to {run.model}",
+                        ok=False)
+        await self._spawn_child(run)
 
     async def _rerun_authored_check(self, run: _DelegateRun) -> None:
         """Phase — mechanically re-run the specialist's authored `CHECK:

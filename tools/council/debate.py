@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextvars import ContextVar
 
 import httpx
 
 from runtime import cloud_gate
 from runtime.tool_base import Tool, ToolContext, ToolResult
+
+_CALL_CFG: ContextVar[dict | None] = ContextVar("council_debate_cfg", default=None)
 
 
 def _ccfg(ctx: ToolContext) -> dict:
@@ -75,6 +78,8 @@ async def _call(client, base, key, model, system, user, max_tokens) -> tuple[str
     body = {"model": model, "max_tokens": max_tokens, "temperature": 0.7,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
+    if (cfg := _CALL_CFG.get()) is not None:
+        cloud_gate.guard_model_request(cfg, body)
     r = await client.post(f"{base}/v1/chat/completions", json=body,
                           headers={"Authorization": "Bearer " + key})
     r.raise_for_status()
@@ -201,43 +206,47 @@ class CouncilDebate(Tool):
         latest = [""] * len(panel)          # each panelist's most recent position
         transcript: list[list[dict]] = []   # per round: [{panelist, position}]
 
-        async with httpx.AsyncClient(timeout=180) as client:
-            for rnd in range(rounds):
-                async def one(i):
-                    p = panel[i]
-                    # Direct /council.debate renders the result to the user;
-                    # compact panel text only inside an agent-loop handoff.
-                    panel_cfg = (ctx.config if getattr(ctx, "spawn", None) is not None
-                                 else {})
-                    sysmsg = _panelist_system(p.get("persona"), panel_cfg)
-                    if rnd == 0:
-                        user = _opening_user(topic)
-                    else:
-                        others = "\n\n".join(f"[{labels[j]}]: {latest[j]}"
-                                             for j in range(len(panel)) if j != i)
-                        user = _rebuttal_user(topic, others)
-                    try:
-                        text, usage = await _call(client, base, key, p["model"],
-                                                  sysmsg, user, max_tokens)
-                        _charge(ctx, p["model"], usage)
-                        return text
-                    except Exception as e:
-                        return f"(panelist error: {type(e).__name__})"
-                results = await asyncio.gather(*[one(i) for i in range(len(panel))])
-                latest = list(results)
-                transcript.append([{"panelist": labels[i], "position": results[i]}
-                                   for i in range(len(panel))])
+        cfg_tok = _CALL_CFG.set(ctx.config)
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                for rnd in range(rounds):
+                    async def one(i):
+                        p = panel[i]
+                        # Direct /council.debate renders the result to the user;
+                        # compact panel text only inside an agent-loop handoff.
+                        panel_cfg = (ctx.config if getattr(ctx, "spawn", None) is not None
+                                     else {})
+                        sysmsg = _panelist_system(p.get("persona"), panel_cfg)
+                        if rnd == 0:
+                            user = _opening_user(topic)
+                        else:
+                            others = "\n\n".join(f"[{labels[j]}]: {latest[j]}"
+                                                 for j in range(len(panel)) if j != i)
+                            user = _rebuttal_user(topic, others)
+                        try:
+                            text, usage = await _call(client, base, key, p["model"],
+                                                      sysmsg, user, max_tokens)
+                            _charge(ctx, p["model"], usage)
+                            return text
+                        except Exception as e:
+                            return f"(panelist error: {type(e).__name__})"
+                    results = await asyncio.gather(*[one(i) for i in range(len(panel))])
+                    latest = list(results)
+                    transcript.append([{"panelist": labels[i], "position": results[i]}
+                                       for i in range(len(panel))])
 
-            # brain synthesis over the final positions
-            finals = list(zip(labels, latest))
-            try:
-                summary, usage = await _call(client, base, key, synth,
-                                             "You are the neutral chair synthesizing a panel "
-                                             "deliberation. Be structured and decisive.",
-                                             _synth_user(topic, finals), max(max_tokens, 1200))
-                _charge(ctx, synth, usage)
-            except Exception as e:
-                summary = f"(synthesis failed: {type(e).__name__}: {e})"
+                # brain synthesis over the final positions
+                finals = list(zip(labels, latest))
+                try:
+                    summary, usage = await _call(client, base, key, synth,
+                                                 "You are the neutral chair synthesizing a panel "
+                                                 "deliberation. Be structured and decisive.",
+                                                 _synth_user(topic, finals), max(max_tokens, 1200))
+                    _charge(ctx, synth, usage)
+                except Exception as e:
+                    summary = f"(synthesis failed: {type(e).__name__}: {e})"
+        finally:
+            _CALL_CFG.reset(cfg_tok)
 
         return ToolResult(status="ok", tool_name=self.name, result={
             "topic": topic,

@@ -225,6 +225,17 @@ def _format_trajectory(entries: list[str]) -> str:
 
 
 
+def _deep_merge_dict(base: dict, patch: dict) -> dict:
+    import copy
+    out = copy.deepcopy(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge_dict(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
 def _patch_tools_config(config: dict, patch: dict | None) -> dict:
     """Per-run overrides for the `tools:` config section (run_overrides
     "tools_patch": {<namespace>: {<key>: <value>}}). Copies the tools section
@@ -232,14 +243,11 @@ def _patch_tools_config(config: dict, patch: dict | None) -> dict:
     never mutated. Used by the eval harness to redirect persistent stores."""
     if not patch:
         return config
-    import copy
     cfg = dict(config)
     tools = dict(config.get("tools") or {})
     for ns, kv in patch.items():
         if isinstance(kv, dict):
-            merged = copy.deepcopy(tools.get(ns) or {})
-            merged.update(kv)
-            tools[ns] = merged
+            tools[ns] = _deep_merge_dict(tools.get(ns) or {}, kv)
     cfg["tools"] = tools
     return cfg
 
@@ -358,6 +366,13 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=
                         "error": f"work_root_path {cand} is outside the "
                                  "caller's roots — refused"}
             child_wr = str(cand)
+        # Block disallowed / local-only cloud models BEFORE prompting for approval.
+        from runtime.preset_store import alias_allowed
+        if refusal := cloud_gate.local_only_refusal(model, runtime.config):
+            return {"status": "error", "answer": "", "error": refusal}
+        if model and not alias_allowed(runtime.config, model):
+            return {"status": "error", "answer": "",
+                    "error": f"model alias '{model}' is not allowed for this run"}
         # Cloud gate: a slashed spawn on a cloud alias sends the child's
         # whole conversation off-box, so spawn_gate/confirm_cloud_calls
         # applies here too — D002.
@@ -374,10 +389,6 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=
                 return {"status": "error", "answer": "",
                         "error": f"declined: spawning a sub-agent on cloud model "
                                  f"'{model}' was not approved"}
-        from runtime.preset_store import alias_allowed
-        if model and not alias_allowed(runtime.config, model):
-            return {"status": "error", "answer": "",
-                    "error": f"model alias '{model}' is not allowed for this run"}
         sampling = dict(sampling or {})
         router_controls = {k: sampling.pop(k) for k in
                            ("fallbacks", "disable_fallbacks") if k in sampling}
@@ -1773,6 +1784,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                {"name": _pg.name, "phase": "pre_turn",
                                 "turn": rs.budget.iterations})
                 # ---- Model turn (streaming if a UI wants live tokens) ----
+                research = eval_privacy.active_research()
+                if research and research.blocked and not rs.wrap_up:
+                    rs.wrap_up = True
+                    rs.messages.append({"role": "system", "content": (
+                        "Privacy stopped research. Finish now without tools or questions. "
+                        "Use only existing evidence and state any uncertainty.")})
                 _turn_tools = [] if rs.wrap_up else rs.tools_schema
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches

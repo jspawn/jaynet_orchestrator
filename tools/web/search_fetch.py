@@ -248,6 +248,9 @@ def _ip_blocked(ip) -> str | None:
         return "reserved"
     if ip in _CGNAT:
         return "carrier-grade NAT"
+    from runtime import eval_privacy
+    if eval_privacy.current() is not None and ip.is_private:
+        return "private LAN (blocked in public research)"
     return None
 
 

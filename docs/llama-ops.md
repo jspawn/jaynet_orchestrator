@@ -104,20 +104,23 @@ Three fields are contracts, not labels:
 - **served_id** must equal the `--alias` the `.conf` launches with; it's how
   JayNet detects a wrong model on a slot.
 - **strengths** are machine-readable tags surfaced to the brain, which uses
-  them to pick a specialist mid-chat (`model.use`). The tag registry
-  (meaning + child temperature) is managed in Admin → Models → Presets
-  (the Strengths card).
+  them to pick a specialist mid-chat (`specialist.delegate` / `model.use`).
+  Both local presets and cloud models can carry strength tags and share one
+  drag/drop priority list in Admin → Models → Presets; the tag registry
+  (meaning + child temperature) is managed in the Strengths card.
 
 Device decides placement: one GPU, all GPUs (layer-split), or CPU — two
 models may share a card if their combined VRAM fits (the math below).
 
-**Admin → Models → Cloud** edits **cloud models** — the `llm.call` escalation path. A row
-stores the key's env-var *name* (the pill shows whether it's set in
-`~/.config/jaynet.env`; secrets never enter the catalog), $/1M tokens
-in/out (drives cost accounting), a thinking default, fallbacks, and the role
-text shown to the brain. Saving re-renders the proxy config — the repo's
-`litellm.yaml` stays the pristine seed — and disabled rows stay in the DB
-but aren't served.
+**Admin → Models → Cloud** edits **cloud models** — used for explicit `llm.call`
+escalation, strength-ranked specialist delegation in **All models** chats, and
+manual `/imp` brain overrides. A row stores the key's env-var *name* (the pill
+shows whether it's set in `~/.config/jaynet.env`; secrets never enter the
+catalog), $/1M tokens in/out (drives cost accounting), a thinking default,
+fallbacks, strength tags, and the role text shown to the brain. Saving
+deployment changes re-renders and reloads the proxy config (the repo's
+`litellm.yaml` stays the pristine seed), while strength-only edits apply live
+without restarting the proxy; disabled rows stay in the DB but aren't served.
 
 ## VRAM math
 
@@ -244,7 +247,7 @@ loads whichever the current task needs in place of the previous one.
   (not just its public alias) is confirmed. Shared public aliases resolve to
   exact-preset deployments for the child and its profile/capabilities. A failed
   load/probe restores evicted models and advances through the catalog's priority chain: exact strength
-  holders, `allround`, then the preferred brain. Request failover carries only
+  holders (local presets, plus strength-tagged cloud models in **All models** chats — no GPU swap needed for cloud picks, falling through to local routes if declined or unavailable), `allround`, then the preferred brain. Request failover carries only
   verified-live, allowlisted, payload-compatible targets; evicted models are excluded, with
   `disable_fallbacks: true` as the fail-closed default when no safe target
   remains. Errors and restores stay visible in the result and log.

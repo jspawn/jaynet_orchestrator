@@ -16,10 +16,14 @@ browser / voice client
   LiteLLM proxy (:4000) ── local model servers (brain :8090, specialist :8080,
         │                  embed :8095, rerank :8096 — llama.cpp, Saber, vLLM
         │                  or radiance, launched from the preset catalog)
-        └─ cloud: Kimi, Qwen, Gemini, GLM (via llm.call, approval-gated)
+        └─ cloud: OpenRouter, Kimi, Qwen, Gemini, GLM (llm.call, strength-ranked
+                  delegation, or /imp brain — All models + privacy/approval gated)
 ```
 
-A run: `POST /api/chat` → slash commands routed (`/help`, `/goal`, `/loop`,
+A run: `POST /api/chat` (or `POST /api/v1/runs`, defaulting to
+`model_scope="local"` for full-harness local + adopted LAN execution, or
+`model_scope="all"` to enable cloud brains and strength-ranked cloud
+specialists) → slash commands routed (`/help`, `/goal`, `/loop`,
 `/compact`, `/imp`, `/impstop`, `/wgs`, `/selftest`, `/llmwiki`, `/charter`,
 `/skill`, `/chain`, `/prompt`, `/persona`; full list in [catalog.md](catalog.md))
 or the agent loop starts. Tool selection ships 13 core tools and adds

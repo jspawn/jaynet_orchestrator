@@ -27,8 +27,29 @@
   #job{font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap}
   .ok{color:var(--ok)}.err{color:var(--err)}.warn{color:var(--warn)}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  input{background:var(--bg);border:1px solid var(--line);border-radius:6px;
-        color:var(--fg);padding:5px 8px;width:70px}
+  select,input{background:var(--bg);border:1px solid var(--line);border-radius:6px;
+        color:var(--fg);padding:5px 8px;width:82px}
+  select{width:auto;max-width:100%}
+  label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+  .controls{align-items:end}
+  .controls input,.controls select,.controls button{height:34px}
+  #summary{font-size:15px;margin:14px 0 6px}
+  #summary b{color:var(--accent)}
+  #importBtn{background:var(--accent);color:var(--bg)}
+  .tableWrap{overflow:auto}
+  .panel{overflow-wrap:anywhere}
+  .tableWrap table{overflow-wrap:normal}
+  #plan td:not(:first-child),#plan th:not(:first-child){text-align:right}
+  #plan td{vertical-align:middle}
+  #plan input{width:72px}
+  #plan tfoot{font-weight:600}
+  #help,#warnings,#planNote{font-size:13px}
+  #warnings:empty{display:none}
+  #job{overflow-wrap:anywhere}
+  summary{cursor:pointer;color:var(--accent);margin-top:10px}
+  details p{max-height:150px;overflow:auto;font-family:monospace}
+  #batchRows .row{justify-content:space-between;margin-top:8px}
+  @media(max-width:560px){body{padding:8px}.panel{padding:12px}td,th{padding:5px}}
 </style>
 </head>
 <body>
@@ -39,24 +60,44 @@
      Imported cases land in the custom evals dir (ids <code>tb-*</code> / <code>bc-*</code> / <code>bfcl-*</code>).</p>
 
   <div class="panel">
-    <div class="row">
-      <button id="fetchBtn">1 · Fetch Terminal-Bench 4.1</button>
-      <button id="tbBtn">2 · Import TB 4.1 (podman)</button>
-      <label class="muted">limit <input id="tbLimit" type="number" value="25" min="1" max="500"></label>
-      <span class="muted">·</span>
-      <button id="bcBtn">Import BrowseComp</button>
-      <label class="muted">limit <input id="bcLimit" type="number" value="25" min="1" max="200"></label>
-      <span class="muted">·</span>
-      <button id="bfclBtn">Import BFCL v4</button>
-      <label class="muted">per category <input id="bfclLimit" type="number" value="15" min="1" max="400"></label>
-      <span class="muted">·</span>
-      <button id="cleanBtn">Clean legacy TB 1.0 / GAIA</button>
+    <div class="row controls">
+      <label>Action<select id="action"><option value="import">Import</option><option value="cleanup">Clean up installed cases</option></select></label>
+      <label>Benchmark<select id="source">
+        <option value="browsecomp">BrowseComp</option>
+        <option value="terminal-bench">Terminal-Bench 4.1</option>
+        <option value="bfcl">BFCL v4</option>
+      </select></label>
+      <label>Limit<select id="mode">
+        <option value="per_category">Max per category</option>
+        <option value="limit">Max overall</option>
+      </select></label>
+      <label>Cases<input id="cap" type="number" min="1" required value="3"></label>
+      <button id="previewBtn">Preview</button>
+      <button id="fetchBtn" hidden>Fetch Terminal-Bench</button>
     </div>
-    <p class="muted" style="font-size:12px;margin-bottom:0">
-      Terminal-Bench 4.1 clones the Harbor dataset (<code>v4.1.0</code>) and builds podman images
-      (skips GPU-only tasks; deterministic <code>tests/test.sh</code> + <code>reward.txt</code> grading).
-      BrowseComp pulls OpenAI's public CSV (no token, canary XOR-decrypted at import).
-      BFCL v4 pulls single-turn Python + live categories from GitHub (no token).</p>
+    <p class="muted" id="help"></p>
+    <div id="summary" role="status"></div>
+    <p id="warnings" class="warn"></p>
+    <div id="plan" hidden>
+      <div class="tableWrap"><table><thead><tr><th>Category</th><th>Available</th><th id="capHead">Max</th>
+        <th>Selected</th><th>New</th><th>Updates</th></tr></thead>
+        <tbody></tbody><tfoot></tfoot></table></div>
+      <details id="archiveList" hidden><summary></summary><p></p></details>
+      <details id="protectedList" hidden><summary></summary><p></p></details>
+      <p id="planNote" class="muted"></p>
+      <div class="row">
+        <button id="importBtn" disabled>Import selection</button>
+        <button id="resetBtn">Reset category limits</button>
+      </div>
+    </div>
+    <p id="importHelp" class="muted">Only selected IDs are written. A smaller import leaves other installed cases in Eval.</p>
+    <button id="cleanBtn" hidden>Clean legacy TB 1.0 / GAIA</button>
+  </div>
+
+  <div class="panel" id="archives" hidden>
+    <b>Archived cases</b>
+    <p class="muted">Restore returns a whole batch to Eval. If any ID is already installed, the batch stays archived.</p>
+    <div id="batchRows"></div>
   </div>
 
   <div class="panel" id="jobPanel" hidden>
@@ -66,7 +107,7 @@
 
   <div class="panel">
     <b>Sources</b>
-    <table id="src"><tbody><tr><td class="muted">loading…</td></tr></tbody></table>
+    <div class="tableWrap"><table id="src"><tbody><tr><td class="muted">loading…</td></tr></tbody></table></div>
     <p class="muted" id="dirLine" style="font-size:12px"></p>
   </div>
 </main>
@@ -98,8 +139,12 @@ async function overview(){
   }
 }
 let poll=null;
-function setButtons(on){for(const b of document.querySelectorAll("button")) b.disabled=!on;}
+function setButtons(on){
+  for(const b of document.querySelectorAll("button,select,input")) b.disabled=!on;
+  $("#importBtn").disabled=!on||!selection;
+}
 async function start(op,path,body){
+  clearPreview(); $("#previewBtn").textContent="Preview";
   setButtons(false);
   $("#jobPanel").hidden=false;
   $("#jobState").textContent=op+" running…";$("#jobState").className="muted";
@@ -128,21 +173,170 @@ async function start(op,path,body){
   },1500);
 }
 $("#fetchBtn").onclick=()=>start("fetch","/fetch");
-$("#tbBtn").onclick=()=>{
-  const n=parseInt($("#tbLimit").value)||25;
-  if(confirm("Import up to "+n+" Terminal-Bench 4.1 tasks (builds/pulls podman images; can take a while on first run). Continue?"))
-    start("import-tb","/import",{source:"terminal-bench",limit:n});
+let selection=null, timer, revision=0;
+const source=$("#source"), mode=$("#mode"), cap=$("#cap"), plan=$("#plan");
+const help={
+  browsecomp:"Topics are estimated from question keywords. BrowseComp provides no official topic labels. Preview reads the public CSV and keeps original case IDs.",
+  "terminal-bench":"Preview scans the fetched Harbor catalog and skips unsupported tasks. Only import builds or pulls Podman images. Builds may still fail.",
+  bfcl:"Preview reads the public BFCL v4 categories and checks for usable cases. Import creates stub-tool evaluations."
 };
-$("#bcBtn").onclick=()=>{
-  const n=parseInt($("#bcLimit").value)||25;
-  if(confirm("BrowseComp downloads OpenAI's public CSV (no token), decrypts "+n+" research tasks, and writes exact-match eval cases. Continue?"))
-    start("import-browsecomp","/import",{source:"browsecomp",limit:n});
+function clearPreview(){
+  clearTimeout(timer); revision++; selection=null;
+  plan.hidden=true; $("#plan tbody").replaceChildren();
+  $("#summary").textContent=""; $("#warnings").textContent="";
+  $("#importBtn").disabled=true;
+}
+const cleaning=()=>$("#action").value==="cleanup";
+function chooseSource(event){
+  clearPreview();
+  $("#fetchBtn").hidden=source.value!=="terminal-bench";
+  $("#importHelp").hidden=cleaning();
+  $("#help").textContent=cleaning()
+    ?"Set how many installed cases to keep. Only files matching the source exactly can be archived. History, traces and container images stay intact. "+(source.value==="browsecomp"?"Topics are inferred from question keywords.":"")
+    :help[source.value];
+  if(!event||event.target===source){
+    mode.value="per_category";
+    cap.value=source.value==="bfcl"?15:3;
+  }
+  $("#previewBtn").textContent="Preview";
+}
+function parameters(){
+  if(!cap.checkValidity()) return null;
+  const args={source:source.value,[mode.value]:cap.valueAsNumber};
+  if(cleaning()) args.cleanup=true;
+  // BFCL historically interprets a lone limit as a cap per upstream group.
+  if(mode.value==="limit" && source.value==="bfcl") args.per_category=cap.valueAsNumber;
+  if(mode.value==="per_category"){
+    const entries=[];
+    for(const el of plan.querySelectorAll("input")){
+      if(!el.checkValidity()) return null;
+      if(el.value!=="") entries.push([el.dataset.category,el.valueAsNumber]);
+    }
+    args.category_limits=Object.fromEntries(entries);
+  }
+  return args;
+}
+function renderPlan(data){
+  const per=mode.value==="per_category", rows=$("#plan tbody");
+  const trim=cleaning();
+  const headers=$("#plan thead tr").cells;
+  headers[1].textContent=trim?"Eligible":"Available";
+  headers[3].textContent=trim?"Keep":"Selected";
+  headers[4].textContent=trim?"Archive":"New";
+  headers[5].hidden=trim;
+  $("#capHead").hidden=!per;
+  $("#resetBtn").hidden=!per;
+  const names=data.categories.map(c=>c.name);
+  if(JSON.stringify([...rows.rows].map(r=>r.cells[0].textContent))!==JSON.stringify(names)){
+    rows.innerHTML=names.map(n=>"<tr><td>"+esc(n)+"</td><td></td><td><input type='number' min='0' data-category='"+esc(n)+"' aria-label='Maximum for "+esc(n)+"'></td><td></td><td></td><td></td></tr>").join("");
+  }
+  data.categories.forEach((c,i)=>{
+    const cells=rows.rows[i].cells;
+    cells[1].textContent=c.available;
+    cells[2].hidden=!per;
+    cells[2].firstChild.placeholder=cap.value;
+    cells[3].textContent=c.selected;
+    cells[4].textContent=trim?c.available-c.selected:c.selected-c.existing;
+    cells[5].hidden=trim;
+    cells[5].textContent=c.existing;
+  });
+  const count=trim?data.archive_ids.length:data.selected;
+  const totals=trim?[data.selected,count]:[data.selected,data.new,data.existing];
+  $("#plan tfoot").innerHTML="<tr><td>Total</td><td>"+data.available+"</td>"+(per?"<td></td>":"")+totals.map(n=>"<td>"+n+"</td>").join("")+"</tr>";
+  $("#summary").textContent=trim
+    ?(data.available+data.protected.length)+" installed · "+data.selected+" keep · "+data.protected.length+" protected · "+count+" archive"
+    :data.selected+" of "+data.available+" selected · "+data.new+" new · "+data.existing+(data.existing===1?" update":" updates");
+  for(const [id,ids,label] of [["archiveList",data.archive_ids,"IDs to archive"],["protectedList",data.protected,"Edited or unrecognized files kept"]]){
+    const box=$("#"+id);
+    box.hidden=!ids?.length;
+    box.querySelector("summary").textContent=label+" ("+(ids?.length||0)+")";
+    box.querySelector("p").textContent=(ids||[]).join(", ");
+  }
+  $("#warnings").textContent=(data.skipped_count?data.skipped_count+" source entries skipped. ":"")+
+    (data.unavailable.length?"Unavailable categories: "+data.unavailable.join(", "):"");
+  $("#planNote").textContent=per?"Blank uses the shared maximum. Enter 0 to skip a category. Cases follow source order within each category.":"Takes the first eligible cases in source order.";
+  if(trim && per) $("#planNote").textContent="Blank uses the shared maximum. Enter 0 to archive all eligible cases in a category.";
+  $("#importBtn").textContent=(trim?"Archive ":"Import ")+count+(count===1?" case":" cases");
+  plan.hidden=false;
+}
+async function preview(refresh=false){
+  clearTimeout(timer);
+  const version=++revision, args=parameters();
+  selection=null;
+  if(!args){$("#summary").textContent="Check the limits before previewing.";$("#importBtn").disabled=true;return;}
+  const loading=plan.hidden||refresh;
+  if(loading) setButtons(false);
+  $("#summary").textContent=loading?"Reading catalog…":"Updating selection…";
+  try{
+    const data=await call("/preview",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({...args,refresh})});
+    if(version!==revision) return;
+    renderPlan(data);
+    if(cleaning()){
+      if(data.archive_ids.length) selection={...args,preview_id:data.preview_id,confirm_ids:data.archive_ids};
+    }else if(data.selected) selection={...args,preview_id:data.preview_id};
+    $("#previewBtn").textContent="Refresh preview";
+  }catch(e){
+    if(version===revision){clearPreview(); $("#summary").textContent=e.message;}
+  }finally{if(loading) setButtons(true); else if(version===revision) $("#importBtn").disabled=!selection;}
+}
+function recalculate(){
+  revision++; selection=null; $("#importBtn").disabled=true;
+  if(plan.hidden) return;
+  $("#summary").textContent="Updating selection…";
+  clearTimeout(timer); timer=setTimeout(()=>preview(),300);
+}
+source.onchange=chooseSource;
+$("#action").onchange=chooseSource;
+mode.onchange=()=>{ cap.value=mode.value==="limit"?25:source.value==="bfcl"?15:3; recalculate(); };
+cap.oninput=recalculate;
+$("#plan tbody").oninput=recalculate;
+$("#resetBtn").onclick=()=>{for(const field of plan.querySelectorAll("input")) field.value=""; recalculate();};
+$("#previewBtn").onclick=()=>preview(true);
+$("#importBtn").onclick=()=>{
+  if(!selection) return;
+  if(cleaning()){
+    if(confirm(source.selectedOptions[0].textContent+" · "+$("#summary").textContent+"\nArchive these cases? They will leave the active suite until restored."))
+      changeArchive("/archive",selection);
+    return;
+  }
+  const note=source.value==="terminal-bench"?" This may build or pull Podman images.":"";
+  if(confirm($("#summary").textContent+". Existing selected files will be overwritten."+note+" Continue?"))
+    start("import-"+source.value,"/import",selection);
 };
-$("#bfclBtn").onclick=()=>{
-  const n=parseInt($("#bfclLimit").value)||15;
-  if(confirm("BFCL v4 downloads the single-turn Python + live categories from GitHub ("+n+" rows per category × 8 categories) and writes stub-tool cases. Continue?"))
-    start("import-bfcl","/import",{source:"bfcl",limit:n});
-};
+async function loadArchives(){
+  try{
+    const {batches}=await call("/archives");
+    $("#archives").hidden=!batches.length;
+    $("#batchRows").replaceChildren();
+    for(const {id,count} of batches){
+      const row=document.createElement("div"), button=document.createElement("button");
+      row.className="row";
+      row.textContent=id+" · "+count+(count===1?" case":" cases");
+      button.textContent="Restore";
+      button.onclick=()=>{if(confirm("Restore "+count+" cases from "+id+"?")) changeArchive("/restore",{batch:id});};
+      row.append(button); $("#batchRows").append(row);
+    }
+  }catch(e){$("#archives").hidden=false;$("#batchRows").textContent=e.message;}
+}
+async function changeArchive(path,body){
+  clearTimeout(timer); revision++;
+  setButtons(false);
+  $("#jobPanel").hidden=false; $("#job").textContent="";
+  $("#jobState").textContent="Updating installed cases…";
+  try{
+    const result=await call(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    clearPreview(); $("#previewBtn").textContent="Preview";
+    const n=result.archived??result.restored;
+    $("#jobState").textContent=(path==="/archive"?"Archived ":"Restored ")+n+(n===1?" case":" cases");
+    $("#jobState").className="ok";
+    await Promise.all([overview(),loadArchives()]);
+  }catch(e){
+    $("#jobState").textContent=e.message; $("#jobState").className="err";
+  }finally{setButtons(true);}
+}
+chooseSource();
+loadArchives();
 $("#cleanBtn").onclick=async()=>{
   if(!confirm("Remove retired GAIA and pre-4.1 Terminal-Bench YAMLs from the custom evals dir?")) return;
   setButtons(false);

@@ -74,6 +74,10 @@ class JevDecide(Tool):
     async def execute(self, args: dict, ctx) -> ToolResult:
         client = _load_client()
         if client.settings(ctx.config)["backend"] == "openrouter":
+            from runtime import cloud_gate
+            if cloud_gate.local_only(ctx.config):
+                return ToolResult(status="error", result=None,
+                                  error="Local only blocks OpenRouter in jev.decide. Select All models to use it.")
             if getattr(ctx, "private_taint", False) and not getattr(ctx, "share_private", False):
                 return ToolResult(status="error", result=None,
                                   error="blocked by privacy: jev.decide would send private state to OpenRouter")

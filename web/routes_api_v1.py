@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fastapi import Header, HTTPException, Request
 
+from runtime import cloud_gate
 from runtime.protocol import PROTOCOL_VERSION
 from web.models import AnswerRequest, ApproveRequest, ChatRequest
 from web.routes_run import _sse_run_events
@@ -67,20 +68,24 @@ def register(app, s):
         message = s._augment_with_project(request, message, req.project_id)
         images = (s._image_urls_for(request, req.attachments)
                   if getattr(runtime, "vision_enabled", False) else None)
-        run_id, _task = await s.launch_agent_run(
-            username=u["username"], message=message, history=req.history,
-            conversation_id=req.conversation_id, project_id=req.project_id,
-            share_private=req.share_private, auto_confirm=req.auto_confirm,
-            think=req.think, req_tools=req.tools,
-            req_budget=req.budget_overrides,
-            prefs={"compaction": req.compaction,
-                   "parallel_tools": req.parallel_tools,
-                   "sampling": req.sampling,
-                   "sub_budget": req.sub_budget,
-                   "architect_threshold": req.architect_threshold,
-                   "architect_mode": req.architect_mode},
-            images=images,
-            extra_roots=([str(s._owner_dir(request))] if req.attachments else None))
+        token = cloud_gate.chat_scope.set(req.model_scope)
+        try:
+            run_id, _task = await s.launch_agent_run(
+                username=u["username"], message=message, history=req.history,
+                conversation_id=req.conversation_id, project_id=req.project_id,
+                share_private=req.share_private, auto_confirm=req.auto_confirm,
+                think=req.think, req_tools=req.tools,
+                req_budget=req.budget_overrides,
+                prefs={"compaction": req.compaction,
+                       "parallel_tools": req.parallel_tools,
+                       "sampling": req.sampling,
+                       "sub_budget": req.sub_budget,
+                       "architect_threshold": req.architect_threshold,
+                       "architect_mode": req.architect_mode},
+                images=images,
+                extra_roots=([str(s._owner_dir(request))] if req.attachments else None))
+        finally:
+            cloud_gate.chat_scope.reset(token)
         return {"run_id": run_id, "v": PROTOCOL_VERSION}
 
     @app.get("/api/v1/runs/{run_id}")

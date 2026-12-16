@@ -827,9 +827,14 @@
       <span class="note" id="evRunNote"></span>
     </div>
     <label class="row" style="margin-top:10px;font-size:13px">
-      <input type="checkbox" id="evPublicResearch"> Public research · BrowseComp only
-      <span class="muted">Verify against the public dataset, use isolated scratch files and local workers.
-        Results use a -public suffix.</span>
+      Research privacy
+      <select id="evPublicResearch">
+        <option value="auto">Auto · verified BrowseComp</option>
+        <option value="standard">Standard only</option>
+        <option value="strict">Require verified BrowseComp</option>
+      </select>
+      <span class="muted">Auto uses isolated scratch files and local workers for verified cases
+        (-public). Other cases keep standard privacy.</span>
     </label>
     <div class="muted" id="evJudgeCalOut" style="font-size:12px;margin-top:6px;white-space:pre-wrap"></div>
     <div class="muted" style="font-size:11px;margin-top:4px">Run-all and tag runs skip disabled cases; an explicit selection runs even a disabled one. Run delta skips cases that passed their last 3 runs but spot-checks a random 10% of them.</div>
@@ -924,6 +929,7 @@
   <section>
     <h2>Matched results</h2>
     <div id="evKpis"></div>
+    <div class="muted" id="evPrivacyStats" style="margin-top:8px"></div>
     <div id="evCoverage" class="muted" role="status"></div>
   </section>
   <section>
@@ -1120,9 +1126,14 @@
       <span class="note" id="evBmRunNote"></span>
     </div>
     <label class="row" style="margin-top:10px;font-size:13px">
-      <input type="checkbox" id="evBmPublicResearch"> Public research · BrowseComp only
-      <span class="muted">Verify against the public dataset, use isolated scratch files and local workers.
-        Results use a -public suffix.</span>
+      Research privacy
+      <select id="evBmPublicResearch">
+        <option value="auto">Auto · verified BrowseComp</option>
+        <option value="standard">Standard only</option>
+        <option value="strict">Require verified BrowseComp</option>
+      </select>
+      <span class="muted">Auto uses isolated scratch files and local workers for verified cases
+        (-public). Other cases keep standard privacy.</span>
     </label>
     <div class="muted" id="evBmStatus" style="font-size:12px;margin-top:6px"></div>
   </section>
@@ -1256,7 +1267,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=38"></script>
+<script src="/static/admin.js?v=40"></script>
 
 </body>
 </html>

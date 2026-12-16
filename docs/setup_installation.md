@@ -145,7 +145,8 @@ Validate the whole setup:
 scripts/orch --doctor    # env file, paths, ports, proxy, DBs, GPU, linger
 ```
 
-Optional pieces: cloud API keys in the env file (`llm.call` escalation),
+Optional pieces: cloud API keys in the env file (for `llm.call` escalation,
+strength-ranked cloud specialists, or cloud brains in **All models** chats),
 `firejail` (code sandbox), a SearXNG container (`web.search`), system
 Chromium or a Playwright CDP container (`browser.*`), ROCm/CUDA drivers.
 Reverse proxy for remote access:

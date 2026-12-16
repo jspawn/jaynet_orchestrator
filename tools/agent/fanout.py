@@ -181,7 +181,7 @@ async def _resolve_strength_targets(
 
     live_exact = [
         p for p in plans
-        if p.get("mode") in ("live", "cloud") and not p.get("allround") and not p.get("brain")
+        if p.get("mode") == "live" and not p.get("allround") and not p.get("brain")
     ]
     if not live_exact and strength != _SWARM_STRENGTH:
         booted, started = await _co_resident_boot_strength(ctx, plans)
@@ -399,8 +399,27 @@ class AgentFanout(Tool):
                 entry["error"] = child["error"]
             return entry
 
-        children = await asyncio.gather(*[one(i, t)
-                                          for i, t in enumerate(tasks)])
+        from runtime import cloud_gate
+        svc = getattr(ctx.spawn, "__self__", None)
+        batch_cloud = (
+            targets[0][0]
+            if len(tasks) > 1 and len(targets) == 1 and targets[0][0]
+            and not cloud_gate.is_local_alias(targets[0][0], ctx.config)
+            and svc is not None and hasattr(svc, "cloud_batch_approval")
+            else None
+        )
+        if batch_cloud and svc is not None:
+            preview = "; ".join(t[:120] for t in tasks[:3])
+            async with svc.cloud_batch_approval(
+                    batch_cloud, len(tasks), preview) as batch_err:
+                if batch_err:
+                    return ToolResult(status="error", result=None,
+                                      tool_name=self.name, error=batch_err)
+                children = await asyncio.gather(*[one(i, t)
+                                                  for i, t in enumerate(tasks)])
+        else:
+            children = await asyncio.gather(*[one(i, t)
+                                              for i, t in enumerate(tasks)])
         ok = sum(1 for c in children if c.get("status") == "ok")
         failed = len(children) - ok
         unique_models = [m for m, _ in targets if m]

@@ -34,7 +34,9 @@ cross-account boundary — the same person approves their own run (the
 stopped local preset via `/imp` or `POST /api/chat/model`, GPU slot swaps via
 `image.generate`, and keeping plugin GPU daemons warm after calls are likewise
 admin-only, not just confirmation-gated — non-admins can switch to
-already-live local presets or confirmation-gated cloud aliases only); personal
+already-live local presets or confirmation-gated cloud aliases only, and
+using a selected cloud brain requires `model_scope="all"` — otherwise
+`POST /api/chat` and `POST /api/v1/runs` reject with HTTP `409`); personal
 remote MCP servers (`user_mcp.list` / `user_mcp.call`), h5i browser sessions,
 and OmniVoice cloned voices are strictly owner-scoped (`user_mcp.*` is
 HTTP/HTTPS-only, never stdio, SSRF-checked on every connect, private-tainted,
@@ -105,6 +107,16 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   parsed only from the user's own slash message — prompt injection cannot
   reach it — so this is the same trust shape as a schedule you planted
   yourself: only `| check:` commands you would trust to fire unattended.
+- **Per-chat model access (`Local only` / `All models`).** Every new or
+  reopened chat and every `POST /api/chat` / `POST /api/v1/runs` call defaults
+  to `model_scope="local"`, blocking cloud LLM calls across the turn, slash
+  commands, sub-agents, direct LiteLLM tools, and cloud plugins (adopted LAN
+  presets count as local; local-only request guards strip any non-local proxy
+  fallback chain). Background `/goal` supervisors clear per-turn `chat_scope`
+  so autonomous turns never silently inherit an `"all"` turn. Switching to
+  **All models** (`Alt+M` / `model_scope="all"`) unlocks cloud brains and
+  strength-ranked cloud specialists while keeping `PrivacyGate` taint tracking
+  and human confirmation checks active.
 - **Private-tainted outbound calls need explicit approval.** Cloud LLM,
   `web.*`, `browser.*`, `arxiv.*`, `user_mcp.*`, and connector calls are
   privacy-gated after non-empty private tool results, including `GET`/`HEAD`
@@ -115,7 +127,11 @@ Accepted risks — deliberate tradeoffs, known and not (yet) fixed:
   `rag.search`, `mcp.list`) do not taint the run. `share_private` is the
   blanket opt-in. Untainted outbound `GET`/`HEAD` calls remain ungated unless
   saving to disk (`web.request` with `save_path` always requires approval);
-  `POST`+ keeps its normal confirmation.
+  `POST`+ keeps its normal confirmation. BrowseComp **Public research**
+  eval runs (automatic for eligible cases) additionally verify selected cases
+  against the official CSV hash and confine execution to a fresh empty
+  workspace with shell, ledger checks, browser, RFC1918 LAN fetches, skill-doc
+  host reads, and cloud models disabled, recording privacy decisions per run.
 - **Self-re-injection amplifies planted content.** `note.set`, `context.pin`,
   the working anchor and the `todos` list re-feed model-authored text to
   every later turn, even after the source message is compacted away. That

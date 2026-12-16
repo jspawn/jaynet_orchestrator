@@ -122,7 +122,9 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   containing a `Tool.gpu_exclusive` tool (`specialist.delegate`, `model.use`,
   `model.measure`, `serve.*`, `image.generate`, `audio.speak`/`clone`)
   automatically runs sequentially.
-- **Privacy & Confirmation** — the taint model (non-empty private results never
+- **Privacy & Confirmation** — per-chat model scope (`Local only` default vs
+  `All models`, API `model_scope="local"|"all"`, enforced across turns, slash
+  commands, sub-agents and plugins), the taint model (non-empty private results never
   reach cloud/outbound tools without approval; empty read-only lookups stay
   untainted; taint propagates through nested agents and local workspace image
   analysis), the human-approval gate for state-changing/cloud calls, opt-in
@@ -150,7 +152,7 @@ Env-file settings (ports, paths, API keys, `JAYNET_*` vars) live in
   (`swap_back`, `min_free_ram_gib` — the RAM floor for the fit-aware
   scheduler's CPU-preset check; see [llama-ops.md](llama-ops.md)). The rest
   of the `models:` block is seed/boot-only and NOT shown in the editor:
-  presets/GPUs/binaries are DB-seeded → admin → Models; `boot` and
+  presets/GPUs/binaries/cloud models/routing priority are DB-seeded → admin → Models; `boot` and
   `default_posture` are startup-only → edit the YAML. Same for
   `processes.*` (supervisor defs, boot-only). See [models.md](models.md).
 - **Tools: …** — per-tool-family knobs: `ops` (allowlisted host commands),

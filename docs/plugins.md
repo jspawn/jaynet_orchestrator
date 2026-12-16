@@ -157,7 +157,10 @@ any other case.
   MIT, public — no token): hard multi-hop web research questions decrypted per
   row via their canary key and graded deterministically by
   `expect.answer_exact_any` (`tags: [bench, browsecomp]`, IDs `bc-0001..`).
-  Default import is 25 rows.
+  Default import is 25 rows. For isolated web-research runs with canonical CSV
+  hash verification and recorded privacy decisions, use **Auto** or **Require verified
+  BrowseComp** in Eval → Cases or Benchmark
+  ([admin.md → Public research for BrowseComp](admin.md#public-research-for-browsecomp)).
 - **BFCL v4** ([ShishirPatil/gorilla](https://github.com/ShishirPatil/gorilla),
   Apache-2.0, no token): the single-turn Python + live categories as
   **stub-tool cases** — the run sees only the row's function schemas as

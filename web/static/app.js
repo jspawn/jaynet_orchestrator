@@ -358,6 +358,7 @@ function forkFromTurn(i){
   const sliced=chat.turns.slice(0, i+1).map(t=>JSON.parse(JSON.stringify(t)));
   const baseTitle=(chat.title||"Chat").replace(/\s*\(branch\)$/,"");
   chat={ id:null, cid:null, title:baseTitle+" (branch)", saved:false, turns:sliced };
+  setModelScope("local");
   updateSaveBtn(); renderChatTurns(); persistChat();
   toast("branched chat from turn "+(i+1));
 }
@@ -508,6 +509,10 @@ async function loadMe(){
       }else ic.hidden=true;
     }
     populateModelSwitcher(me);
+    if(modelScope==="local" && imp.kind==="cloud" && !_cloudBrainWarned){
+      _cloudBrainWarned=true;
+      toast("Cloud brain selected. Choose a local brain, switch to All models, or use /impstop.");
+    }
     renderGoalChip(me.goal||null);
     // Per-user "save chats by default" pref — auto-save after each run when on.
     try{ saveChatsDefault=!!(await (await api("/api/account/save-chats-default")).json()).enabled; }catch(_){}
@@ -908,20 +913,25 @@ function setNerd(on){
   try{ if(localStorage.getItem("nerdMode")!=="0") setNerd(true); }catch(_){ setNerd(true); }
 })();
 /* Per-page scope. A refresh starts local and never swaps the brain. */
-let modelScope="local";
+let modelScope="local", _cloudBrainWarned=false;
+function syncCostRow(){
+  const r=$("#bCostRow");
+  if(r) r.hidden=!(modelScope==="all" || $("#share")?.checked);
+}
 function setModelScope(scope){
   if(currentRun || sending){ toast("Wait for the active run to finish before switching models."); return; }
   modelScope=scope;
-  $("#modeWrap").querySelectorAll("button").forEach(b=>{
+  $("#modeWrap")?.querySelectorAll("button").forEach(b=>{
     const selected=b.dataset.mode===scope;
     b.classList.toggle("active",selected);
     b.setAttribute("aria-pressed",String(selected));
   });
+  syncCostRow();
   if(_meData) populateModelSwitcher(_meData);
   if(scope==="local" && _meData?.brain_override?.kind==="cloud")
     toast("Cloud brain selected. Choose a local brain or use /impstop to continue.");
 }
-$("#modeWrap").querySelectorAll("button").forEach(b=>b.onclick=()=>setModelScope(b.dataset.mode));
+$("#modeWrap")?.querySelectorAll("button").forEach(b=>b.onclick=()=>setModelScope(b.dataset.mode));
 /* live sync from the account tab: theme/chat-style changes there fire storage
    events here (storage events only cross tabs, so no echo loop) */
 window.addEventListener("storage",e=>{
@@ -3743,9 +3753,7 @@ async function init(){
     openStream(activeRun);
   }
 
-  // The cost ceiling only matters when a run may leave the house — show it
-  // alongside the share toggle and hide it for purely local runs.
-  const syncCostRow=()=>{ const r=$("#bCostRow"); if(r) r.hidden=!$("#share")?.checked; };
+  // The cost ceiling matters when All models or share-with-cloud is enabled.
   syncCostRow();
   $("#share")?.addEventListener("change", syncCostRow);
 

@@ -47,15 +47,15 @@ split across `loop.py`, `dispatch_guards.py`, `turn_guards.py`,
 | `runtime/preset_store.py` | `PresetStore` — presets.db (SQLite), slot assignment (`resolve_slot`/`set_slot`), seeds from `presets/*.conf`; per-model harness profiles (`profile` column, `profile_for` alias resolution — §4b). |
 | `runtime/serve_preset.py` | Flat KEY=VALUE preset parser (model path, MMPROJ, ALIAS, llama-server flags). |
 | `runtime/boot_posture.py` | Serves `models.boot:` presets at startup. |
-| `tools/model/catalog.py` | The swap brain: `model.list`/`model.use`, strength registry, `route_strength`, fit-aware eviction planning (`need_shares`/`plan_eviction` — measured per-card VRAM shares, co-tenancy when they fit), live-slot probing. |
+| `tools/model/catalog.py` | The swap brain: `model.list`/`model.use`, strength registry, unified local+cloud `route_strength`/`strength_plans` (honoring `model_scope`), fit-aware eviction planning (`need_shares`/`plan_eviction`), live-slot probing. |
 | `tools/model/measure.py` | `model.measure` — records a preset's real per-card VRAM + RAM footprint into the catalog (hibernate-all, load, probe, restore) for the fit-aware scheduler. |
 | `tools/serve/lifecycle.py` | Agent-facing `serve.*` tools (start/stop/list/status/health). |
 | `scripts/start-model.sh` | Multi-backend server launcher (preset-DB mode or `--preset` headless); hands vllm/radiance/saber binaries off to `runtime/launch_argv.py`. |
 | `scripts/saber-serve.sh` | Native Saber dispatcher (raises `ulimit -Sn 65536`, dispatches `SABER_MODEL` to unified checkout launchers, translates SIGTERM → process-group SIGINT). |
 | `runtime/launch_argv.py` | Per-backend argv renderer — translates a preset `.conf` into vllm, radiance or Saber (8 model families: `27b`, `qwen4`, `flashnext`, `inkling`, `daisyrose`, `ripple`, `kolibri`, `occamy`) argv + env (llama argv stays in `start-model.sh`). |
 | `scripts/brain-swap.sh` | CLI slot swap via `PUT /api/admin/preset-slots`. |
-| `runtime/cloud_store.py` | DB-backed cloud catalog; keys stay env-var names only. |
-| `runtime/cloud_gate.py` | Cloud gate — privacy/confirmation enforcement on anything landing on a cloud alias. |
+| `runtime/cloud_store.py` | DB-backed cloud catalog (including specialist strength tags); keys stay env-var names only. |
+| `runtime/cloud_gate.py` | Cloud & model-scope gate — `chat_scope`/`model_scope` (`local` vs `all`), `guard_model_request`, and privacy/confirmation enforcement on anything landing on a cloud alias. |
 | `tools/llm/cloud_models.py` | `llm.call` — the approval-gated cloud escalation tool. |
 | `plugins/jev/` + `plugins/clm/` | Decision-model sidecars (jevify / Contrastive-LM) for fast strength routing; `manage_sidecar` lets the process manager own them. |
 | `config/litellm.yaml` | Proxy **seed** — the live catalog is in presets.db and re-rendered to `$JAYNET_DATA/litellm.yaml`. |
@@ -128,6 +128,7 @@ Handoff: [../handoffs/web-ui.md](../handoffs/web-ui.md).
 | `runtime/eval_cases.py` | Case YAML schema + layered loading. |
 | `runtime/eval_runner.py` | The harness: run_case/run_suite, judge, container sandboxing, expectation checkers, proposals. |
 | `runtime/eval_store.py` | eval.db — results, proposals, harness experiments, strength matrix. |
+| `runtime/eval_privacy.py` | Opt-in BrowseComp public-research isolation: canonical CSV hash check, confined scratch workspace, non-executable local tool guard, and privacy-decision summaries. |
 | `runtime/harness_experiments.py` | Admin-only Propose–Probe–Compose experiments; validated run-scoped overlays and evidence. |
 | `runtime/brain_overlays.py` | Append-only per-preset snapshots, merge/config composition, idempotent accept and copy-on-rollback. |
 | `runtime/eval_stats.py` | Wilson intervals, McNemar pairing. |

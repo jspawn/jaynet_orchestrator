@@ -830,3 +830,183 @@ async def test_benchlab_admin_api(web_app, web_client, tmp_path, monkeypatch):
         mod._JOB.update(state="running", op="test")
         assert (await c.post("/api/admin/plugins/benchlab/api/fetch")).status_code == 409
         mod._JOB.update(state="idle", op=None)
+
+
+def test_browsecomp_category_selection_preserves_ids(tools_mod, ctx, monkeypatch, tmp_path):
+    data = (b"problem,answer\nWhich cricket match?,one\nWhich team won?,two\n"
+            b",invalid\nWhich album?,three\nWhich video game soundtrack?,four\n")
+    monkeypatch.setattr(tools_mod.importer, "_http_get", lambda *a, **kw: data)
+    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", tmp_path)
+    args = {"source": "browsecomp", "per_category": 1, "category_limits": {"Games": 0}}
+    tool = tools_mod.BenchImport()
+    report = run(tool.execute(dict(args, preview=True), ctx())).result
+    assert report["available"] == 4 and report["skipped_count"] == 1
+    assert report["new"] == report["selected"] == 2
+    assert not list(tmp_path.glob("bc-*.yaml"))
+    result = run(tool.execute(args, ctx())).result
+    assert result["imported"] == ["bc-0001", "bc-0004"]
+    assert result["selection"] == report
+    assert yaml.safe_load((tmp_path / "bc-0004.yaml").read_text()) == bl.browsecomp_row_to_case(
+        {"problem": "Which album?", "answer": "three"}, 4)
+    again = run(tool.execute(dict(args, preview=True, limit=1), ctx())).result
+    assert again["existing"] == again["selected"] == 1
+    assert (tmp_path / "bc-0004.yaml").is_file()
+
+
+def test_terminal_category_preview_skips_gpu_and_builds(tools_mod, harbor_task, monkeypatch, ctx):
+    root = harbor_task.parent
+    monkeypatch.setattr(tools_mod, "_tb_tasks_root", lambda: root)
+    for name, category, gpu in [("a", "coding", 1), ("b", "coding", 0), ("c", "data", 0)]:
+        other = shutil.copytree(harbor_task, root / name)
+        path = other / "task.toml"
+        path.write_text(path.read_text().replace('"coding"', f'"{category}"')
+                        .replace("gpus = 0", f"gpus = {gpu}"))
+    monkeypatch.setattr(tools_mod.importer, "_podman", lambda *a, **kw: pytest.fail("build"))
+    report = run(tools_mod.BenchImport().execute(
+        {"source": "terminal-bench", "per_category": 1, "preview": True}, ctx())).result
+    assert report["available"] == 3 and report["skipped_count"] == 1
+    assert report["selected"] == 2
+    assert [g["available"] for g in report["categories"]] == [2, 1]
+
+
+def test_bfcl_preview_actual_counts(tools_mod, monkeypatch, ctx):
+    cases = [{"id": "bfcl-" + str(i), "tags": ["bfcl-" + cat]}
+             for i, cat in enumerate(["simple-python", "simple-python", "live-simple"])]
+    monkeypatch.setattr(tools_mod.importer, "bfcl_cases",
+                        lambda *a: (cases, [{"category": "multiple", "reason": "offline"}]))
+    args = {"source": "bfcl", "preview": True, "per_category": 1}
+    tool = tools_mod.BenchImport()
+    report = run(tool.execute(args, ctx())).result
+    assert report["available"] == 3 and report["selected"] == 2
+    assert report["unavailable"] == ["multiple"]
+    assert run(tool.execute(dict(args, per_category=0), ctx())).status == "error"
+    assert run(tool.execute(dict(args, category_limits={"simple_python": -1}), ctx())).status == "error"
+
+
+@pytest.mark.asyncio
+async def test_benchlab_preview_and_confirm(web_app, web_client, tmp_path, monkeypatch):
+    import asyncio
+    mod = _load("benchlab_preview_test", _REPO / "plugins" / "benchlab" / "routes.py")
+    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", tmp_path)
+    calls = []
+
+    def download(*args, **kwargs):
+        calls.append(1)
+        return b"problem,answer\nWhich album?,one\nWhich song?,two\nWhich match?,three\n"
+
+    monkeypatch.setattr(mod.bench.importer, "_http_get", download)
+    app = web_app()
+    mod.register(app, None)
+    base = "/api/admin/plugins/benchlab/api/"
+    args = {"source": "browsecomp", "per_category": 1}
+    async with web_client(app) as c:
+        assert (await c.post(base+"preview", json=dict(args, per_category=True))).status_code == 400
+        first = (await c.post(base+"preview", json=args)).json()
+        assert first["selected"] == 2 and not list(tmp_path.glob("bc-*.yaml"))
+        changed = dict(args, category_limits={"Music": 0})
+        last = (await c.post(base+"preview", json=changed)).json()
+        assert last["selected"] == 1
+        stale = dict(args, preview_id=first["preview_id"])
+        assert (await c.post(base+"import", json=stale)).status_code == 409
+        assert (await c.post(base+"import", json=dict(changed, preview_id=last["preview_id"]))).is_success
+        for _ in range(100):
+            if mod._JOB["state"] != "running":
+                break
+            await asyncio.sleep(.01)
+        assert mod._JOB["state"] == "done", mod._JOB
+        assert mod._JOB["result"]["imported"] == ["bc-0003"]
+        assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_archive_preview_restore_and_busy_suite(web_app, web_client, tmp_path, monkeypatch):
+    from web.routes_eval import _RUN_LOCK
+    mod = _load("benchlab_archive_test", _REPO / "plugins" / "benchlab" / "routes.py")
+    directory = tmp_path / "cases"
+    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", directory)
+    csv = (b"problem,answer\nWhich musician?,A\nWhich song?,B\nWhich cricket match?,C\n"
+           b"Which team?,D\nWhich album?,E\nWhich track?,F\n")
+    monkeypatch.setattr(mod.bench.importer, "_http_get", lambda *a, **kw: csv)
+    cases, _ = mod.bench.importer.browsecomp_cases(None)
+    mod.bench.importer.write_cases(cases, directory)
+    (directory / "bc-0005.yaml").write_text("# edited\n")
+    (directory / "bc-0006.yaml").unlink()
+    (directory / "bc-0006.yaml").symlink_to(directory / "bc-0001.yaml")
+    (directory / "bfcl-own.yaml").write_text("mine")
+    before = {f.name: f.read_bytes() for f in directory.glob("*.yaml")}
+    app = web_app()
+    mod.register(app, None)
+    base = "/api/admin/plugins/benchlab/api/"
+    args = {"source": "browsecomp", "per_category": 1, "cleanup": True}
+    async with web_client(app) as c:
+        report = (await c.post(base+"preview", json=args)).json()
+        assert report["selected"] == 2
+        assert report["protected"] == ["bc-0005", "bc-0006"]
+        assert report["archive_ids"] == ["bc-0002", "bc-0004"]
+        payload = dict(args, preview_id=report["preview_id"])
+        assert (await c.post(base+"archive", json=payload)).status_code == 400
+        payload.update(confirm_ids=report["archive_ids"])
+        assert (await c.post(base+"import", json=payload)).status_code == 400
+        async with _RUN_LOCK:
+            assert (await c.post(base+"archive", json=payload)).status_code == 409
+        changed = directory / "bc-0004.yaml"
+        changed.write_text("changed after preview")
+        assert (await c.post(base+"archive", json=payload)).status_code == 409
+        assert (directory / "bc-0002.yaml").is_file()
+        changed.write_bytes(before[changed.name])
+        result = (await c.post(base+"archive", json=payload)).json()
+        assert result["archived"] == 2
+        assert (await c.post(base+"archive", json=payload)).status_code == 409
+        assert not changed.exists() and not (directory / "bc-0002.yaml").exists()
+        assert (directory / "bc-0006.yaml").is_symlink()
+        assert (directory / "bfcl-own.yaml").read_text() == "mine"
+        batches = (await c.get(base+"archives")).json()["batches"]
+        assert batches == [{"id": result["batch"], "count": 2}]
+        restore = {"batch": result["batch"]}
+        assert (await c.post(base+"restore", json={"batch": "../x"})).status_code == 409
+        async with _RUN_LOCK:
+            assert (await c.post(base+"restore", json=restore)).status_code == 409
+        changed.write_text("reimported")
+        assert (await c.post(base+"restore", json=restore)).status_code == 409
+        assert changed.read_text() == "reimported" and not (directory / "bc-0002.yaml").exists()
+        changed.unlink()
+        assert (await c.post(base+"restore", json=restore)).json()["restored"] == 2
+        assert (await c.get(base+"archives")).json()["batches"] == []
+        assert before == {f.name: f.read_bytes() for f in directory.glob("*.yaml")}
+
+
+def test_archive_terminal_bench_reconstructs_without_builds(tools_mod, harbor_task, monkeypatch, tmp_path):
+    from plugins.benchlab import archive
+    monkeypatch.setattr(paths, "DATA", tmp_path)
+    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", tmp_path / "cases")
+    monkeypatch.setattr(tools_mod, "_tb_tasks_root", lambda: harbor_task.parent)
+    monkeypatch.setattr(tools_mod.importer, "_podman", lambda *a, **k: pytest.fail("podman"))
+    case = bl.tb_task_to_case(harbor_task, bl.tb_image_tag(harbor_task),
+                              tmp_path / "benchlab" / "tests" / harbor_task.name)
+    bl.write_cases([case], paths.CUSTOM_EVALS_DIR)
+    catalog = tools_mod.import_catalog({"source": "terminal-bench"})
+    _, hashes, protected = archive.installed_catalog(tools_mod, "terminal-bench", catalog)
+    assert list(hashes) == ["tb-demo-task"] and protected == []
+
+
+def test_archive_rollback_on_partial_unlink(tmp_path, monkeypatch):
+    from plugins.benchlab import archive
+    monkeypatch.setattr(paths, "CUSTOM_EVALS_DIR", tmp_path)
+    hashes = {}
+    for cid in ("bc-0001", "bc-0002"):
+        f = tmp_path / (cid + ".yaml")
+        f.write_text(cid)
+        hashes[cid] = archive._digest(f)
+    unlink = Path.unlink
+
+    def fail_second(path, *a, **kwargs):
+        if path == tmp_path / "bc-0002.yaml":
+            raise OSError("busy")
+        return unlink(path, *a, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_second)
+    with pytest.raises(OSError, match="busy"):
+        archive.archive_cases("browsecomp", hashes)
+    assert archive.list_batches() == []
+    for cid in hashes:
+        assert (tmp_path / (cid + ".yaml")).read_text() == cid

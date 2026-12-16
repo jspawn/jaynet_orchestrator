@@ -22,12 +22,15 @@ from __future__ import annotations
 import math
 import os
 import string
+from contextvars import ContextVar
 
 import httpx
 
 from runtime import cloud_gate
 from runtime.env import env
 from runtime.tool_base import Tool, ToolContext, ToolResult
+
+_CALL_CFG: ContextVar[dict | None] = ContextVar("verify_score_cfg", default=None)
 
 _DEFAULT_CRITERIA = [
     "Correctness: factually and logically correct for the task.",
@@ -152,6 +155,8 @@ async def _grade_once(client, base, key, model, prompt, syms, values,
         body["chat_template_kwargs"] = {"enable_thinking": False}
     if constrain:
         body["grammar"] = _grade_grammar(syms)   # llama.cpp: emit exactly one grade char
+    if (cfg := _CALL_CFG.get()) is not None:
+        cloud_gate.guard_model_request(cfg, body)
     r = await client.post(f"{base}/v1/chat/completions", json=body,
                           headers={"Authorization": "Bearer " + key})
     r.raise_for_status()
@@ -257,9 +262,13 @@ class VerifyScore(Tool):
         if blocked:
             return blocked
         base, key = _litellm_base(ctx), os.environ.get("LITELLM_MASTER_KEY", "")
-        async with httpx.AsyncClient(timeout=60) as client:
-            overall, per = await _score_solution(client, base, key, model,
-                                                 args.get("task", ""), sol, criteria, syms, values, k, no_think, min_mass, constrain)
+        cfg_tok = _CALL_CFG.set(ctx.config)
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                overall, per = await _score_solution(client, base, key, model,
+                                                     args.get("task", ""), sol, criteria, syms, values, k, no_think, min_mass, constrain)
+        finally:
+            _CALL_CFG.reset(cfg_tok)
         if overall is None:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=f"verifier '{model}' returned no gradable output — check it "
@@ -310,12 +319,16 @@ class VerifyRank(Tool):
             return blocked
         base, key = _litellm_base(ctx), os.environ.get("LITELLM_MASTER_KEY", "")
         scored = []
-        async with httpx.AsyncClient(timeout=60) as client:
-            for idx, cand in enumerate(cands):
-                overall, per = await _score_solution(client, base, key, model,
-                                                     args.get("task", ""), cand, criteria, syms, values, k, no_think, min_mass, constrain)
-                scored.append({"index": idx, "score": overall,
-                               "per_criterion": {c: v for c, v in per.items()}})
+        cfg_tok = _CALL_CFG.set(ctx.config)
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                for idx, cand in enumerate(cands):
+                    overall, per = await _score_solution(client, base, key, model,
+                                                         args.get("task", ""), cand, criteria, syms, values, k, no_think, min_mass, constrain)
+                    scored.append({"index": idx, "score": overall,
+                                   "per_criterion": {c: v for c, v in per.items()}})
+        finally:
+            _CALL_CFG.reset(cfg_tok)
         graded = [s for s in scored if s["score"] is not None]
         if not graded:
             return ToolResult(status="error", result=None, tool_name=self.name,
@@ -385,6 +398,7 @@ class VerifyProbe(Tool):
         if constrain:
             body["grammar"] = _grade_grammar(syms)
         try:
+            cloud_gate.guard_model_request(ctx.config, body)
             async with httpx.AsyncClient(timeout=60) as client:
                 r = await client.post(f"{base}/v1/chat/completions", json=body,
                                       headers={"Authorization": "Bearer " + key})

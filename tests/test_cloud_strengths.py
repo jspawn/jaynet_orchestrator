@@ -107,3 +107,67 @@ async def test_cloud_swarm_skips_replica_placement(models, monkeypatch):
     assert targets == [("nova-1", "cloud:nova")]
     assert not started and not error
     placement.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cloud_delegate_falls_back_to_local_on_denial(tmp_path, models, monkeypatch):
+    calls = []
+
+    async def fake_spawn(task, **kwargs):
+        calls.append(kwargs.get("model"))
+        if kwargs.get("model") == "nova-1":
+            return {"status": "error", "answer": "",
+                    "error": "blocked by privacy: user declined cloud"}
+        return {"status": "ok", "answer": "local fixed it", "budget": {}}
+
+    ctx = _ctx(tmp_path, model=None, spawn=fake_spawn)
+    ctx.config["models"] = dict(models, model_scope="all")
+    monkeypatch.setattr("runtime.verify.review_delegation", AsyncMock())
+    result = await SpecialistDelegate().execute(
+        {"task": "implement parser", "strength": "coding"}, ctx)
+    assert result.status == "ok", result.error
+    assert calls[0] == "nova-1" and len(calls) == 2 and calls[1] != "nova-1"
+
+
+@pytest.mark.asyncio
+async def test_fanout_boots_higher_ranked_local_over_cloud(monkeypatch):
+    from tools.agent import fanout
+    monkeypatch.setattr(catalog, "_live_routes", AsyncMock(return_value=[]))
+    models = dict(
+        presets={"local-r": {"alias": "local-specialist", "strengths": ["research"]}},
+        cloud={"nova": _row(key_env="", strengths=["research"])},
+        routing_order=["local-r", "cloud:nova"],
+        model_scope="all",
+    )
+    boot = AsyncMock(return_value=([("local-preset-local-r", "local-r")], ["local-r"]))
+    monkeypatch.setattr(fanout, "_co_resident_boot_strength", boot)
+    ctx = SimpleNamespace(config={"models": models})
+    targets, started, err = await fanout._resolve_strength_targets(ctx, "research", 2)
+    assert not err and started == ["local-r"]
+    assert targets == [("local-preset-local-r", "local-r")]
+    boot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_local_only_skips_confirm_blocks_jev_and_enforces_v1(
+        models, web_app, web_client, monkeypatch):
+    from plugins.jev import hooks as jev_hooks
+    from plugins.jev.tools.jev import JevDecide
+    cfg = {"models": dict(models, model_scope="local"),
+           "confirmation": {"confirm_cloud_calls": True},
+           "plugins": {"jev": {"backend": "openrouter", "allow_cloud_route": True, "route": True}}}
+    assert cloud_gate.confirm_cloud_enabled(cfg) is False
+    assert "Local only" in (cloud_gate.local_only_refusal("nova-1", cfg) or "")
+    assert jev_hooks.route_request("write a python parser", cfg) is None
+    res = await JevDecide().execute(
+        {"state": "x", "questions": {"q": {"type": "choice", "criteria": {"a": "a"}}}},
+        SimpleNamespace(config=cfg, private_taint=False, share_private=False))
+    assert res.status == "error" and "Local only" in (res.error or "")
+
+    # /api/v1/runs enforces ChatRequest.model_scope (default "local" rejects cloud /imp with 409)
+    app = web_app()
+    app.state.users.set_brain_override("admin", {"alias": "kimi-k3", "kind": "cloud", "label": "kimi-k3"})
+    async with web_client(app) as c:
+        r = await c.post("/api/v1/runs", json={"message": "hello"})
+        assert r.status_code == 409
+        assert "Local only" in r.json().get("detail", "")

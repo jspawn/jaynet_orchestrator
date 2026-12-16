@@ -305,6 +305,8 @@ async def run_slash(command: str, registry, ctx: ToolContext, confirm=None,
     except (ValueError, json.JSONDecodeError) as e:
         return f"**error** — {e}"
     from runtime import cloud_gate
+    if cloud_gate.local_only(ctx.config) and cloud_gate.remote_call_is_cloud(name, args, ctx.config):
+        return "**refused** — Local only blocks cloud models. Select All models to use it."
     if tool.needs_confirmation(args, ctx) or (
             (cloud_gate.confirm_cloud_enabled(ctx.config) or cloud_gate.reads_workspace_image(name, args))
             and cloud_gate.remote_call_is_cloud(name, args, ctx.config)):

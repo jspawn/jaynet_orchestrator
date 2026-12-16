@@ -142,13 +142,18 @@ owner's role, and since v1.52.1 even admin schedules only auto-approve tools
 explicitly listed in that schedule's `auto_approve_tools` allowlist (empty or
 legacy entries deny every gated call).
 
-**Local brain, cloud as tools.** The orchestrator is a small local model;
-cloud models (Claude, Gemini, …) exist as `llm.*` tools it may call (plus
-two equally-gated exceptions: a cloud panelist in `council.debate`, and
-`agent.spawn` targeting a cloud model). The cloud never sees your
-conversation — each call gets a self-contained task description. Routing is
-cheap and free locally; only real work costs money. That's the whole
-local-first idea in one pattern.
+**Local-first, flexible up to full cloud.** By default, every chat starts in
+**Local only** (`Alt+M`, zero cloud calls — local presets plus adopted LAN
+servers). Flip the header toggle to **All models** and JayNet scales smoothly
+across the whole spectrum without changing the harness:
+- **100% local:** local brain + local/LAN specialists, zero cloud spend.
+- **Hybrid:** a fast local brain orchestrating locally, delegating specialized
+  work down one unified priority list of local presets and strength-tagged
+  cloud models (`specialist.delegate`, `agent.spawn`, `agent.fanout`), plus
+  explicit one-shot `llm.call` escalation and `council.debate`.
+- **Full cloud:** switch the brain itself to a cloud model via `/imp` or the
+  sidebar Brain selector while keeping every local tool, sandbox, memory store,
+  taint gate, and confirmation check intact.
 
 **Presets → models as managed infrastructure.** The brain can list model
 presets and load one mid-chat (`model.use`) — a coding specialist for a hard
@@ -267,7 +272,11 @@ The orchestrator's job is routing: read the request, pick tools, read
 results, decide next, finally answer. A modest model trained for tool
 calling handles that; the heavy lifting (prose, deep reasoning, code) is
 delegated to specialists *as tools*. Orchestration calls are free and
-private; only the delegated work leaves the box or costs money.
+private; only the delegated work leaves the box or costs money. That is
+JayNet's default local-first pattern — and when you want frontier orchestration
+or zero-GPU specialists, switching a chat to **All models** lets you rank cloud
+specialists alongside local presets or swap the brain itself to a cloud model
+via `/imp` or the Brain selector.
 
 ### 3.4 The VRAM mental model (one paragraph)
 
@@ -318,10 +327,12 @@ failure is reported as signal, only all-failed is an error. `council.vote`
 is self-consistency: sample the same question N times at temperature and
 take the majority answer, with failed samples abstaining and ties reported
 rather than picked. Both charge the parent budget, and both route through
-**strength tags** (`strength="coding"`): presets declare what they're good
-at, one shared resolver picks the live specialist for the tag — so the
-27B coder gets the coding whether the caller is a delegate, a spawn or a
-fan-out child. Honest caveat the tool descriptions carry: same-model
+**strength tags** (`strength="coding"`): both local presets and cloud models
+(configured in Admin → Models → Cloud) declare what they're good at and sit in
+one unified drag/drop priority order under **Presets**. One shared resolver
+picks the top eligible specialist for the tag (respecting the chat's **Local
+only** vs **All models** scope) — so the highest-ranked coder gets the coding
+whether the caller is a delegate, a spawn or a fan-out child. Honest caveat the tool descriptions carry: same-model
 children serialize on one GPU, and N samples cost N completions. Both
 `agent.spawn` and `specialist.delegate` also return a `child_id` and accept
 `resume_id` to continue an existing sub-agent's bounded per-parent session
@@ -988,6 +999,8 @@ When you want to go deeper:
 | Dispatch mode | `tools.code.brain_mode: dispatch` — the brain's own source-file writes are rejected pre-exec; coding routes to the specialist, period |
 | Verify-the-delegate bounce | a final answer delivering delegated implementation with no check tool run after it bounces once — delegation ≠ verified |
 | Taint | marker on a conversation that saw private data; blocks cloud calls until you opt in |
+| Model scope (`Local only` / `All models`) | per-chat header toggle (`Alt+M`, API `model_scope="local"\|"all"`); defaults to `Local only` (incl. adopted LAN presets); `All models` unlocks cloud brains and strength-ranked cloud specialists while keeping taint and approval gates active |
+| Specialist priority (`preset_order`) | single drag/drop list in Admin → Models → Presets ranking local presets and strength-tagged cloud models together (exact tags before `allround`, independent of boot slots) |
 | Bi-encoder / cross-encoder | fast independent embedding scorer vs precise joint reranker — the two RAG stages |
 | K-quant | GGUF quantization family with mixed per-tensor precision (`Q4_K_M` = default sweet spot) |
 | Compaction | lossy summary of older history when the window fills; exact state belongs in files |
@@ -1187,5 +1200,5 @@ ablation says prove it.
 
 ---
 
-*Theory companion for JayNet v1.69.x. Operations live in [docs/](docs/);
+*Theory companion for JayNet v1.70.x. Operations live in [docs/](docs/);
 the product story in [README.md](README.md).*

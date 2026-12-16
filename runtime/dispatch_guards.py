@@ -362,7 +362,8 @@ class DispatchGateContext:
         res = rs.todo_list.apply(payload)
         if res.get("status") != "ok":
             return res
-        agent_cfg = (self.runtime.config.get("agent") or {})
+        agent_cfg = (self.ctx.config.get("agent")
+                     or self.runtime.config.get("agent") or {})
         commits_on = bool(agent_cfg.get("ledger_commits", False))
         if res.get("checks_due") and agent_cfg.get("ledger_checks", True):
             res["checks_run"] = await self._ledger_run_checks(
@@ -1253,12 +1254,30 @@ class PrivacyGate(DispatchGate):
         d = self.dctx
         name = plan["name"]
         args = plan["args"]
-        off_box = (d.runtime._is_cloud_call(name, args, config=d.ctx.config)
+        from runtime import cloud_gate
+        is_cloud = d.runtime._is_cloud_call(name, args, config=d.ctx.config)
+        if is_cloud and cloud_gate.local_only(d.ctx.config):
+            plan["result"] = ToolResult(
+                status="error", result=None, tool_name=name,
+                error="Local only blocks cloud models. Select All models to use it.")
+            return True
+        off_box = (is_cloud
                    or name.startswith(self._WEB_PREFIXES)
                    or hasattr(getattr(d.runtime, "registry", {}).get(name), "connector"))
-        from runtime.cloud_gate import reads_workspace_image
-        if d.share_private or not off_box or not (rs.private_taint or reads_workspace_image(name, args)):
+        from runtime.eval_privacy import active_research
+        research = active_research()
+        if research and research.blocked and off_box:
+            plan["result"] = ToolResult(status="error", result=None, tool_name=name,
+                                        error="Research stopped. Answer from existing evidence.")
+            return True
+        if d.share_private or not off_box or not (rs.private_taint or cloud_gate.reads_workspace_image(name, args)):
             return False
+        if research:
+            # Latch before processing the next plan in the same batch or a sibling worker.
+            research.blocked = 1
+            plan["result"] = ToolResult(status="error", result=None, tool_name=name,
+                                        error="blocked by privacy: answer from existing evidence.")
+            return True
         if not await d.runtime._confirm_privacy(name, args, d.run_id, d.emit,
                                                 d.confirm_provider,
                                                 config=d.ctx.config):

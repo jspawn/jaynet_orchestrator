@@ -422,6 +422,26 @@ class EvalStore:
                 "FROM results" + where, args).fetchall()
         return report(rows, trace_db=trace_db)
 
+    def privacy_stats(self, since_ts=None, brain=None) -> dict:
+        """Count valid attempts. Missing, malformed and partial telemetry stays unknown."""
+        where, args = self._filters(since_ts, brain)
+        query = f"""
+            WITH scoped AS (
+                SELECT passed, CASE WHEN json_valid(privacy_json) THEN
+                    CASE WHEN json_type(privacy_json, '$.blocked_calls') = 'integer'
+                         THEN json_extract(privacy_json, '$.blocked_calls') END END AS blocks
+                FROM results {where}
+            )
+            SELECT CASE WHEN blocks > 0 THEN 'interrupted' WHEN blocks = 0 THEN 'clear'
+                        ELSE 'unknown' END AS bucket, COUNT(*) AS runs, SUM(passed) AS passes
+            FROM scoped GROUP BY bucket
+        """
+        counts = {key: {"runs": 0, "passes": 0} for key in ("interrupted", "clear", "unknown")}
+        with self._lock:
+            for row in self._conn.execute(query, args):
+                counts[row["bucket"]] = {"runs": row["runs"], "passes": row["passes"]}
+        return counts
+
     def overview(self, since_ts: float | None = None,
                  brain: str | list[str] | tuple[str, ...] | None = None) -> dict:
         """One vote per case and brain, using its two newest valid outcomes."""

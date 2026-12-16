@@ -36,6 +36,13 @@ def local_only(config: dict) -> bool:
     return model_scope(config) == "local"
 
 
+def local_only_refusal(alias: str | None, config: dict) -> str | None:
+    if local_only(config) and alias and not is_local_alias(alias, config):
+        return (f"Local only blocks cloud model '{alias}'. "
+                "Select All models to use it.")
+    return None
+
+
 def guard_model_request(config: dict, body: dict) -> None:
     if not local_only(config):
         return
@@ -84,7 +91,10 @@ def cloud_targets(aliases, config: dict) -> list[str]:
 
 
 def confirm_cloud_enabled(config: dict) -> bool:
-    """Mirror of the loop's confirmation.confirm_cloud_calls switch."""
+    """Mirror of the loop's confirmation.confirm_cloud_calls switch.
+    In Local only scope cloud calls are blocked outright rather than prompted."""
+    if local_only(config):
+        return False
     return bool((config.get("confirmation") or {}).get("confirm_cloud_calls", True))
 
 

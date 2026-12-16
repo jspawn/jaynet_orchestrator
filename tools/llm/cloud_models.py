@@ -518,13 +518,17 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
     """Shared implementation. Returns a ToolResult carrying content + token usage."""
     _, thinking_off, _ = _maps(ctx.config)
     model = resolve_model_alias(alias, ctx.config)
+    from runtime.cloud_gate import guard_model_request, local_only_refusal
     from runtime.preset_store import alias_allowed
-    if model is None or not alias_allowed(ctx.config, model):
+    if model is None:
         error = (f"unknown model alias '{alias}'. "
-                 f"valid: {', '.join(valid_model_names(ctx.config))}"
-                 if model is None else
-                 f"model '{model}' is not in this run's allowed_presets")
+                 f"valid: {', '.join(valid_model_names(ctx.config))}")
         return ToolResult(status="error", result=None, error=error)
+    if refusal := local_only_refusal(model, ctx.config):
+        return ToolResult(status="error", result=None, error=refusal)
+    if not alias_allowed(ctx.config, model):
+        return ToolResult(status="error", result=None,
+                          error=f"model '{model}' is not in this run's allowed_presets")
     # Image call aimed at any local slot (default vision slot OR explicit
     # local-vision / local-preset-*): gets the long vision_timeout_s budget
     # and the actionable vision-slot error wrapper (live: gaia-cca530fc hit
@@ -553,6 +557,10 @@ async def _call_via_litellm(alias: str, task: str, payload: str | None,
         "messages": messages,
         "temperature": 0.0 if images else 0.3,
     }
+    try:
+        guard_model_request(ctx.config, body)
+    except ValueError as e:
+        return ToolResult(status="error", result=None, error=str(e))
 
     # Emit progress so the UI shows what's being sent to the cloud model.
     _emit = getattr(ctx, "emit", None)

@@ -87,10 +87,13 @@ assignment or a cloud model re-renders **and reloads** the proxy config,
 so alias routing applies immediately — the repo's `litellm.yaml` stays
 the pristine seed.
 
-**Priority** is one drag/drop list, top = 1. Strength work tries exact-tag
-holders in that order, then `allround` holders; the first non-archived
-`local-orchestrator` preset is the final local fallback (marked **last
-fallback**). Failed loads/probes advance down the chain; request failover
+**Priority** is one drag/drop list, top = 1, containing both local presets and
+strength-tagged cloud models. Strength work tries exact-tag holders in that
+order, then `allround` holders; the first non-archived `local-orchestrator`
+preset is the final local fallback (marked **last fallback**). In **Local
+only** chats (the default), cloud rows are skipped cleanly; in **All models**
+chats, enabled cloud models with their API key set participate in list order
+(and fall through to local routes if declined or unavailable). Failed loads/probes advance down the chain; request failover
 uses only allowlisted, payload-compatible presets verified live, never a
 different model that happens to occupy a shared port or an incompatible
 backend/think/vision target. Priority is installation-local and does
@@ -187,8 +190,10 @@ service env; both the GUI downloader and the CLI send it.
 
 ### Cloud
 
-The **cloud models** editor configures the
-`llm.call` escalation path: alias, provider model, api base, key as an
+The **cloud models** editor configures external cloud models — used for
+explicit `llm.call` escalation, strength-based specialist routing (when
+tagged), and manual brain overrides (`/imp` or Brain selector) in **All
+models** chats: alias, provider model, api base, key as an
 *env-var name* (the pill shows whether it's set), $/1M tokens in/out,
 thinking default, fallbacks, role shown to the brain and strength tags.
 
@@ -373,14 +378,24 @@ every mirror or inspect arbitrary network traffic inside code or plugins.
 
 ### Public research for BrowseComp
 
-In **Eval → Cases** or **Benchmark**, select BrowseComp cases or the
-`browsecomp` tag, then check **Public research** for that launch. The Admin
-API accepts `public_research: true` on the corresponding run requests.
-The first request after startup downloads the official public CSV through
-BenchLab and caches case hashes in memory. The server checks every selected
-case against its canonical import. A changed case, an alternate dataset URL
-or unavailable verification prevents launch. Scheduled runs and normal
-chats retain their existing policies.
+**Eval → Cases** and **Benchmark** default to **Auto**. Scheduled suites
+also use Auto. The first BrowseComp launch downloads the official public
+CSV through BenchLab and caches case hashes in memory. Each matching case
+uses isolated public research with a local brain. Mixed suites keep standard
+privacy for other cases. Delta selection checks stability under each case’s
+actual brain label.
+
+Omit `public_research` for Auto. Verification failures, edited cases, cloud
+brains and incompatible guard or prompt overrides retain standard privacy.
+All benchmark variants must qualify for Auto to use public mode. Select
+**Standard only** (`false`) to compare against ordinary tool access or
+**Require verified BrowseComp** (`true`) to reject the entire launch if any
+case or variant fails verification.
+
+In either mode, unattended cases tagged `browsecomp` or `research` run
+without `ask.user`. After a privacy denial, the parent and workers finish
+with the evidence already collected and tools disabled. Normal chats and
+dedicated clarification tests retain their usual behavior.
 
 The parent and local workers share a fresh, initially empty directory.
 They can use anonymous web reads, single-page extraction, scratch notes,
@@ -393,7 +408,9 @@ unavailable. The configured eval judge still grades the result.
 The `-public` suffix separates these runs from the regular brain label.
 Use **Results → Run history** to inspect the policy, first private tool,
 whether it ran in a child, and blocked calls. Public policy refusals are
-counted separately. Earlier runs have no recorded privacy summary. Compare
+counted separately. The Results breakdown counts each valid run once, including
+repetitions. A privacy denial by any worker or the parent marks the run
+interrupted. Missing telemetry appears as unknown. Scores are unchanged. Compare
 shared cases and account for the smaller tool set when interpreting gains.
 
 ### Cases

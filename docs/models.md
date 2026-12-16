@@ -74,12 +74,17 @@ sharing `local-orchestrator` never inherit each other's lessons.
 
 ## Routing priority and fallback
 
-Admin → Models → Presets is one drag/drop priority list (top = 1). A strength
-request tries exact-tag presets in list order, then `allround` presets. The
-first non-archived `local-orchestrator` preset is always the final local
-fallback. If Saber is #3 and Turbo Coder #4 and both carry `coding`, Saber is
-primary and Turbo is its coding fallback. Boot model slots are independent:
-reordering changes routing, not which presets start.
+Admin → Models → Presets is one drag/drop priority list (top = 1) containing
+both **local presets** (including adopted LAN servers) and **cloud models**
+(tagged with strengths in Admin → Models → Cloud). A strength request tries
+exact-tag holders in list order, then `allround` holders, and finally the first
+non-archived `local-orchestrator` preset as the local fallback. In **Local
+only** chats (the default), cloud rows are skipped cleanly; in **All models**
+chats, enabled cloud models with their API key set participate in exact priority
+order (and if an auto-routed cloud specialist is declined or unavailable,
+delegation falls through to the next local route). Untagged, disabled, or
+missing-key cloud entries never enter automatic routing. Boot model slots are
+independent: reordering changes routing, not which presets start.
 
 Delegation retries failed loads and generation probes down the same chain.
 Request failover uses only allowlisted, payload-compatible presets whose live
@@ -119,6 +124,22 @@ mirror or redistribute:
 - **Specialist (dense, coding):** Qwen2.5-Coder-32B-Instruct — Apache-2.0
   (the shipped `specialist` example preset)
 - **Specialist (reasoning):** DeepSeek-R1-Distill-Qwen-32B — MIT
+
+## Hybrid & full-cloud deployments
+
+JayNet does not require a dual-GPU workstation. Because cloud models share the
+same LiteLLM proxy, strength-tag registry, and drag/drop priority list as local
+presets, you can scale smoothly across hardware budgets:
+
+- **100% Local only:** default on every new/reopened chat (`Alt+M` = **Local
+  only**). Zero cloud calls; adopted LAN servers count as local.
+- **Hybrid (small local brain + cloud specialists):** run a light CPU or
+  single-GPU brain locally, tag cloud models in **Admin → Models → Cloud**
+  (e.g. `coding`, `research`), rank them in **Presets**, and flip a chat to
+  **All models** when you want cloud muscle with zero local VRAM overhead.
+- **Full cloud:** pick a configured cloud alias as the brain via `/imp <alias>`
+  or the sidebar **Brain** selector under **All models**, keeping the full local
+  harness, tools, sandboxes, memory, taint tracking, and approval gates.
 
 ## Embed + rerank (RAG tools)
 

@@ -5,6 +5,25 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.70.0 — 2026-12-16
+
+- **Benchmark selection and cleanup.** BenchLab previews imports by
+  category and supports per-category limits for BrowseComp, Terminal-Bench
+  and BFCL. BrowseComp topics are keyword estimates. Preview cleanup before
+  archiving unchanged imports. Archived cases can be restored.
+- **Research privacy.** Manual, scheduled and benchmark launches automatically
+  isolate verified BrowseComp cases on compatible local brains. Other cases
+  keep standard privacy. Admin also offers Standard only and Require verified
+  BrowseComp. Delta runs check stability separately for public and standard
+  results.
+- **Unattended research.** Research cases run without `ask.user`. After a
+  privacy denial, the parent and workers finish with the evidence collected.
+  Admin shows interrupted runs separately and marks missing telemetry as
+  unknown. Recorded scores stay unchanged.
+- **Model access.** Local only applies across delegated workers, verification,
+  plugins and API calls. A specialist denied cloud access can fall back to
+  a local model. Public research also restricts network and file access.
+
 ## 1.69.0 — 2026-12-16
 
 - **Cloud specialist routing.** Assign strengths in Admin → Models → Cloud

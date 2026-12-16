@@ -1761,7 +1761,7 @@ async def test_eval_delegation_endpoint(evalapp, web_client):
 
 
 @pytest.mark.asyncio
-async def test_public_research_launch_is_explicit_and_verified(evalapp, web_client, monkeypatch):
+async def test_public_research_launch_auto_and_verified(evalapp, web_client, monkeypatch):
     import yaml
 
     from plugins.benchlab import importer
@@ -1787,14 +1787,35 @@ async def test_public_research_launch_is_explicit_and_verified(evalapp, web_clie
             ("run", {"id": "bc-0001"}),
             ("benchmark/run", {"tag": "browsecomp", "variants": [{"label": "abc", "reps": 1}]}),
         ]:
-            for enabled in (False, True):
-                r = await c.post("/api/admin/evals/" + url, json={**body, "public_research": enabled})
+            for enabled in (False, True, None):
+                payload = body if enabled is None else {**body, "public_research": enabled}
+                r = await c.post("/api/admin/evals/" + url, json=payload)
                 assert r.status_code == 200, r.text
                 for _ in range(30):
                     await asyncio.sleep(.01)
                     if not (await c.get("/api/admin/evals/run-status")).json()["running"]:
                         break
-        assert started == ["", digest, "", digest]
+        assert started == ["", digest, digest] * 2
+        store = _store()
+        store.add_schedule(selector="case:bc-0001", every_s=3600)
+        store.close()
+        await app.state.eval_sched_tick()
+        await asyncio.sleep(.05)
+        assert started[6:] == [digest]
+
+        (custom / "smoke-case.yaml").write_text(CASE_YAML)
+        monkeypatch.setattr(eval_runner, "brain_label", lambda runtime: "local")
+        labels = set()
+
+        def stable(store, *, brain):
+            labels.add(brain)
+            return {"bc-0001"} if brain == "local-public" else {"smoke-case"}
+
+        monkeypatch.setattr(EvalStore, "stable_passes", stable)
+        r = await c.post("/api/admin/evals/run", json={"all": True, "skip_stable": True})
+        assert r.status_code == 200 and r.json()["cases"] == 1  # one shared spot check
+        assert labels == {"local", "local-public"}
+        await asyncio.sleep(.05)
         path.write_text(yaml.safe_dump({**data, "name": "modified"}))
         r = await c.post("/api/admin/evals/run", json={"id": "bc-0001", "public_research": True})
-        assert r.status_code == 400 and len(started) == 4
+        assert r.status_code == 400 and len(started) == 8

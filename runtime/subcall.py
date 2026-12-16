@@ -232,7 +232,10 @@ class SubcallServer:
         if requested is not None and not isinstance(requested, str):
             return None, _err("'model' must be a string")
         model = requested or self.default_model
+        from runtime.cloud_gate import local_only_refusal
         from runtime.preset_store import alias_allowed
+        if refusal := local_only_refusal(model, self.config):
+            return None, _err(refusal)
         if not alias_allowed(self.config, model):
             return None, _err(f"model '{model}' is excluded by this run's allowed_presets")
         if model != self.default_model and not is_local_alias(model, self.config):

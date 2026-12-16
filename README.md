@@ -1,17 +1,13 @@
 # JayNet
 
-**JayNet is a private, self-hosted AI assistant that runs on your own hardware.**
-One fast resident "brain" model runs every conversation and swaps specialist
-models (coding, security, vision, image generation, TTS) in and out of your
-GPUs on demand — so one box acts like a team of models instead of a single
-compromise. Cloud models are strictly approval-gated, privacy is enforced by
-taint tracking, and everything lives in one Python service + web console.
+**JayNet is a private, self-hosted AI assistant that flexes cleanly from 100% local-only to hybrid and full cloud integration.**
+By default, every chat starts in **Local only** (zero cloud calls — your resident "brain" model swaps local or adopted LAN specialist models in and out of your GPUs on demand, so one box acts like a team of experts). Flip the header switch to **All models** (`Alt+M`) and cloud models join the exact same harness: tag them with strengths and drag them into one unified priority order alongside local presets, call them directly via `llm.call`, or switch the brain itself to a cloud model via `/imp` or the sidebar selector. Privacy is enforced by taint tracking and per-call approval gates, and everything lives in one Python service + web console.
 
 *Built as a daily-driven personal project (developed with LLM assistance and
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.69.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.70.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
@@ -50,12 +46,14 @@ flowchart TB
     LL --> BRAIN
     LL --> SPEC
     LL --> AUX
-    LL -->|"approval-gated only"| CLOUD["cloud models<br/>OpenRouter · Kimi · GLM"]
+    LL -->|"All models only<br/>taint + approval gated"| CLOUD["cloud models<br/>OpenRouter · Kimi · GLM<br/>(ranked specialists · /imp brain · llm.call)"]
 ```
 
 The brain stays loaded and runs every conversation. When a task needs more
-muscle, the strength gate routes it to `specialist.delegate`, the preset
-store decides which model occupies the slot, and the process manager swaps
+muscle, the strength gate routes it to `specialist.delegate`, which walks one
+unified priority order across local presets and (in **All models** chats)
+strength-tagged cloud models. For local candidates, the preset store decides
+which model occupies the slot and the process manager swaps
 the llama.cpp, Saber, vLLM or radiance server underneath the alias — then swaps back
 when the work is done. Swaps are scheduled by **measured fit, not guesses**: `model.measure`
 records each preset's real per-GPU VRAM + RAM footprint (hibernate the box,
@@ -88,10 +86,19 @@ Things to play with when you try it:
   specialists for security, OSINT, bugtrace and creative writing, plus
   dedicated vision specialists routed by image type (`vision`,
   `screenshot-vision`, `ocr-vision`, `photo-vision`).
-- **The brain is swappable, too.** Pick any live local preset or configured
-  cloud model from the **Brain** selector in the left sidebar, or run
-  `/imp <model>` (`/impstop` returns to the default brain). Cloud switches
-  require explicit confirmation first.
+- **Local-only to full cloud — one switch, same harness.** Every new or reopened
+  chat defaults to **Local only** (zero cloud calls; adopted LAN servers count as
+  local), so day-to-day work stays strictly on your own hardware. Flip the header
+  toggle to **All models** (`Alt+M`) to unlock cloud integration without changing
+  your workflow: tag cloud models with strengths in **Admin → Models → Cloud** and
+  rank them in one drag/drop priority list alongside local presets under
+  **Presets** (exact matches precede `allround`; if a top-ranked cloud specialist
+  is declined or unavailable, delegation falls through to the next local route),
+  or pick any live local preset or configured cloud model as the brain from the
+  **Brain** selector in the left sidebar or `/imp <model>` (`/impstop` returns to
+  the default brain). Cloud switches require confirmation, and sending a message
+  with a cloud brain selected while in **Local only** is refused (HTTP 409) until
+  you switch to **All models** or run `/impstop`.
 - **The brain is chosen by measurement, not vibes.** Fifteen-odd brain
   candidates — 35B MoEs down to a 1.7B, dense, MoE, ternary — ran the same
   hard-tail eval suite through the *real* agent loop, and the table picked
@@ -156,10 +163,13 @@ Things to play with when you try it:
   admin click versions the fix into the source brain's overlay — the next
   suite measures the effect. Real failure → test → diagnose → fix → re-measure, without
   leaving the box.
-- **Privacy is taint tracking, not a disclaimer.** Output of a private tool
-  *taints* the conversation; while tainted, nothing leaves for the cloud
-  unless you explicitly share it — and cloud calls are approval-gated to
-  begin with, with local models doing the work by default.
+- **Privacy is taint tracking + per-chat model scope, not a disclaimer.** Every
+  new or reopened chat starts in **Local only** (`Alt+M`), blocking cloud LLM
+  calls across the entire turn, slash commands and child agents (adopted LAN
+  presets stay local, and web tools keep working). Even in **All models**, output
+  of a private tool *taints* the conversation; while tainted, nothing leaves for
+  the cloud unless you explicitly share it — and cloud calls remain
+  approval-gated to begin with.
 - **Personal Library & zero-YAML builders — plain text underneath.** Every
   account gets its own **Library** tab in the chat sidebar (and **Account →
   Library**) to create personal **skills** (markdown playbooks), multi-step
@@ -187,7 +197,7 @@ Things to play with when you try it:
 - **Capabilities are opt-in plugins.** Anything beyond the core — like the
   shipped graphify plugin, which maps each project into a queryable graph the
   agent queries instead of grepping files, benchlab, which imports public
-  agent benchmarks (Terminal-Bench, GAIA) as eval cases, imagegen (backend-
+  agent benchmarks (Terminal-Bench 4.1, BrowseComp, BFCL v4) as eval cases, imagegen (backend-
   extensible local text-to-image — Qwen-Image on stable-diffusion.cpp by default; hibernates the
   configured slots for the VRAM while it draws, brain included when a big
   image needs both GPUs, and restores them with a readiness wait), omnivoice (local
@@ -288,8 +298,9 @@ asking before anything that costs disk or sudo.
 
 | Tier | What you need | What you get |
 |---|---|---|
-| **Minimal** | x86_64 Linux, 8 GB RAM, 10 GB disk, no GPU | Full agent chat with the default brain (Qwen3-1.7B), CPU inference |
-| **Full setup** | 16 GB RAM, 100 GB disk, GPU sized to your brain (8 GB VRAM for 4–8B … 24–32 GB for 30B-class MoE) | GPU brain, RAG, model switcher |
+| **Minimal (local CPU)** | x86_64 Linux, 8 GB RAM, 10 GB disk, no GPU | Full agent chat with the default brain (Qwen3-1.7B), 100% local CPU inference |
+| **Hybrid / Cloud-backed** | Any Linux/WSL2 host (no GPU needed) + cloud API keys in `~/.config/jaynet.env` | Small local brain (or cloud brain via `/imp` / Brain selector) + strength-ranked cloud specialists under **All models**, with the full local harness, tools, memory and taint gates |
+| **Full local GPU setup** | 16 GB RAM, 100 GB disk, GPU sized to your brain (8 GB VRAM for 4–8B … 24–32 GB for 30B-class MoE) | GPU brain, RAG, model switcher, optional cloud escalation |
 | **My Homelab setup** | 64 GB RAM, 2× 32 GB GPU | Qwen4-35B-A3B / Occamy 1.0 Saber TP2 brain + on-demand Saber/llama.cpp specialists ([example](docs/my-setup.md)) |
 
 Permanent install with the guided installer:
@@ -323,24 +334,30 @@ Apache-2.0/MIT).
 
    ![Login page with the JayNet Orchestrator logo](screenshots/login.png)
 
-2. **Chat.** Ask anything — the brain shows its tool calls inline while it
-   works, streams the answer, and remembers the conversation. Multi-step
-   work plans visibly: watch the todo list advance in the collapsible
-   **ToDos panel** on the right. The ⚙ popover above the composer holds
-   per-run settings (sharing, thinking, budgets), Basic and Advanced.
+2. **Chat — Local only by default, All models on demand.** Ask anything — the
+   brain shows its tool calls inline while it works, streams the answer, and
+   remembers the conversation. Multi-step work plans visibly: watch the todo
+   list advance in the collapsible **ToDos panel** on the right. The header
+   **Local only / All models** switch (`Alt+M`) defaults to **Local only** on
+   every reload or new chat; both settings run the full harness, while **All
+   models** unlocks cloud specialists and cloud brains (still under taint and
+   approval gates). The ⚙ popover above the composer holds per-run settings
+   (sharing, thinking, budgets), Basic and Advanced.
 
    ![A finished run: the prompt, the thinking line, the rendered answer table, and the run's token/cost footer](screenshots/chat-run.png)
 
-3. **Switch models mid-chat.** The brain can load a specialist from the
-   preset catalog when a task calls for it — coding, research, security —
-   and hand back afterwards. That is also the small-hardware story: one
-   swappable slot can serve many finetuned experts, because only the one
-   the current task needs is loaded. Admin → Models → Presets is where the catalog
-   lives. You can also take the wheel yourself: **`/imp <model>`** routes
-   all your chats to another brain — any local preset or cloud alias —
-   until `/impstop`. User-bound, so it follows you across devices; cloud
-   aliases ask for an explicit `confirm` first (privacy) and accept a
-   `budget=<usd>` ceiling. `/imp list` shows what's available.
+3. **Mix local and cloud models freely.** The brain delegates specialist work —
+   coding, research, security — down one drag/drop priority list in **Admin →
+   Models → Presets** that ranks both local presets (swapped on demand onto your
+   GPU slots) and strength-tagged cloud models (configured in **Admin → Models →
+   Cloud**, active in **All models** chats). That works at both ends of the
+   spectrum: on small hardware, one swappable local slot serves many finetuned
+   experts, or cloud specialists fill in with zero VRAM. You can also take the
+   wheel yourself: **`/imp <model>`** (or the sidebar **Brain** selector) routes
+   your chats to another brain — any local preset or cloud alias — until
+   `/impstop`. Cloud aliases ask for confirmation first, require **All models**
+   when sending turns, and accept a `budget=<usd>` ceiling. `/imp list` shows
+   what's available.
 
    ![Admin → Models → Presets: the preset catalog with measured VRAM footprints and per-row measure buttons, the strengths tag registry, and the boot model slots](screenshots/admin-presets.png)
 
@@ -419,12 +436,13 @@ For the technically curious, the whole surface at a glance:
   gender/age/pitch/whisper/accent items) and
   voice cloning — is the omnivoice plugin (`audio.speak`/`audio.clone`,
   OmniVoice on omnivoice.cpp; pair it with the `read-aloud` chain for
-  expressive, voice-tagged readings). LiteLLM
-  proxy unifies local
-  and cloud. JayNet launches and places llama.cpp, Saber, vLLM and radiance servers
+  expressive, voice-tagged readings). LiteLLM proxy unifies local and cloud
+  behind one drag/drop specialist priority order (local presets +
+  strength-tagged cloud models, gated per chat by **Local only** vs **All
+  models**). JayNet launches and places llama.cpp, Saber, vLLM and radiance servers
   through backend-typed presets; an existing vLLM, Ollama or llama.cpp server
   on the LAN can instead be adopted as a *remote preset* and used like a local
-  model ([placement](docs/model-placement.md),
+  model — including inside **Local only** chats ([placement](docs/model-placement.md),
   [backend presets](docs/models.md#backend-typed-presets), [adopted servers](docs/models.md#adopt-existing-server)).
 - **124 tools (+22 plugin tools) + skills + chains** — plugin-discovered tools, on-demand
   skill documents, YAML pipelines ([catalogue](docs/catalog.md), narrative
@@ -481,8 +499,9 @@ For the technically curious, the whole surface at a glance:
   keys, a Python checker script, a canary that must never reach a tool
   call — the prompt-injection cases) and even a podman container to run
   in, and
-  the benchlab plugin imports Terminal-Bench and GAIA tasks graded by their
-  own tests.
+  the benchlab plugin imports Terminal-Bench 4.1 (Harbor), BrowseComp (with
+  automatic **Public research** for verified local runs and recorded privacy
+  decisions) and BFCL v4 tasks graded by their own tests.
 - **Multi-user** — accounts, roles, per-user budgets, 2FA, API tokens,
   flagged-session review.
 

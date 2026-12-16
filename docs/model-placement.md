@@ -147,6 +147,8 @@ Setup on the remote box:
   ignored (hidden in the editor).
 
 Because remote presets live in the preset catalog — not in *Cloud models* —
-the cloud gate keeps classifying them as local and they carry no billed cost
-(API keys are optional via `api_key_env`). Use cloud models only for actual
-hosted providers.
+the cloud gate keeps classifying them as local (so they work inside **Local
+only** chats) and they carry no billed cost (API keys are optional via
+`api_key_env`). Use *Cloud models* for actual hosted providers; they can also
+be tagged with strengths and ranked in the same priority list under Presets
+for **All models** chats with zero local VRAM usage.

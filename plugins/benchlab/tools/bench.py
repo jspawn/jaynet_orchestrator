@@ -208,6 +208,63 @@ class BenchFetch(Tool):
         return None
 
 
+def _terminal_rows(args: dict) -> tuple[list, list]:
+    root = _tb_tasks_root()
+    if root is None:
+        raise ValueError("Run bench.fetch first to load the Terminal-Bench catalog.")
+    scan = importer.scan_tb_catalog(root)
+    rows, skipped = [], []
+    for name in args.get("tasks") or sorted(scan):
+        try:
+            _task_dir(root, name)
+            info = scan.get(name)
+            if not info or info["skip_reason"]:
+                raise importer.SkipTask(info["skip_reason"] if info else "unknown task")
+            rows.append((info["category"] or "Uncategorized",
+                         importer.sanitize_task_id("tb", name), name))
+        except importer.SkipTask as exc:
+            skipped.append({"task": name, "reason": str(exc)})
+    return rows, skipped
+
+
+def import_catalog(args: dict) -> tuple[list, list]:
+    """Collect eligible items without building images or writing files."""
+    importer.validate_limits(args)
+    source = args.get("source")
+    if source == "terminal-bench":
+        rows, skipped = _terminal_rows(args)
+    elif source == "browsecomp":
+        cases, skipped = importer.browsecomp_cases(None)
+        rows = [(importer.browsecomp_topic(c["turns"][0]["user"].removesuffix(
+            importer.BROWSECOMP_SUFFIX)), c["id"], c) for c in cases]
+    elif source == "bfcl":
+        cases, skipped = importer.bfcl_cases(None, None)
+        rows = [(c["tags"][-1].removeprefix("bfcl-").replace("-", "_"),
+                 c["id"], c) for c in cases]
+    else:
+        raise ValueError("Unknown benchmark source")
+    unique = {}
+    for row in rows:
+        if row[1] in unique:
+            skipped.append({"id": row[1], "reason": "duplicate case ID"})
+        else:
+            unique[row[1]] = row
+    return list(unique.values()), skipped
+
+
+def plan_import(args: dict, catalog: tuple) -> tuple[list, dict]:
+    rows, skipped = catalog
+    if "per_category" not in args:
+        if args["source"] == "bfcl":
+            args = {"per_category": args.get("limit", importer.BFCL_DEFAULT_LIMIT)}
+        elif args["source"] == "browsecomp" and "limit" not in args:
+            args = {"limit": importer.BROWSECOMP_DEFAULT_LIMIT}
+    selected, summary = importer.select_cases(rows, args, paths.CUSTOM_EVALS_DIR)
+    summary["skipped_count"] = len(skipped)
+    summary["unavailable"] = [s["category"] for s in skipped if "category" in s]
+    return selected, summary
+
+
 class BenchImport(Tool):
     name = "bench.import"
     admin_only = True
@@ -233,6 +290,11 @@ class BenchImport(Tool):
             "tasks": {"type": "array", "items": {"type": "string"},
                       "description": "terminal-bench: task directory names "
                                      "(default: every task in the catalog)."},
+            "per_category": {"type": "integer", "minimum": 1,
+                             "description": "Maximum per group. BrowseComp topics are inferred from questions."},
+            "category_limits": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0},
+                                "description": "Override per_category by name. Zero excludes a group."},
+            "preview": {"type": "boolean", "description": "Show category counts without importing."},
             "limit": {"type": "integer",
                       "description": "Cap how many cases are imported "
                                      "(browsecomp default 25; bfcl default 15 "
@@ -242,8 +304,36 @@ class BenchImport(Tool):
         "required": ["source"],
     }
 
+    def import_selection(self, source, selected, summary, skipped):
+        if not selected:
+            return ToolResult(status="error", tool_name=self.name, result=None,
+                              error="No cases selected. Check category limits and availability.")
+        if source == "terminal-bench":
+            result = self._import_tb({"tasks": selected})
+            if result.status != "ok":
+                return result
+            result.result["skipped"].extend(skipped)
+        else:
+            written = importer.write_cases(selected, paths.CUSTOM_EVALS_DIR)
+            result = ToolResult(status="ok", tool_name=self.name,
+                                result={**written, "skipped": skipped})
+        result.result["selection"] = summary
+        return result
+
+    def _planned(self, args):
+        try:
+            catalog = import_catalog(args)
+            selected, summary = plan_import(args, catalog)
+            if args.get("preview"):
+                return ToolResult(status="ok", tool_name=self.name, result=summary)
+            return self.import_selection(args["source"], selected, summary, catalog[1])
+        except (ValueError, RuntimeError, OSError) as exc:
+            return ToolResult(status="error", tool_name=self.name, error=str(exc), result=None)
+
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         source = args.get("source")
+        if args.get("preview") or "per_category" in args or "category_limits" in args:
+            return await asyncio.to_thread(self._planned, args)
         if source == "terminal-bench":
             return await asyncio.to_thread(self._import_tb, args)
         if source == "browsecomp":

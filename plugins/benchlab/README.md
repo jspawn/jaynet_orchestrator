@@ -69,6 +69,58 @@ that run through the existing JayNet eval harness:
 3. Run the cases in **Admin → Eval**, and compare brains in **Benchmark**
    tab (tags `bench`, `tb`, `tb-4.1`, `browsecomp`, `bfcl`).
 
+## Preview an import
+
+In the Benchlab pane choose a source and **Max per category**, enter the
+shared cap and click **Preview**. The table shows eligible, selected, new
+and existing cases for each category. Change a row to override its cap,
+enter zero to exclude it, or clear it to inherit the shared cap. **Max
+overall** takes the first eligible cases across the source.
+
+Terminal-Bench uses Harbor metadata and skips unsupported tasks before
+counting. Preview requires a fetched catalog and builds no images. BFCL
+uses its upstream categories. BrowseComp topics are estimates based on
+keywords in the question alone. Each question goes in one group, with
+ties resolved in a fixed order. Original row numbers, content and grading
+stay unchanged, including the checks for public research.
+
+The preview reads the upstream data once and reuses it for limit changes.
+Refresh to download again. The latest selection expires after ten minutes
+or when another Benchlab job starts. Import overwrites selected IDs only.
+A smaller import does **not** remove other installed cases or shrink a
+running suite. Build or write errors can reduce the final count.
+
+For example, call `bench.import` with the following arguments and remove
+`preview` to write the selected cases.
+
+```json
+{"source":"browsecomp","preview":true,"per_category":3,"category_limits":{"Sports":1,"Other":0}}
+```
+
+With `per_category`, an optional `limit` also caps the combined selection.
+Existing `limit`-only calls keep their original behavior.
+
+## Clean up installed cases
+
+Choose **Clean up installed cases**, choose a benchmark and set the number
+to **keep**. Preview compares installed YAML files with the current source.
+BrowseComp and BFCL need network access for this check. Terminal-Bench uses
+the fetched catalog without pulling or building images. Edited files,
+symlinks and IDs that cannot be matched stay protected. The preview lists
+protected IDs separately, so the final count can exceed your cap.
+
+Review **IDs to archive** and confirm the batch. Only the confirmed files
+move out of the active suite. No cases are imported. A per-category override
+of zero archives all eligible cases in that category. Eval history, traces,
+container images and staged tests remain in place. Wait for active evals
+or Benchlab jobs to finish before archiving or restoring.
+
+**Archived cases** lists saved batches across restarts. Restore returns
+the original files only if their hashes still match and all destination
+IDs are free. Batches live under `custom/evals/.benchlab-archive/` in the
+data directory. Include that hidden folder in backups. The separate
+legacy TB 1.0 / GAIA cleanup still deletes retired files permanently.
+
 ## Honesty note
 
 These are **JayNet-condition runs**: the agent's own toolset and prompts, our

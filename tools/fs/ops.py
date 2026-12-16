@@ -118,6 +118,9 @@ def _resolve(ctx: ToolContext, path: str, must_exist: bool = True,
     try:
         return tb_resolve_in_roots(_roots(ctx), path, must_exist)
     except PermissionError:
+        from runtime import eval_privacy
+        if eval_privacy.current() is not None:
+            raise
         # Skill files (shipped + custom) live outside the workspace, so an
         # fs.* call on one lands here. A bare "outside your workspace" refusal
         # spooked brains into writing their own converters instead of running

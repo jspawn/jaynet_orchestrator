@@ -283,7 +283,7 @@ def get_runtime():
     return _RUNTIME
 
 
-def _result_label(runtime, case, variant):
+def result_label(runtime, case, variant):
     label = (variant or {}).get("label") or brain_label(runtime)
     return f"{label or 'unknown'}-public" if case.public_digest else label
 
@@ -2059,6 +2059,7 @@ class _CaseRun:
 
     def __post_init__(self):
         self.integrity = eval_integrity.Integrity(self.case.id)
+        self.integrity.privacy.research = eval_privacy.research_case(self.case)
         if self.case.public_digest:
             self.integrity.privacy.public = True
             self.integrity.privacy.allowed = frozenset(self.tools or [])
@@ -2075,7 +2076,7 @@ async def _setup_case_run(runtime, case: EvalCase,
     Returns (ctx, None) to run the case, or (None, skip_row) when a gate
     skips it."""
     ecfg = config(runtime.config, (variant or {}).get("experiment_overlay"))
-    eval_privacy.validate(case, runtime, variant)
+    await asyncio.to_thread(eval_privacy.validate, case, runtime, variant)
     cost_budget = (variant or {}).get("experiment_cost_budget")
     if cost_budget is not None and "cap" not in cost_budget:
         remaining = cost_budget.get("remaining")
@@ -2144,6 +2145,8 @@ async def _setup_case_run(runtime, case: EvalCase,
             keep = set(tools_only)
             safe_tools = [t for t in safe_tools if t in keep]
         auto = case.tool_selection == "auto" and not fixed
+        if eval_privacy.research_case(case):
+            safe_tools = [t for t in safe_tools if t != "ask.user"]
         tools = None if auto else safe_tools
         run_disabled = ({t.name for t in runtime.registry.all()}
                         - set(safe_tools)) if auto or case.public_digest else None
@@ -2151,6 +2154,8 @@ async def _setup_case_run(runtime, case: EvalCase,
         # the gate prompt's routing doctrine advertises tools the control
         # arm doesn't have. Validated + resolved HERE, at case load.
         base_system = _base_system_of(variant)
+        if eval_privacy.research_case(case):
+            run_disabled = (run_disabled or set()) | {"ask.user"}
         missing = [t for t in (case.requires_tools or []) if t not in safe_tools]
         if missing:
             # Skippable-by-design cases (e.g. plugin tools): an install without
@@ -2237,6 +2242,9 @@ async def _sandbox_overrides(runtime, case: EvalCase, tools: list[str] | None,
 
 
 def _case_instruction(case: EvalCase, addition: str | None) -> str | None:
+    if eval_privacy.research_case(case):
+        addition = ((addition or "") + "\nUnattended research. Do not ask the user for help or permission. "
+                    "Answer from available evidence and acknowledge missing evidence.").strip()
     if "bench" not in case.tags and not case.id.startswith("gaia-"):
         return addition or None
     rule = ("Solve the task independently using the supplied materials and original sources. "
@@ -2370,7 +2378,7 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                                        "answer": "", "trajectory": "", "tools": [],
                                        "budget": {}, "note": "case cost cap reached"})
                     break
-                ask_provider = _ScriptedAsk(ask_reply)
+                ask_provider = None if ctx.integrity.privacy.research else _ScriptedAsk(ask_reply)
                 result = await runtime.run(
                     message,
                     share_private=False,
@@ -2430,7 +2438,7 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                         "trajectory": result.get("trajectory") or "",
                         "tools": list(result.get("tools_used") or []),
                         "budget": b}
-                if ask_provider.exchanges:
+                if ask_provider and ask_provider.exchanges:
                     turn["ask_interactions"] = ask_provider.exchanges
                 transcript.append(turn)
                 history.append({"role": "user", "content": message})
@@ -2658,7 +2666,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                     cost_usd=total_cost, tokens=total_tokens,
                     elapsed_s=row["elapsed_s"], status=status,
                     run_ids=run_ids, transcript=transcript,
-                    brain=_result_label(runtime, case, variant),
+                    brain=result_label(runtime, case, variant),
                     benchmark=variant is not None,
                     cache_hit_ratio=cache_hit_ratio, privacy_json=row["privacy_json"],
                     fallback=fb["fallback"], **prov)
@@ -2863,7 +2871,7 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
                     cost_usd=0.0, tokens=0, elapsed_s=0.0,
                     status="crashed", run_ids=[], transcript=[],
                     privacy_json=json.dumps({"policy": "public-research" if case.public_digest else "standard"}),
-                    brain=_result_label(runtime, case, variant),
+                    brain=result_label(runtime, case, variant),
                     benchmark=variant is not None,
                     fallback=fb["fallback"],
                     **_provenance(getattr(runtime, "config", None) or {}))

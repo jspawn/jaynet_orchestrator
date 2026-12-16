@@ -510,6 +510,7 @@ async function loadStrengths(){
   const [d,p]=await Promise.all([
     (await api("/api/admin/config")).json(),
     (await api("/api/admin/presets")).json()]);
+  _presets=p;
   const flat=d.config||{}, tags={};
   const reg=(p&&p.strengths_registry)||{};
   for(const t of Object.keys(reg)) (tags[t]=tags[t]||{}).desc=reg[t];
@@ -814,9 +815,10 @@ function presetDrop(e,targetName){
   savePresetOrder();
 }
 function renderPresetRows(){
-  const fallback=_presets.presets.find(p=>!p.archived&&p.alias==="local-orchestrator");
-  const chatTop=_presets.presets.find(p=>!p.archived&&p.alias==="local-chat");
-  $("#presetRows").innerHTML=priorityRows().map((p,i)=>{
+  const ordered=priorityRows();
+  const fallback=ordered.find(p=>!p.cloud&&!p.archived&&p.alias==="local-orchestrator");
+  const chatTop=ordered.find(p=>!p.cloud&&!p.archived&&p.alias==="local-chat");
+  $("#presetRows").innerHTML=ordered.map((p,i)=>{
     const slots=slotOf(p.name).map(s=>`<span class="pill up">${esc(s)}</span>`).join(" ");
     const ranks=(p.strengths||[]).map(t=>presetStrengthRank(p,t));
     const priorityTip=`Global priority ${i+1}: matching strength routing and failover try this order. Boot model slots stay independent.${ranks.length?"\n"+ranks.join("\n"):""}`;
@@ -3727,18 +3729,31 @@ $("#evExport").onclick=()=>{
 $("#evDraft").onclick=()=>openDraft("eval");
 
 // -- run bar + status poll --
+let _evStartBusy=false;
 async function evalStart(body){
-  if($("#evPublicResearch").checked){
-    body.public_research=true;
-    $("#evRunNote").textContent="Verifying public cases…";
+  if(_evStartBusy) return;
+  _evStartBusy=true;
+  const btns=["#evRunSel","#evRunTagBtn","#evRunAll","#evRunDelta"].map(s=>$(s)).filter(Boolean);
+  btns.forEach(b=>b.disabled=true);
+  try{
+    const mode=$("#evPublicResearch").value;
+    if(mode!=="auto") body.public_research=mode==="strict";
+    if(mode!=="standard"){
+      const n=$("#evRunNote"); n.className="note"; n.textContent="Verifying public cases…";
+    }
+    const r=await api("/api/admin/evals/run",{method:"POST",
+      headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){ note($("#evRunNote"),typeof j.detail==="string"?j.detail:"error",false); return; }
+    $("#evPublicResearch").value="auto";
+    note($("#evRunNote"),"started "+j.cases+" case(s)"+evalResearchNote(j),true);
+    pollEvalStatus();
+  }catch(e){
+    note($("#evRunNote"),"request failed: "+(e?.message||e),false);
+  }finally{
+    _evStartBusy=false;
+    btns.forEach(b=>b.disabled=false);
   }
-  const r=await api("/api/admin/evals/run",{method:"POST",
-    headers:{"content-type":"application/json"},body:JSON.stringify(body)});
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok){ note($("#evRunNote"),typeof j.detail==="string"?j.detail:"error",false); return; }
-  $("#evPublicResearch").checked=false;
-  note($("#evRunNote"),"started "+j.cases+" case(s)",true);
-  pollEvalStatus();
 }
 $("#evRunSel").onclick=()=>{
   if(_evChecked.size){ evalStart({ids:[..._evChecked]}); return; }
@@ -3878,6 +3893,16 @@ $("#evCaseSearch").oninput=renderMatchedRows;
 $("#evOutcome").onchange=renderMatchedRows;
 $("#evHistoryClear").onclick=()=>{ _evFocus=null; loadEvalResults(); };
 $("#evHistory").ontoggle=loadEvalResults;
+function evalResearchNote(j){
+  return j.browsecomp?" · "+j.public_cases+"/"+j.browsecomp+" BrowseComp cases in public mode":"";
+}
+function evalPrivacyStats(p){
+  if(!p) return "";
+  const group=(label,g)=>label+" "+g.runs+" ("+g.passes+" passed)";
+  return "Valid runs · "+group("Privacy interrupted",p.interrupted)+" · "+
+    group("No block",p.clear)+" · Unknown "+p.unknown.runs+
+    ". A privacy denial in the main run or a worker counts once per run. Scores stay unchanged.";
+}
 function evalPrivacySummary(raw){
   if(!raw) return "";
   let p;
@@ -4358,25 +4383,37 @@ $("#evBmCancel").onclick=async()=>{
   const r=await api("/api/admin/evals/cancel",{method:"POST"});
   if(r.ok){ note($("#evBmRunNote"),"cancel requested — stops after the current case",true); evBmStatus(); }
 };
+let _evBmRunBusy=false;
 $("#evBmRun").onclick=async()=>{
+  if(_evBmRunBusy) return;
   const variants=evBmCollect();
   if(!variants||!variants.length){ note($("#evBmRunNote"),"add at least one variant",false); return; }
   const body={variants};
   const id=$("#evBmCase").value.trim(), tag=$("#evBmTag").value.trim();
   if(id) body.id=id; else if(tag) body.tag=tag;
   else { note($("#evBmRunNote"),"pick a tag or a case id",false); return; }
-  if($("#evBmPublicResearch").checked){
-    body.public_research=true;
-    $("#evBmRunNote").textContent="Verifying public cases…";
+  _evBmRunBusy=true;
+  const btn=$("#evBmRun"); btn.disabled=true;
+  try{
+    const mode=$("#evBmPublicResearch").value;
+    if(mode!=="auto") body.public_research=mode==="strict";
+    if(mode!=="standard"){
+      const n=$("#evBmRunNote"); n.className="note"; n.textContent="Verifying public cases…";
+    }
+    const r=await api("/api/admin/evals/benchmark/run",{method:"POST",
+      headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){ note($("#evBmRunNote"),studioDetail(j),false); return; }
+    $("#evBmPublicResearch").value="auto";
+    note($("#evBmRunNote"),"started: "+j.runs+" runs ("+j.cases+" cases × "+j.variants+" variants)"+evalResearchNote(j),true);
+    if(!_evBmPoll) _evBmPoll=setInterval(evBmStatus,4000);
+    evBmStatus();
+  }catch(e){
+    note($("#evBmRunNote"),"request failed: "+(e?.message||e),false);
+  }finally{
+    _evBmRunBusy=false;
+    btn.disabled=false;
   }
-  const r=await api("/api/admin/evals/benchmark/run",{method:"POST",
-    headers:{"content-type":"application/json"},body:JSON.stringify(body)});
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok){ note($("#evBmRunNote"),studioDetail(j),false); return; }
-  $("#evBmPublicResearch").checked=false;
-  note($("#evBmRunNote"),"started: "+j.runs+" runs ("+j.cases+" cases × "+j.variants+" variants)",true);
-  if(!_evBmPoll) _evBmPoll=setInterval(evBmStatus,4000);
-  evBmStatus();
 };
 
 // Benchmark label filtering: brain labels that map to a CURRENT catalog
@@ -4693,6 +4730,7 @@ async function loadEvalStats(){
     _evCases=[];
     renderMatchedRows();
     $("#evKpis").replaceChildren();
+    $("#evPrivacyStats").textContent="";
     $("#evCaseStatRows").replaceChildren();
     $("#evStatsNote").textContent="";
     $("#evCoverage").textContent="Could not load results. Try Refresh.";
@@ -4700,6 +4738,7 @@ async function loadEvalStats(){
   }
   if(seq!==_evStatsRequest) return;
   renderMatchedResults(d.overview);
+  $("#evPrivacyStats").textContent=evalPrivacyStats(d.privacy);
   const k=d.kpis||{}, pcs=d.per_case||[];
   const jm=k.judge_models||[];
   const noteEl=$("#evStatsNote");
