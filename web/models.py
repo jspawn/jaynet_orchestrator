@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
     message: str
+    model_scope: Literal["local", "all"] = "local"
     share_private: bool = False
     auto_confirm: bool = False
     think: bool = True                       # Qwen3 chain-of-thought on/off

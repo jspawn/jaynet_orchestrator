@@ -1122,20 +1122,17 @@
 #qsPop .qs-advtoggle:hover{color:var(--accent)}
 #qsPop .qs-hint{font-size:10px;opacity:.5;margin:4px 0 0}
 
-/* ---------- session mode toggle: orch vs. chat (local-chat model) ---------- */
-.mode-toggle{display:inline-flex;align-items:center;padding:2px;gap:2px;
+/* ---------- model access ---------- */
+.mode-toggle{display:inline-flex;align-items:center;padding:2px;gap:2px;white-space:nowrap;
   border:1px solid var(--border);border-radius:var(--r-sm);background:var(--panel2)}
-.mode-toggle.switching{opacity:.65;pointer-events:none}
 .mode-btn{border:0;background:transparent;color:var(--muted);font-family:var(--mono);
   font-size:11px;font-weight:700;letter-spacing:.03em;padding:3px 9px;border-radius:var(--r-xs);
   cursor:pointer;line-height:1.2;transition:background .12s,color .12s}
 .mode-btn:hover{color:var(--fg)}
 .mode-btn.active{background:var(--accent);color:var(--on-accent)}
-.mode-btn[data-mode="chat"].active{background:#2d9d78;color:#fff}
+.mode-btn[data-mode="all"].active{background:#2d9d78;color:#fff}
 .mode-btn:disabled{opacity:.45;cursor:not-allowed}
-body.chat-mode form::before{color:#2d9d78}
-body.light .mode-btn[data-mode="chat"].active{background:#1e8e5a;color:#fff}
-body.light.chat-mode form::before{color:#1e8e5a}
+body.light .mode-btn[data-mode="all"].active{background:#1e8e5a;color:#fff}
 
 /* ---------- nerd mode: CLI vibe (configured in Account → Appearance, gated on body.nerd) ----------
    Monospace everywhere, sharp corners, bubbles flattened into log lines with
@@ -1283,11 +1280,12 @@ body.light.nerd form{background:rgba(255,255,255,.55)}
   body{position:fixed;top:var(--vvt,0px);left:0;right:0;width:100%;
     height:var(--vvh,100dvh);overflow:hidden;
     padding-bottom:env(safe-area-inset-bottom,0px)}
-  /* Keep header single-row and compact so it never eats vertical height */
-  header{flex-wrap:nowrap;min-height:44px;padding:5px 8px;gap:6px}
+  /* Let the scope switch wrap when project and brain chips fill the row. */
+  header{flex-wrap:wrap;flex-shrink:0;min-height:44px;padding:5px 8px;gap:6px}
+  .mode-toggle{order:1;margin-inline:auto}
   header .icon-btn{padding:5px 7px;font-size:15px}
   .proj-chip{max-width:96px;padding:3px 7px;font-size:11px;gap:4px}
-  .mode-btn{padding:3px 7px;font-size:10.5px}
+  .mode-btn{min-height:28px;padding:3px 7px;font-size:10.5px}
   /* Sidebar drawer tracks the visual viewport above any open keyboard */
   #sidebar,#toolbar,#projbar{top:var(--vvt,0px);bottom:auto;height:var(--vvh,100dvh);
     width:min(86vw,330px)}

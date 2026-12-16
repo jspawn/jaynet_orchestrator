@@ -23,7 +23,7 @@ SHIPPED = yaml.safe_load((ROOT / "config" / "runtime.yaml")
 
 # Keys the runtime injects into a section at boot (never present in yaml) —
 # excluded from the defaults-vs-shipped comparison.
-RUNTIME_INJECTED = {"models": {"slots", "gpu_info", "cloud"}}
+RUNTIME_INJECTED = {"models": {"slots", "gpu_info", "cloud", "routing_order"}}
 
 # Keys the loader itself rewrites (relative path → absolute under the data
 # dir) — excluded from the load-is-unchanged comparison. processes gets

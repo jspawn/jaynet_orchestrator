@@ -21,6 +21,33 @@ Unknown/empty aliases are NOT local: the gate fails closed.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
+# Inherited by chat tasks, slash commands and nested workers. Background
+# callers outside a chat keep their existing explicit cloud policy.
+chat_scope: ContextVar[str] = ContextVar("chat_model_scope", default="")
+
+
+def model_scope(config: dict) -> str:
+    return chat_scope.get() or (config.get("models") or {}).get("model_scope", "")
+
+
+def local_only(config: dict) -> bool:
+    return model_scope(config) == "local"
+
+
+def guard_model_request(config: dict, body: dict) -> None:
+    if not local_only(config):
+        return
+    if not is_local_alias(body.get("model"), config):
+        raise ValueError("Local only blocks this cloud model. Select All models to use it.")
+    # Keep compatible, verified local failover. Reject any other chain.
+    targets = [target for group in body.get("fallbacks") or []
+               for chain in group.values() for target in chain]
+    if not targets or cloud_targets(targets, config):
+        body.pop("fallbacks", None)
+        body["disable_fallbacks"] = True
+
 
 def local_aliases(config: dict) -> frozenset:
     """Local aliases, including internal aliases of local preset deployments."""
@@ -43,6 +70,9 @@ def is_local_alias(alias: str | None, config: dict) -> bool:
     cloud_aliases = ({str(k) for k in cloud} if isinstance(cloud, dict) else {
         str(r.get("litellm_alias") or r.get("name") or "")
         for r in cloud if isinstance(r, dict)})
+    if isinstance(cloud, dict):
+        cloud_aliases.update(str(r.get("litellm_alias") or "")
+                             for r in cloud.values() if isinstance(r, dict))
     if alias in cloud_aliases:
         return False
     return alias.startswith("local-") or alias in local_aliases(config)
@@ -65,6 +95,8 @@ def privacy_refusal(ctx, aliases) -> str | None:
     Tools see the run's taint state via ctx.private_taint but have no
     confirm-provider seam, so unlike the loop's llm.call gate (which can ask
     the human per call) a tainted run is a hard REFUSE here — fail safe."""
+    if local_only(ctx.config) and cloud_targets(aliases, ctx.config):
+        return "Local only blocks cloud models for this turn."
     if getattr(ctx, "share_private", False) or not getattr(ctx, "private_taint", False):
         return None
     cloud = cloud_targets(aliases, ctx.config)

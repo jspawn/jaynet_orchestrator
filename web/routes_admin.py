@@ -578,7 +578,12 @@ def register(app, s):
         # in the UI so "default" stops being an invisible hardcoded path.
         default_bin = (_os.environ.get("LLAMA_BIN", "").strip()
                        or str(_rp.HOME / "bin" / "llama-server"))
-        return {"presets": presets, "slots": slots, "slot_names": slot_names,
+        return {"presets": presets, "routing_order": _store().model_order(),
+                "cloud_models": [{k: row[k] for k in
+                                  ("name", "litellm_alias", "strengths", "enabled", "role")}
+                                 | {"ready": not row["key_env"] or row["key_set"]}
+                                 for row in _cloud_payload()["models"]],
+                "slots": slots, "slot_names": slot_names,
                 "gpus": gpus, "binaries": binaries,
                 "default_binary": {"path": default_bin,
                                    "exists": _os.access(default_bin, _os.X_OK)},
@@ -717,7 +722,7 @@ def register(app, s):
             # boolean only — key VALUES never leave jaynet.env
             r["key_set"] = bool(r["key_env"]) and bool(
                 _os.environ.get(r["key_env"]))
-        out = {"models": rows}
+        out = {"models": rows, "strengths_registry": (runtime.config.get("models") or {}).get("strengths") or {}}
         if proxy:
             out["proxy"] = proxy
         return out
@@ -733,10 +738,17 @@ def register(app, s):
         if not isinstance(rows, list):
             raise HTTPException(400, "models must be a list of objects")
         try:
-            cs.CloudStore(ps.db_path_for(runtime.config)).replace_all(rows)
+            cloud_store = cs.CloudStore(ps.db_path_for(runtime.config))
+            previous = cloud_store.list()
+            cloud_store.replace_all(rows)
         except ValueError as e:
             raise HTTPException(400, str(e))
         cs.load_into_config(runtime.config)
+        # Strength edits affect the runtime only. Avoid interrupting in-flight
+        # requests by restarting the proxy when deployments are unchanged.
+        if ([dict(r, strengths=[]) for r in previous] ==
+                [dict(r, strengths=[]) for r in cloud_store.list()]):
+            return _cloud_payload("applied without proxy reload")
         try:
             cs.write_rendered(runtime.config)
             proxy = await _reload_proxy()

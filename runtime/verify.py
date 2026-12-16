@@ -412,8 +412,8 @@ async def review_delegation(task: str, answer: str, evidence: dict,
     outcome."""
     import time as _time
     call = call or _default_review_call
-    if private_taint and not share_private:
-        from runtime import cloud_gate
+    from runtime import cloud_gate
+    if cloud_gate.local_only(config) or (private_taint and not share_private):
         local = [a for a in aliases if cloud_gate.is_local_alias(a, config)]
         if len(local) < len(list(aliases)):
             logging.getLogger(__name__).info(

@@ -24,6 +24,7 @@ restores the evicted set after the child run (models.swap_back).
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 
 from runtime import serving as S
@@ -169,9 +170,33 @@ async def _live_routes(config: dict) -> list[dict]:
     return sorted(found.values(), key=lambda s: rank.get(s.get("preset"), len(rank)))
 
 
+def cloud_routes(config: dict) -> list[dict]:
+    """Only explicit All models turns may spend on a tagged cloud specialist."""
+    from runtime.cloud_gate import model_scope
+    from runtime.preset_store import allowed_presets
+    models = config.get("models") or {}
+    cloud = models.get("cloud")
+    if (model_scope(config) != "all" or allowed_presets(config)
+            or not isinstance(cloud, dict)):
+        return []
+    return [{"preset": "cloud:" + name, "alias": row["litellm_alias"],
+             "strengths": row["strengths"], "cloud": True}
+            for name, row in cloud.items()
+            if isinstance(row, dict) and row.get("enabled", True)
+            and row.get("litellm_alias") and row.get("strengths")
+            and (not row.get("key_env") or os.environ.get(row["key_env"]))]
+
+
+def ordered_routes(config: dict, local: list[dict]) -> list[dict]:
+    routes = local + cloud_routes(config)
+    order = (config.get("models") or {}).get("routing_order") or []
+    rank = {name: i for i, name in enumerate(order)}
+    return sorted(routes, key=lambda r: rank.get(r.get("preset"), len(order)))
+
+
 async def route_strength(config: dict, wanted: str) -> str | None:
     """Highest-priority LIVE exact strength holder, then allround holder."""
-    routes = await _live_routes(config)
+    routes = ordered_routes(config, await _live_routes(config))
     for route in routes:
         if wanted in (route.get("strengths") or []):
             return route["alias"]
@@ -183,7 +208,7 @@ async def route_strength(config: dict, wanted: str) -> str | None:
 
 async def route_strength_exact(config: dict, wanted: str) -> str | None:
     """Highest-priority live exact holder; no allround fallback."""
-    for route in await _live_routes(config):
+    for route in ordered_routes(config, await _live_routes(config)):
         if wanted in (route.get("strengths") or []):
             return route["alias"]
     return None
@@ -202,22 +227,28 @@ async def strength_plans(config: dict, wanted: str) -> list[dict]:
     # Live probes are authoritative about the serving model's tags (and may be
     # legacy/custom entries absent from the catalog). Unknown live names append
     # after priority-ranked catalog entries and are never hot-loaded.
-    names = list(presets) + [n for n in live if n not in presets]
+    candidates = ordered_routes(config, [
+        live.get(name) or {"preset": name, "strengths": p.get("strengths")}
+        for name, p in presets.items()] + [r for n, r in live.items() if n not in presets])
     plans = []
     for exact in (True, False):
-        for name in names:
+        for candidate in candidates:
+            name = candidate["preset"]
             p = presets.get(name) or {}
             current = live.get(name)
             if p.get("archived") or not preset_allowed(config, name):
                 continue
-            alias = (current or {}).get("alias") or p.get("alias")
+            alias = candidate.get("alias") or p.get("alias")
             if not alias or p.get("alias") in ("local-orchestrator", "local-chat"):
                 continue
-            strengths = ((current or {}).get("strengths")
-                         if current else p.get("strengths")) or []
+            strengths = candidate.get("strengths") or []
             if (wanted in strengths) != exact:
                 continue
             if not exact and "allround" not in strengths:
+                continue
+            if candidate.get("cloud"):
+                plans.append({"mode": "cloud", "alias": alias, "target": alias,
+                              "preset": name, "allround": not exact})
                 continue
             target = route_target(presets, name) if name in presets else alias
             if current:

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from fastapi import Header, HTTPException, Request
 
-from runtime import __version__
+from runtime import __version__, cloud_gate
 from runtime import imp as imp_mod
 from runtime.chat_mode import ChatModeManager, live_chat_preset, resolve_chat_target
 from runtime.outputs import sweep, sweep_scratch
@@ -290,6 +290,12 @@ def _register_chat_mode_routes(app, s, chat_mode: ChatModeManager,
                 status_code=int(res.get("status_code") or 400),
                 detail=str(res.get("error") or "mode switch failed"))
         return res
+
+
+def _check_brain_scope(config: dict, selected: str) -> None:
+    if cloud_gate.local_only(config) and not cloud_gate.is_local_alias(selected, config):
+        raise HTTPException(409, "Local only blocks the selected cloud brain. "
+                                 "Select All models or switch to a local brain with /impstop.")
 
 
 async def _chat_mode_overrides(req: ChatRequest, runtime,
@@ -860,6 +866,7 @@ def register(app, s):
             ro["force_tools"] = _force_tools
         if run_overrides_extra:
             ro.update(run_overrides_extra)
+        _check_brain_scope(runtime.config, model_override or imp_model or runtime.model)
         coro = runtime.run(
             message,
             share_private=share_private,
@@ -1092,6 +1099,13 @@ def register(app, s):
 
     @app.post("/api/chat")
     async def chat(req: ChatRequest, request: Request):
+        token = cloud_gate.chat_scope.set(req.model_scope)
+        try:
+            return await _chat_with_scope(req, request)
+        finally:
+            cloud_gate.chat_scope.reset(token)
+
+    async def _chat_with_scope(req: ChatRequest, request: Request):
         prewarmer.cancel()
         run_id = uuid.uuid4().hex
         u = _user(request)

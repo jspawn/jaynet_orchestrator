@@ -485,8 +485,8 @@ function slotOf(name){ const out=[]; for(const [s,p] of Object.entries(_presets.
 function renderStrengthsHint(){
   const el=$("#peStrengthsHint"); if(!el||!_presets) return;
   const reg=_presets.strengths_registry||{};
-  const carriers={};
-  (_presets.presets||[]).forEach(p=>(p.strengths||[]).forEach(t=>{
+  const carriers=Object.create(null);
+  priorityRows().forEach(p=>(p.strengths||[]).forEach(t=>{
     (carriers[t]=carriers[t]||[]).push(p.name); }));
   const parts=Object.entries(reg).map(([t,d])=>{
     const c=carriers[t];
@@ -521,8 +521,8 @@ async function loadStrengths(){
 }
 function renderStrengths(){
   if(!_strengths) return;
-  const carriers={};
-  ((_presets&&_presets.presets)||[]).forEach(p=>(p.strengths||[]).forEach(t=>{
+  const carriers=Object.create(null);
+  priorityRows().forEach(p=>(p.strengths||[]).forEach(t=>{
     (carriers[t]=carriers[t]||[]).push(p.name); }));
   $("#strengthRows").innerHTML=Object.keys(_strengths.tags).sort().map(t=>{
     const m=_strengths.tags[t];
@@ -634,12 +634,35 @@ $("#binSave").onclick=async()=>{
 // ---- cloud models (llm.call escalation path) ----
 let _cloud=null, _ceTarget=null;   // _ceTarget: name being edited, null = new
 async function loadCloud(){ _cloud=await (await api("/api/admin/cloud-models")).json(); renderCloudRows(); }
+function cloudStrengths(){
+  return [...new Set($("#ceStrengths").value.split(",").map(t=>t.trim().toLowerCase()).filter(Boolean))];
+}
+function renderCloudTags(){
+  const registry=_presets?.strengths_registry||_cloud.strengths_registry||{}, tags=new Set(cloudStrengths());
+  const box=$("#ceTags");
+  box.replaceChildren();
+  for(const tag of new Set([...Object.keys(registry).filter(t=>registry[t]),"allround",...tags])){
+    const b=document.createElement("button");
+    b.type="button";
+    b.textContent=tag;
+    b.title=registry[tag]||tag;
+    b.className=tags.has(tag)?"primary":"";
+    b.setAttribute("aria-pressed",String(tags.has(tag)));
+    b.onclick=()=>{
+      if(tags.has(tag)) tags.delete(tag); else tags.add(tag);
+      $("#ceStrengths").value=[...tags].join(", ");
+      renderCloudTags();
+    };
+    box.appendChild(b);
+  }
+}
+$("#ceStrengths").oninput=renderCloudTags;
 function renderCloudRows(){
   $("#cloudRows").innerHTML=(_cloud.models||[]).map(m=>{
     const key=m.key_env?(m.key_set?'<span class="pill st up">set</span>':'<span class="pill st down">missing</span>')
       :'<span class="muted">—</span>';
     const state=m.enabled?'<span class="pill st up">on</span>':'<span class="pill">off</span>';
-    return `<tr${m.enabled?"":' class="muted" style="opacity:.55"'}><td><b>${esc(m.name)}</b><div class="muted" style="font-size:11px">${esc(m.role||"")}</div></td>
+    return `<tr${m.enabled?"":' class="muted" style="opacity:.55"'}><td><b>${esc(m.name)}</b> ${(m.strengths||[]).map(t=>`<span class="pill">${esc(t)}</span>`).join(" ")}<div class="muted" style="font-size:11px">${esc(m.role||"")}</div></td>
       <td class="muted">${esc(m.litellm_alias)}</td>
       <td class="muted" style="font-size:12px">${esc(m.provider_model)}</td>
       <td>${key}</td>
@@ -658,7 +681,7 @@ function renderCloudRows(){
       body:JSON.stringify({models:rows})});
     const j=await r.json();
     if(!r.ok){ note($("#cloudNote"),j.detail||"error",false); return; }
-    _cloud=j; renderCloudRows(); note($("#cloudNote"),"deleted — "+(j.proxy||"applied"),true);
+    _cloud=j; renderCloudRows(); if(_presets) await loadPresets(); note($("#cloudNote"),"deleted — "+(j.proxy||"applied"),true);
   });
 }
 function editCloud(name){
@@ -675,6 +698,8 @@ function editCloud(name){
   $("#ceThinking").value=m?m.thinking:"on";
   $("#ceFallbacks").value=m?(m.fallbacks||[]).join(", "):"local-orchestrator";
   $("#ceRole").value=m?m.role||"":"";
+  $("#ceStrengths").value=(m?.strengths||[]).join(", ");
+  renderCloudTags();
   $("#ceEnabled").checked=m?m.enabled:true;
   $("#cloudEditSec").style.display="block";
   $("#cloudEditSec").scrollIntoView({behavior:"smooth",block:"nearest"});
@@ -686,7 +711,7 @@ $("#ceSave").onclick=async()=>{
   const row={ name:$("#ceName").value.trim(), litellm_alias:$("#ceAlias").value.trim(),
     provider_model:$("#ceProvider").value.trim(), api_base:$("#ceBase").value.trim(),
     key_env:$("#ceKeyEnv").value.trim(), input_cost:num("#ceCostIn"), output_cost:num("#ceCostOut"),
-    thinking:$("#ceThinking").value,
+    thinking:$("#ceThinking").value, strengths:cloudStrengths(),
     fallbacks:$("#ceFallbacks").value.split(",").map(s=>s.trim()).filter(Boolean),
     enabled:$("#ceEnabled").checked, role:$("#ceRole").value.trim() };
   const rows=(_cloud.models||[]).filter(m=>m.name!==_ceTarget);
@@ -696,7 +721,7 @@ $("#ceSave").onclick=async()=>{
     body:JSON.stringify({models:rows})});
   const j=await r.json();
   if(!r.ok){ note($("#ceNote"),j.detail||"error",false); return; }
-  _cloud=j; renderCloudRows(); $("#cloudEditSec").style.display="none";
+  _cloud=j; renderCloudRows(); if(_presets) await loadPresets(); $("#cloudEditSec").style.display="none";
   note($("#cloudNote"),"saved — "+(j.proxy||"applied"),true);
 };
 function renderGpuRows(){
@@ -738,11 +763,19 @@ function vramCell(p){
   return `<span class="muted" title="no footprint known — the loader can't pack this model by fit">—</span>`;
 }
 let _presetDragName=null, _presetOrderSaving=false;
+function priorityRows(){
+  const cloud=(_presets?.cloud_models||[]).map(m=>({...m,cloud:m.name,
+    name:"cloud:"+m.name,alias:m.litellm_alias,unavailable:!m.enabled||!m.ready}));
+  const rank=new Map((_presets?.routing_order||[]).map((name,i)=>[name,i]));
+  return [...(_presets?.presets||[]),...cloud].sort((a,b)=>
+    (rank.get(a.name)??Infinity)-(rank.get(b.name)??Infinity));
+}
 function presetStrengthRank(p,tag){
+  if(p.unavailable) return tag+" — unavailable";
   if(p.archived) return `${tag} — archived, not routed`;
   if(p.alias==="local-orchestrator") return `${tag} — brain, not a specialist candidate`;
   if(p.alias==="local-chat") return `${tag} — chat mode preset, not a specialist candidate`;
-  const holders=_presets.presets.filter(q=>!q.archived&&q.alias!=="local-orchestrator"&&q.alias!=="local-chat"&&(q.strengths||[]).includes(tag));
+  const holders=priorityRows().filter(q=>!q.unavailable&&!q.archived&&q.alias!=="local-orchestrator"&&q.alias!=="local-chat"&&(q.strengths||[]).includes(tag));
   return `${tag} rank ${holders.findIndex(q=>q.name===p.name)+1} of ${holders.length}`;
 }
 function clearPresetDropMarkers(){
@@ -750,7 +783,7 @@ function clearPresetDropMarkers(){
     r.classList.remove("preset-drop-before","preset-drop-after"));
 }
 async function savePresetOrder(){
-  const names=_presets.presets.map(p=>p.name);
+  const names=priorityRows().map(p=>p.name);
   _presetOrderSaving=true;
   try{
     const r=await api("/api/admin/preset-order",{method:"PUT",headers:{"content-type":"application/json"},
@@ -768,7 +801,7 @@ function presetDrop(e,targetName){
   const source=_presetDragName;
   clearPresetDropMarkers(); _presetDragName=null;
   if(!source||source===targetName||_presetOrderSaving) return;
-  const rows=_presets.presets, from=rows.findIndex(p=>p.name===source);
+  const rows=priorityRows(), from=rows.findIndex(p=>p.name===source);
   if(from<0) return;
   const rect=e.currentTarget.getBoundingClientRect();
   const after=e.clientY>=rect.top+rect.height/2;
@@ -776,16 +809,25 @@ function presetDrop(e,targetName){
   let at=rows.findIndex(p=>p.name===targetName);
   if(after) at++;
   rows.splice(at,0,moved);
+  _presets.routing_order=rows.map(p=>p.name);
   renderPresetRows();
   savePresetOrder();
 }
 function renderPresetRows(){
   const fallback=_presets.presets.find(p=>!p.archived&&p.alias==="local-orchestrator");
   const chatTop=_presets.presets.find(p=>!p.archived&&p.alias==="local-chat");
-  $("#presetRows").innerHTML=_presets.presets.map((p,i)=>{
+  $("#presetRows").innerHTML=priorityRows().map((p,i)=>{
     const slots=slotOf(p.name).map(s=>`<span class="pill up">${esc(s)}</span>`).join(" ");
     const ranks=(p.strengths||[]).map(t=>presetStrengthRank(p,t));
     const priorityTip=`Global priority ${i+1}: matching strength routing and failover try this order. Boot model slots stay independent.${ranks.length?"\n"+ranks.join("\n"):""}`;
+    if(p.cloud) return `<tr class="preset-row" data-preset-name="${esc(p.name)}" draggable="true">
+      <td class="preset-priority-cell"><span class="preset-drag-handle">⠿</span><span title="${esc(priorityTip)}">${i+1}</span></td>
+      <td><b>${esc(p.cloud)}</b> <span class="pill">cloud</span></td>
+      <td colspan="4" class="muted">${!p.enabled?"disabled":!p.ready?"key missing":"All models"}</td>
+      <td class="muted">${esc(p.alias)}</td><td></td>
+      <td>${(p.strengths||[]).map(t=>`<span class="pill" title="${esc(presetStrengthRank(p,t))}">${esc(t)}</span>`).join(" ")}</td>
+      <td class="muted">${esc(p.role||"")}</td>
+      <td style="text-align:right"><button data-cloud-edit="${esc(p.cloud)}">edit</button></td></tr>`;
     const swProf=p.profile||{};
     const swCap=(!p.archived&&p.alias==="local-swarm")
       ? ((swProf.concurrency||swProf.max_replicas)?` · ${swProf.concurrency||1}×${swProf.max_replicas||1}`:"")
@@ -801,6 +843,11 @@ function renderPresetRows(){
         <button data-x="${esc(p.name)}" title="Export as .jaypack (shareable preset pack)">export</button>
         <button class="danger" data-del="${esc(p.name)}">delete</button></td></tr>`;
   }).join("");
+  $("#presetRows").querySelectorAll("[data-cloud-edit]").forEach(b=>b.onclick=async()=>{
+    await loadCloud();
+    goTab("models","cloud");
+    editCloud(b.dataset.cloudEdit);
+  });
   $("#presetRows").querySelectorAll(".preset-row").forEach(row=>{
     row.ondragstart=e=>{
       if(_presetOrderSaving){ e.preventDefault(); return; }

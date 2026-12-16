@@ -495,6 +495,7 @@ class ModelsConfig(_Section):
     # Runtime-injected by cloud_store.load_into_config (the cloud_models DB
     # table): friendly name → litellm alias map. Same exclusion.
     cloud: dict[str, Any] = {}
+    routing_order: list[str] = []
 
 
 class ProcessesConfig(_Section):

@@ -496,6 +496,8 @@ class ModelClientMixin:
                           think_switch=self._think_aliases,
                           reasoning_budget=self._reasoning_budget_for(model),
                           system_first=_system_first_for(self.config, model))
+        from runtime.cloud_gate import guard_model_request
+        guard_model_request(self.config, body)
         timeout_s = self._turn_timeout_s()
         guard = self._model_sem(model) or _NULL_ASYNC_CTX
         delays = self._retry_delays_s()
@@ -709,6 +711,8 @@ class ModelClientMixin:
                           think_switch=self._think_aliases,
                           reasoning_budget=self._reasoning_budget_for(model),
                           system_first=_system_first_for(self.config, model))
+        from runtime.cloud_gate import guard_model_request
+        guard_model_request(self.config, body)
         content_parts: list[str] = []     # answer text only (think stripped)
         tool_calls: dict[int, dict] = {}   # index -> assembled tool call
         usage: dict = {}

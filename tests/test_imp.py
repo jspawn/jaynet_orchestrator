@@ -260,7 +260,10 @@ async def test_chat_run_uses_override_model_budget_ctxguard(web_app, web_client,
         "alias": "kimi-k3", "kind": "cloud", "budget": 0.5, "ctxguard": 200000})
     seen = _record_run(app)
     async with web_client(app) as c:
-        await _chat_run(c, seen, {"message": "work"})
+        blocked = await c.post("/api/chat", json={"message": "work"})
+        assert blocked.status_code == 409
+        assert "Local only" in blocked.json()["detail"]
+        await _chat_run(c, seen, {"message": "work", "model_scope": "all"})
     assert seen["model"] == "kimi-k3"
     assert seen["budget_overrides"]["max_cost_usd"] == 0.5   # tightened 1.0 -> 0.5
     assert seen["run_overrides"]["context_tokens"] == 200000

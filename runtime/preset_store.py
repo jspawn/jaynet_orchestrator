@@ -480,6 +480,9 @@ def alias_allowed(config: dict, alias: str | None) -> bool:
     active, aliases that do not resolve to an allowed preset (including cloud
     aliases) are denied rather than becoming a routing side channel.
     """
+    from runtime.cloud_gate import is_local_alias, local_only
+    if alias and local_only(config) and not is_local_alias(alias, config):
+        return False
     allowed = allowed_presets(config)
     if allowed is None or not alias:
         return True
@@ -912,14 +915,31 @@ class PresetStore:
         return out, slots
 
     # ---- write ------------------------------------------------------------
+    def _model_order(self, c: sqlite3.Connection) -> list[str]:
+        rows = list(c.execute("SELECT name FROM presets ORDER BY rowid"))
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_models'").fetchone():
+            rows.extend(c.execute("SELECT 'cloud:' || name AS name FROM cloud_models ORDER BY rowid"))
+        raw = c.execute("SELECT value FROM meta WHERE key='preset_order'").fetchone()
+        return [r["name"] for r in self._apply_order(rows, raw[0] if raw else None)]
+
+    def model_order(self) -> list[str]:
+        self.ensure()
+        with self._conn() as c:
+            return self._model_order(c)
+
     def set_order(self, names: list) -> None:
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
             raise ValueError("preset order must be a list of preset names")
         self.ensure()
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
-            current = [r["name"] for r in
-                       c.execute("SELECT name FROM presets ORDER BY rowid")]
+            current = self._model_order(c)
+            if not any(n.startswith("cloud:") for n in names):
+                # Legacy clients reorder local positions only.
+                local = iter(names)
+                names = [n if n.startswith("cloud:") else next(local, "")
+                         for n in current] + list(local)
+                names = [n for n in names if n]
             current_set = set(current)
             name_set = set(names)
             duplicates = sorted({n for n in names if names.count(n) > 1})

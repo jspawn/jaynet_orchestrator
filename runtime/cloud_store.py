@@ -52,11 +52,11 @@ CREATE TABLE IF NOT EXISTS cloud_models(
   name TEXT PRIMARY KEY,
   litellm_alias TEXT, provider_model TEXT, api_base TEXT, key_env TEXT,
   input_cost REAL, output_cost REAL, thinking TEXT, fallbacks TEXT,
-  enabled INTEGER, role TEXT, updated_at REAL);
+  enabled INTEGER, role TEXT, updated_at REAL, strengths TEXT DEFAULT '[]');
 """
 _COLS = ("name", "litellm_alias", "provider_model", "api_base", "key_env",
          "input_cost", "output_cost", "thinking", "fallbacks", "enabled",
-         "role", "updated_at")
+         "role", "updated_at", "strengths")
 
 # Seed-only metadata the litellm.yaml can't supply: friendly alias, the short
 # role shown in the llm.call enum, and the default thinking behavior.
@@ -125,6 +125,10 @@ class CloudStore:
                             "PRAGMA synchronous=NORMAL;\n"
                             "PRAGMA busy_timeout=10000;")
             c.executescript(_SCHEMA)
+            if "strengths" not in {r[1] for r in c.execute("PRAGMA table_info(cloud_models)")}:
+                c.execute("BEGIN IMMEDIATE")
+                if "strengths" not in {r[1] for r in c.execute("PRAGMA table_info(cloud_models)")}:
+                    c.execute("ALTER TABLE cloud_models ADD COLUMN strengths TEXT DEFAULT '[]'")
             n = c.execute("SELECT COUNT(*) FROM cloud_models").fetchone()[0]
             if n == 0 and seed:
                 for r in _parse_seed(seed.get("litellm") or {},
@@ -139,7 +143,7 @@ class CloudStore:
             (r["name"], r["litellm_alias"], r["provider_model"], r["api_base"],
              r["key_env"], r["input_cost"], r["output_cost"], r["thinking"],
              json.dumps(list(r.get("fallbacks") or [])), int(r.get("enabled", 1)),
-             r.get("role") or "", time.time()))
+             r.get("role") or "", time.time(), json.dumps(r.get("strengths") or [])))
 
     # ---- read ---------------------------------------------------------------
     @staticmethod
@@ -149,6 +153,7 @@ class CloudStore:
                 "key_env": r["key_env"], "input_cost": r["input_cost"],
                 "output_cost": r["output_cost"], "thinking": r["thinking"],
                 "fallbacks": json.loads(r["fallbacks"] or "[]"),
+                "strengths": json.loads(r["strengths"] or "[]"),
                 "enabled": bool(r["enabled"]), "role": r["role"] or ""}
 
     def list(self) -> list[dict]:
@@ -183,7 +188,11 @@ class CloudStore:
         thinking = str(r.get("thinking") or "on").strip().lower()
         if thinking not in _THINKING:
             raise ValueError(f"{name}: thinking must be one of {_THINKING}")
+        tags = r.get("strengths", [])
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            raise ValueError(f"{name}: strengths must be a list of tags")
         return {
+            "strengths": list(dict.fromkeys(t.strip().lower() for t in tags if t.strip())),
             "name": name, "litellm_alias": alias, "provider_model": provider,
             "api_base": str(r.get("api_base") or "").strip(),
             "key_env": key_env,
@@ -233,11 +242,13 @@ def load_into_config(config: dict) -> bool:
                 continue
             cloud[r["name"]] = {k: r[k] for k in
                                 ("litellm_alias", "provider_model", "api_base",
-                                 "key_env", "thinking", "role")}
+                                 "key_env", "thinking", "role", "strengths")}
             config.setdefault("costs", {})[r["litellm_alias"]] = {
                 "input": r["input_cost"], "output": r["output_cost"]}
-        if cloud:
-            config.setdefault("models", {})["cloud"] = cloud
+        from runtime.preset_store import PresetStore
+        models = config.setdefault("models", {})
+        models["cloud"] = cloud
+        models["routing_order"] = PresetStore(store.db_path).model_order()
         # refresh llm.call's alias map + enum so edits apply without a restart
         try:
             from tools.llm import cloud_models

@@ -66,7 +66,7 @@ async def _resolve_swarm_targets(
     presets = ((ctx.config.get("models") or {}).get("presets") or {})
     exact_names: list[str] = []
     for p in plans:
-        if p.get("allround") or p.get("brain"):
+        if p.get("mode") == "cloud" or p.get("allround") or p.get("brain"):
             continue
         pname = str(p.get("preset") or "")
         if pname and pname not in exact_names:
@@ -168,6 +168,11 @@ async def _resolve_strength_targets(
         strength_plans,
     )
     plans = await strength_plans(ctx.config, strength)
+    # A top-ranked cloud worker can take the whole batch. Keep it out of
+    # local replica placement and GPU probes.
+    if plans and plans[0].get("mode") == "cloud":
+        first = plans[0]
+        return [(first["target"], first["preset"])], [], None
     if strength == _SWARM_STRENGTH:
         swarm_targets, started = await _resolve_swarm_targets(
             ctx, plans, n_tasks)
@@ -176,7 +181,7 @@ async def _resolve_strength_targets(
 
     live_exact = [
         p for p in plans
-        if p.get("mode") == "live" and not p.get("allround") and not p.get("brain")
+        if p.get("mode") in ("live", "cloud") and not p.get("allround") and not p.get("brain")
     ]
     if not live_exact and strength != _SWARM_STRENGTH:
         booted, started = await _co_resident_boot_strength(ctx, plans)

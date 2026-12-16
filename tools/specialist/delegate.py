@@ -800,6 +800,10 @@ class SpecialistDelegate(Tool):
             failed_presets = set()
             for plan in plans:
                 if plan.get("mode") != "swap":
+                    if plan.get("mode") == "cloud":
+                        model, run.routed = plan["alias"], True
+                        run.route_preset = plan["preset"]
+                        break
                     if not plan.get("preset"):
                         # Legacy custom strength_route result: already probed by
                         # the caller's router, with no catalog identity to check.
@@ -1222,7 +1226,12 @@ class SpecialistDelegate(Tool):
                 work_route = await _route(run.ctx.config, run.wanted)
             except Exception:
                 work_route = None
-            aliases = [a for a in (verify_alias, run.model, work_route) if a]
+            # Independent review has no confirmation prompt. A delegation
+            # approval does not authorize sending its result to another provider.
+            from runtime import cloud_gate
+            aliases = [a for a in (verify_alias, run.model, work_route) if a
+                       and (not cloud_gate.model_scope(run.ctx.config)
+                            or cloud_gate.is_local_alias(a, run.ctx.config))]
             if aliases:
                 await _progress(run.ctx, "reviewing the result on the "
                                          f"{aliases[0]} model…")

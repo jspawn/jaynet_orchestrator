@@ -62,11 +62,18 @@ two release cuts shipped this block one version behind — audit #24/#25 D1.)
 ```json
 {"message": "…",
  "history": [{"role": "user", "content": "…"}, {"role": "assistant", "content": "…"}],
- "think": true, "project_id": null, "conversation_id": null}
+ "think": true, "model_scope": "local", "project_id": null, "conversation_id": null}
 → {"run_id": "…"}
 ```
 
 `history` is optional and client-managed; omit it for a stateless turn.
+`model_scope` defaults to `"local"` and applies to the whole turn, including
+slash tools and child agents. `"all"` allows cloud models and strength-based
+cloud delegation under the existing confirmation and privacy rules. Both
+settings use the full harness by default. A cloud brain selected through
+`/imp` or the model selector requires `"all"`. A conflicting selection returns
+HTTP 409 before generation. Use `/impstop` to restore the default brain.
+
 Advanced per-run overrides (`tools`, `budget_overrides`, `sampling`,
 `compaction`, `parallel_tools`, `sub_budget`, `architect_threshold`,
 `architect_mode`, `share_private`, `auto_confirm`, `attachments`) mirror the

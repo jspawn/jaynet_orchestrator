@@ -2805,8 +2805,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             _reg = None
         if _reg:
             _live: dict[str, str] = {}
-            for _s in _probe_results:
-                if _s and _s.get("alias"):
+            from tools.model.catalog import ordered_routes
+            for _s in ordered_routes(config, [r for r in _probe_results if r]):
+                if _s.get("alias"):
                     for _tag in (_s.get("strengths") or []):
                         _live.setdefault(_tag, _s["alias"])
             _parts = []

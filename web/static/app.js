@@ -154,6 +154,7 @@ function detachChat(){
   sending=false; _pendingRegen=null;
   if(es) es.close();
   es=null; currentRun=null; cur=null; pending=null;
+  setModelScope("local");
   LS.removeItem("jaynet.activeRun");
   clearTimeout(_syncT);
   sendQueue.length=0; renderQueue();
@@ -528,7 +529,8 @@ function populateModelSwitcher(me){
     sel.appendChild(g);
   }
   if((im.cloud||[]).length){
-    const g=document.createElement("optgroup"); g.label="Cloud models (leaves box)";
+    const g=document.createElement("optgroup"); g.label=modelScope==="local"?"Cloud models · select All models first":"Cloud models (leaves box)";
+    g.disabled=modelScope==="local";
     for(const n of im.cloud){ const o=document.createElement("option"); o.value=n; o.textContent="☁ "+n; g.appendChild(o); }
     sel.appendChild(g);
   }
@@ -769,7 +771,7 @@ async function loadModels(){
   };
   add("brain", m.orchestrator); add("specialist", m.specialist);
   if(m.swarm) add("swarm", m.swarm);
-  if(m.chat && (CHAT_MODE || m.chat.online)) add("chat", m.chat);
+  if(m.chat && (m.chat.online)) add("chat", m.chat);
 }
 let _modelsRefreshTimer=null;
 function scheduleModelsRefresh(){
@@ -905,70 +907,21 @@ function setNerd(on){
 (function(){
   try{ if(localStorage.getItem("nerdMode")!=="0") setNerd(true); }catch(_){ setNerd(true); }
 })();
-/* session mode — orch (brain + specialists) vs. chat (local-chat model). */
-let CHAT_MODE=false, _modeSwitching=false, _chatModeInfo={};
-function applyChatModeUI(){
-  const on=!!CHAT_MODE;
-  document.body.classList.toggle("chat-mode", on);
-  const w=$("#modeWrap"), bo=$("#modeOrch"), bc=$("#modeChat");
-  if(w) w.classList.toggle("switching", _modeSwitching);
-  if(bo){ bo.classList.toggle("active", !on); bo.setAttribute("aria-pressed", String(!on)); bo.disabled=_modeSwitching; }
-  if(bc){
-    bc.classList.toggle("active", on);
-    bc.setAttribute("aria-pressed", String(on));
-    bc.disabled=_modeSwitching;
-    const p=_chatModeInfo.active_preset || _chatModeInfo.chat_preset || "";
-    bc.title=p ? ("Chat mode ("+p+")") : "Chat mode (no local-chat preset configured)";
-  }
-  const inp=$("#input");
-  if(inp) inp.dataset.ph=on ? "Chat or brainstorm…" : "Ask, if you dare…";
+/* Per-page scope. A refresh starts local and never swaps the brain. */
+let modelScope="local";
+function setModelScope(scope){
+  if(currentRun || sending){ toast("Wait for the active run to finish before switching models."); return; }
+  modelScope=scope;
+  $("#modeWrap").querySelectorAll("button").forEach(b=>{
+    const selected=b.dataset.mode===scope;
+    b.classList.toggle("active",selected);
+    b.setAttribute("aria-pressed",String(selected));
+  });
+  if(_meData) populateModelSwitcher(_meData);
+  if(scope==="local" && _meData?.brain_override?.kind==="cloud")
+    toast("Cloud brain selected. Choose a local brain or use /impstop to continue.");
 }
-async function loadChatMode(){
-  try{
-    const r=await api("/api/chat/mode");
-    if(!r.ok) return;
-    _chatModeInfo=await r.json();
-    CHAT_MODE=(_chatModeInfo.mode==="chat");
-    applyChatModeUI();
-  }catch(_){}
-}
-async function switchChatMode(target){
-  if(_modeSwitching) return;
-  const want=(target==="chat");
-  if(want===CHAT_MODE) return;
-  if(currentRun || sending){ toast("Wait for the active run to finish before switching mode."); return; }
-  _modeSwitching=true;
-  applyChatModeUI();
-  setStatus(want ? "loading chat model…" : "restoring orch brain…", true);
-  try{
-    const r=await fetch("/api/chat/mode",{method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({mode:target})});
-    const j=await r.json().catch(()=>({}));
-    if(!r.ok){
-      toast(j.detail || "Mode switch failed");
-      setStatus("idle", false);
-      return;
-    }
-    CHAT_MODE=(j.mode==="chat");
-    _chatModeInfo={..._chatModeInfo, mode:j.mode, active_preset:j.preset||""};
-    toast(CHAT_MODE ? ("Chat mode active: "+(j.preset||"local-chat")) : "Orchestrator mode active");
-    setStatus("idle", false);
-    loadModels();
-    if(!chat.turns.length && !currentRun) prewarmChat();
-  }catch(e){
-    toast("Mode switch failed: "+(e.message||e));
-    setStatus("idle", false);
-  }finally{
-    _modeSwitching=false;
-    applyChatModeUI();
-  }
-}
-(function(){
-  const bo=$("#modeOrch"), bc=$("#modeChat");
-  if(bo) bo.onclick=()=>switchChatMode("orch");
-  if(bc) bc.onclick=()=>switchChatMode("chat");
-  applyChatModeUI();
-})();
+$("#modeWrap").querySelectorAll("button").forEach(b=>b.onclick=()=>setModelScope(b.dataset.mode));
 /* live sync from the account tab: theme/chat-style changes there fire storage
    events here (storage events only cross tabs, so no echo loop) */
 window.addEventListener("storage",e=>{
@@ -1298,7 +1251,7 @@ function finalize(c, d, turnIdx){
     tokStr+=" ("+fmtTok(tk.prompt||0)+" in · "+fmtTok(tk.completion||0)+" out"+
             (tk.cached?" · "+fmtTok(tk.cached)+" cached":"")+")";
   const rawModel=String(c.model||"local").replace(/^local-preset-/,"");
-  const modelLabel=(rawModel==="local-chat" || (_chatModeInfo.active_preset && rawModel===_chatModeInfo.active_preset))
+  const modelLabel=(rawModel==="local-chat")
     ? ("chat · "+rawModel) : rawModel;
   const parts=[ modelLabel,
                 (b.iterations||c.turns||1)+" turn"+(((b.iterations||c.turns)>1)?"s":""),
@@ -1839,7 +1792,7 @@ function prewarmChat(){
       body:JSON.stringify({project_id:activeProject?activeProject.id:null,
         chat_id:chat.cid, think:$("#think")?.checked??true,
         architect_threshold:Number.isFinite(threshold)?threshold:null,
-        mode:CHAT_MODE?"chat":"orch"})})
+        mode:"orch"})})
       .catch(()=>{});                       // best-effort cache warming only
   },300);
 }
@@ -2647,7 +2600,7 @@ async function postTurn(msg, atts, opts, epoch){
   if($("#tCode") && !$("#tCode").checked) chatDisabled.push("code.*");
   if($("#tMem") && !$("#tMem").checked) chatDisabled.push("memory.*");
   const r=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},
-    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:CHAT_MODE?"chat":"orch", temporary:temporaryChat, disabled_tools:chatDisabled.length?chatDisabled:null, persona:_activePersona?_activePersona.name:null})});
+    body:JSON.stringify({message:msg, history, share_private:$("#share")?.checked, auto_confirm:$("#auto")?.checked, think:$("#think")?.checked, budget_overrides:budgetOverrides(), compaction:compactionOverride(), parallel_tools:parallelOverride(), sampling:samplingOverride(), sub_budget:subBudgetOverride(), architect_threshold:archThreshold(), architect_mode:archMode(), attachments:atts.map(a=>a.id), project_id:(activeProject?activeProject.id:null), conversation_id:ensureCid(), mode:"orch", model_scope:modelScope, temporary:temporaryChat, disabled_tools:chatDisabled.length?chatDisabled:null, persona:_activePersona?_activePersona.name:null})});
   if(epoch!==chatEpoch) return;
   // Terminal error states (FE-3): an expired session, an oversized prompt or
   // any non-OK response carries NO run_id — without this the UI opened a
@@ -2912,7 +2865,7 @@ $("#input").addEventListener("compositionend", ()=>{ _ceComposing=false; compose
 /* ===================== CLI keyboard shortcuts =====================
    /          focus composer (when focus is not in an input/editor)
    Ctrl/Cmd+K open sidebar + focus saved-chat filter
-   Alt+M      toggle Orch <-> Chat mode
+   Alt+M      toggle Local only / All models
    Alt+N      new chat
    Alt+L      copy latest answer markdown to clipboard
    Escape     cancel active run when no modal/popover/slash menu is open */
@@ -2930,7 +2883,7 @@ document.addEventListener("keydown", e=>{
   }
   if(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !modalOpen){
     const k=e.key.toLowerCase();
-    if(k==="m"){ e.preventDefault(); switchChatMode(CHAT_MODE?"orch":"chat"); return; }
+    if(k==="m"){ e.preventDefault(); setModelScope(modelScope==="local"?"all":"local"); return; }
     if(k==="n"){ e.preventDefault(); $("#newChatTop")?.click(); return; }
     if(k==="l"){
       const last=[...chat.turns].reverse().find(x=>x && x.answer && !x.compacted);
@@ -3803,7 +3756,6 @@ async function init(){
     if(el) el.addEventListener("change", ()=>{ _dirty.add(id); saveSettings();
       if(id==="think" || id==="aThresh") prewarmChat(); });
   });
-  await loadChatMode();
   restoreDraft();
   if(!chat.turns.length && !activeRun) prewarmChat();
 }

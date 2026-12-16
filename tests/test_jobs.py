@@ -214,7 +214,7 @@ let composerCleared = false;
 const ctx = {
   JOB_SEEN_KEY: "jaynet.jobSeen", sending: false, chatEpoch: 0,
   currentRun: null, cur: null, pending: null, stickBottom: false,
-  chat: { turns: [] }, activeProject: null, CHAT_MODE: false,
+  chat: { turns: [] }, activeProject: null, modelScope: "local",
   temporaryChat: false, _activePersona: null, _pinnedSkill: "research",
   pendingAttachments: [{ id: "att-1", name: "report.pdf", kind: "file", size: 123 }],
   sendQueue: [], _histIdx: 1, _histPush: () => {},
@@ -248,6 +248,7 @@ vm.runInNewContext(extractFn("postTurn") + "\n" + extractFn("sendNow") + "\n" + 
   await new Promise(r => setImmediate(r));
   const body = JSON.parse(fetchCalls.find(c => c.url === "/api/chat").opts.body);
   console.log(JSON.stringify({
+    scope: body.model_scope, mode: body.mode,
     message: body.message, attachments: body.attachments, draft: inputEl.innerHTML,
     chips: chipsEl.innerHTML, pendingAttachments: ctx.pendingAttachments,
     pinnedSkill: ctx._pinnedSkill, composerCleared,
@@ -259,6 +260,7 @@ vm.runInNewContext(extractFn("postTurn") + "\n" + extractFn("sendNow") + "\n" + 
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)
     assert 'Background job "build" (j-42) succeeded (exit 0).' in data["message"]
+    assert data["scope"] == "local" and data["mode"] == "orch"
     assert not data["message"].startswith("/skill ") and data["attachments"] == []
     assert data["draft"] == "unsent draft line" and "report.pdf" in data["chips"]
     assert len(data["pendingAttachments"]) == 1 and data["pinnedSkill"] == "research"

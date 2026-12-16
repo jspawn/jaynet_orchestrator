@@ -187,10 +187,21 @@ service env; both the GUI downloader and the CLI send it.
 
 ### Cloud
 
-The **cloud models** editor — the
+The **cloud models** editor configures the
 `llm.call` escalation path: alias, provider model, api base, key as an
 *env-var name* (the pill shows whether it's set), $/1M tokens in/out,
-thinking default, fallbacks, role shown to the brain.
+thinking default, fallbacks, role shown to the brain and strength tags.
+
+Tag a cloud model with `coding` and drag it above a local coder in **Presets**
+to prefer it in **All models** chats. Exact matches precede `allround`.
+Untagged, disabled and missing-key cloud entries stay out of automatic routing.
+Changing strengths alone takes effect without a proxy restart.
+
+The chat switch (Alt+M) defaults to **Local only** on reload and when opening
+a chat. Both choices keep the full harness. Local includes adopted LAN
+presets. The switch controls LLM access, so web tools remain available.
+The boot slot supplies the default brain. Use the selector or `/imp` for
+a manual override. **All models** keeps privacy and approval checks active.
 
 ## Harness
 

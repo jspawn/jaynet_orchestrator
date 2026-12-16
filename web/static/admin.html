@@ -208,7 +208,8 @@
       <b>Models → Servers</b>. A <b>remote</b> preset adopts a server that is already running —
       llama-server, vLLM or Ollama on another box, or a reverse-proxied URL.
       JayNet treats it as local (slots, boot, model.use) but never launches or stops it.<br>
-      Drag rows to set <b>priority</b> (1 = first): strength routing and failover try presets in this order.
+      Drag local and cloud rows to set <b>specialist priority</b> (1 = first).
+      Exact strengths come before allround. Only <b>All models</b> chats can route to cloud specialists.
       Changes save automatically. <b>Boot model slots stay independent</b>; archived and helper presets remain reorderable.</p>
     <table><thead><tr><th>Priority</th><th>Name</th><th>Slot</th><th>Device</th><th>Binary</th><th>Port</th><th>Alias</th><th>VRAM</th><th>Strengths</th><th>Role</th><th></th></tr></thead>
       <tbody id="presetRows"></tbody></table>
@@ -340,7 +341,8 @@
     <h2>Cloud models
       <button class="primary" id="cloudAdd" style="float:right;font-weight:600">+ new model</button></h2>
     <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
-      The <code>llm.call</code> escalation path. On save the LiteLLM proxy config is re-rendered
+      Assign strengths for automatic delegation in <b>All models</b> chats. Drag rows in <b>Presets</b> to set priority.
+      Untagged models remain available for explicit calls. On save the LiteLLM proxy config is re-rendered
       (the repo's <code>litellm.yaml</code> stays the pristine seed). Keys live only in
       <code>~/.config/jaynet.env</code> — a model stores just the variable NAME;
       the pill shows whether it is set. $ = USD per 1M tokens.</p>
@@ -361,6 +363,8 @@
     <div class="brow"><label>thinking default</label><select id="ceThinking"><option value="on">on</option><option value="off">off</option></select>
       <span class="muted" style="font-size:12px">llm.call's think arg overrides per call</span></div>
     <div class="brow"><label>fallbacks</label><input id="ceFallbacks" placeholder="qwen-plus, local-orchestrator" style="width:300px"></div>
+    <div class="brow"><label for="ceStrengths">strengths</label><input id="ceStrengths" placeholder="coding, research" style="width:420px"></div>
+    <div id="ceTags" class="brow" style="flex-wrap:wrap" aria-label="Toggle strengths"></div>
     <div class="brow"><label>role (shown to the brain)</label><input id="ceRole" placeholder="cheap/fast bulk checks" style="width:420px"></div>
     <div class="brow"><label>enabled</label><input id="ceEnabled" type="checkbox" checked>
       <span class="muted" style="font-size:12px">disabled rows stay in the DB but are not served</span></div>
@@ -1252,7 +1256,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=37"></script>
+<script src="/static/admin.js?v=38"></script>
 
 </body>
 </html>

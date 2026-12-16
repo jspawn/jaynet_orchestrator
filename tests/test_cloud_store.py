@@ -310,6 +310,19 @@ async def test_admin_cloud_models_crud(web_app, web_client, monkeypatch):
             assert cfg["costs"]["nova-1"] == {"input": 1, "output": 2}
             # llm.call's enum follows without a restart
             assert "nova" in cm.CallCloudLLM().parameters["properties"]["model"]["enum"]
+            j["models"][0]["strengths"] = ["coding"]
+            edited = await c.put("/api/admin/cloud-models", json={"models": j["models"]})
+            assert edited.json()["proxy"] == "applied without proxy reload"
+            assert cfg["models"]["cloud"]["nova"]["strengths"] == ["coding"]
+            catalog = (await c.get("/api/admin/presets")).json()
+            assert catalog["cloud_models"][0]["ready"] is True
+            order = catalog["routing_order"]
+            order.remove("cloud:nova")
+            order.insert(0, "cloud:nova")
+            saved = await c.put("/api/admin/preset-order", json={"names": order})
+            assert saved.json()["routing_order"] == order
+            assert cfg["models"]["routing_order"] == order
+            assert all(p["name"] != "cloud:nova" for p in saved.json()["presets"])
             # invalid rows rejected, catalog untouched
             assert (await c.put("/api/admin/cloud-models", json={"models": [
                 _row(provider_model="")]})).status_code == 400
