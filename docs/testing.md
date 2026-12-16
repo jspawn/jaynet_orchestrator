@@ -2,7 +2,7 @@
 
 *Contributors — the test-suite layout: what every file covers.*
 
-The pytest suite (~3,200 tests across 190 test files, no network, ~30 s with
+The pytest suite (~3,200 tests across 191 test files, no network, ~30 s with
 `-n 2`). For the in-agent `test.run`
 harness (the tool the model uses to run tests inside a project), see
 [testing-harness.md](testing-harness.md) — this page is about JayNet's own
@@ -40,7 +40,7 @@ Fixtures (`tests/conftest.py`):
 ## What the files cover
 
 The tables below highlight the anchor suites by subsystem (not every single
-`test_*.py` file — run `ls tests/test_*.py` for the full 190-file inventory).
+`test_*.py` file — run `ls tests/test_*.py` for the full 191-file inventory).
 
 ### Agent loop & budgets
 
@@ -141,6 +141,7 @@ The tables below highlight the anchor suites by subsystem (not every single
 | `test_harness_experiments.py` | Propose–Probe–Compose sequencing, two-cycle overlay carry-over, repetition/cancellation, singular/canonical overlay validation and isolation, evidence-classified lesson retrieval, regression rejection, editor retry with cumulative usage, unprobed-target refusal, atomic brain-overlay proposals |
 | `test_eval_stats.py` · `test_eval_admin.py` | eval.db statistics, matched outcomes, resolution time and benchmark ranking |
 | `test_eval_delegation.py` | Specialist attribution, retained routing evidence and matched brain-only controls |
+| `test_eval_privacy.py` | Public case verification, scratch isolation and parent/worker privacy propagation |
 | `test_eval_integrity.py` | Eval isolation and invalid results after exposure to benchmark answers |
 | `test_gate_prompt.py` | the gate-prompt overlay — shipped vs overlay load, save, revert |
 

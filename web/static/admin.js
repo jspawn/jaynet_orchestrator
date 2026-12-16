@@ -3681,10 +3681,15 @@ $("#evDraft").onclick=()=>openDraft("eval");
 
 // -- run bar + status poll --
 async function evalStart(body){
+  if($("#evPublicResearch").checked){
+    body.public_research=true;
+    $("#evRunNote").textContent="Verifying public cases…";
+  }
   const r=await api("/api/admin/evals/run",{method:"POST",
     headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok){ note($("#evRunNote"),typeof j.detail==="string"?j.detail:"error",false); return; }
+  $("#evPublicResearch").checked=false;
   note($("#evRunNote"),"started "+j.cases+" case(s)",true);
   pollEvalStatus();
 }
@@ -3826,6 +3831,17 @@ $("#evCaseSearch").oninput=renderMatchedRows;
 $("#evOutcome").onchange=renderMatchedRows;
 $("#evHistoryClear").onclick=()=>{ _evFocus=null; loadEvalResults(); };
 $("#evHistory").ontoggle=loadEvalResults;
+function evalPrivacySummary(raw){
+  if(!raw) return "";
+  let p;
+  try{ p=JSON.parse(raw); }catch{ return ""; }
+  if(!p?.policy) return "";
+  const first=p.first_private_tool?" · first private result from "+esc(p.first_private_tool)+
+    (p.from_child?" (child)":" (parent)"):"";
+  return '<div class="muted">Privacy · '+esc(p.policy)+first+
+    (p.blocked_calls==null?"":" · "+Number(p.blocked_calls)+" blocked calls")+
+    (p.restricted_calls?" · "+Number(p.restricted_calls)+" outside public policy":"")+"</div>";
+}
 async function loadEvalResults(){
   const seq=++_evHistoryRequest;
   if(_evFocus && _evBrains.length && !_evBrains.includes(_evFocus.brain)) _evFocus=null;
@@ -3852,7 +3868,7 @@ async function loadEvalResults(){
         esc(r.brain||"Unlabelled")+" · <b>"+(excluded?"Excluded":r.passed?"Pass":"Fail")+"</b></summary>"+
         '<div class="muted">'+esc(r.status||"")+(r.fallback?" · "+esc(r.fallback):"")+" · "+
         esc(r.judge_model||"No judge")+score+" · $"+(r.cost_usd||0).toFixed(4)+" · "+(r.elapsed_s||0).toFixed(1)+
-        "s · "+(r.tokens||0)+' tokens</div><div class="ev-notes">'+esc(r.judge_notes||"")+"</div></details>";
+        "s · "+(r.tokens||0)+' tokens</div>'+evalPrivacySummary(r.privacy_json)+'<div class="ev-notes">'+esc(r.judge_notes||"")+"</div></details>";
     }).join("")||"No runs in this selection.";
   }catch{ if(seq===_evHistoryRequest) el.textContent="Could not load run history."; }
 }
@@ -4302,10 +4318,15 @@ $("#evBmRun").onclick=async()=>{
   const id=$("#evBmCase").value.trim(), tag=$("#evBmTag").value.trim();
   if(id) body.id=id; else if(tag) body.tag=tag;
   else { note($("#evBmRunNote"),"pick a tag or a case id",false); return; }
+  if($("#evBmPublicResearch").checked){
+    body.public_research=true;
+    $("#evBmRunNote").textContent="Verifying public cases…";
+  }
   const r=await api("/api/admin/evals/benchmark/run",{method:"POST",
     headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok){ note($("#evBmRunNote"),studioDetail(j),false); return; }
+  $("#evBmPublicResearch").checked=false;
   note($("#evBmRunNote"),"started: "+j.runs+" runs ("+j.cases+" cases × "+j.variants+" variants)",true);
   if(!_evBmPoll) _evBmPoll=setInterval(evBmStatus,4000);
   evBmStatus();

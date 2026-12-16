@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from urllib.parse import unquote_plus
 
+from .eval_privacy import Privacy
 from .tool_base import ToolResult
 
 # Match sources, not answer strings or a standalone word such as "Gaia".
@@ -58,6 +59,7 @@ class Integrity:
     case_id: str
     blocked: Counter[str] = field(default_factory=Counter)
     exposed: set[str] = field(default_factory=set)
+    privacy: Privacy = field(default_factory=Privacy)
 
     def source(self, value: object) -> bool:
         text = _normalize(value)

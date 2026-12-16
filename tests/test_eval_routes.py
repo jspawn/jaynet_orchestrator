@@ -1758,3 +1758,43 @@ async def test_eval_delegation_endpoint(evalapp, web_client):
         assert response.json()["routes"] == []
         assert (await c.get(url, params={"days": -1})).status_code == 400
         assert (await c.get(url, params={"brain": "bad label"})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_public_research_launch_is_explicit_and_verified(evalapp, web_client, monkeypatch):
+    import yaml
+
+    from plugins.benchlab import importer
+    from runtime import eval_privacy
+    from runtime.eval_cases import parse_case
+
+    app, custom, _ = evalapp
+    data = importer.browsecomp_row_to_case({"problem": "Public question", "answer": "test"}, 1)
+    custom.mkdir(parents=True, exist_ok=True)
+    path = custom / "bc-0001.yaml"
+    path.write_text(yaml.safe_dump(data))
+    digest = eval_privacy._digest(parse_case("bc-0001", path.read_text(), "custom"))
+    monkeypatch.setattr(eval_privacy, "_official_cases", lambda: {"bc-0001": digest})
+    started = []
+
+    async def fake_suite(runtime, cases, store, **kwargs):
+        started.append(cases[0].public_digest)
+        return {"cases": 1, "ran": 1, "passed": 1, "failed": 0, "cost_usd": 0, "results": []}
+
+    monkeypatch.setattr(eval_runner, "run_suite", fake_suite)
+    async with web_client(app) as c:
+        for url, body in [
+            ("run", {"id": "bc-0001"}),
+            ("benchmark/run", {"tag": "browsecomp", "variants": [{"label": "abc", "reps": 1}]}),
+        ]:
+            for enabled in (False, True):
+                r = await c.post("/api/admin/evals/" + url, json={**body, "public_research": enabled})
+                assert r.status_code == 200, r.text
+                for _ in range(30):
+                    await asyncio.sleep(.01)
+                    if not (await c.get("/api/admin/evals/run-status")).json()["running"]:
+                        break
+        assert started == ["", digest, "", digest]
+        path.write_text(yaml.safe_dump({**data, "name": "modified"}))
+        r = await c.post("/api/admin/evals/run", json={"id": "bc-0001", "public_research": True})
+        assert r.status_code == 400 and len(started) == 4

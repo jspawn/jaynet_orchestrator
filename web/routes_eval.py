@@ -25,7 +25,7 @@ from pathlib import Path
 import yaml
 from fastapi import HTTPException, Request
 
-from runtime import eval_runner, gate_prompt, harness_experiments, paths
+from runtime import eval_privacy, eval_runner, gate_prompt, harness_experiments, paths
 from runtime.eval_cases import get_case, load_cases, parse_case, validate_case_dict
 from runtime.eval_store import EvalStore
 from runtime.proc import spawn_background
@@ -884,11 +884,26 @@ def register(app, s):
         finally:
             _release_suite_lock()
 
+    async def _public_cases(cases, variants):
+        if _RUN_LOCK.locked():
+            raise HTTPException(status_code=409, detail="An eval suite is already running")
+        try:
+            approved = await asyncio.to_thread(eval_privacy.approve, cases)
+            for variant in variants:
+                eval_privacy.validate(approved[0], runtime, variant)
+            return approved
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Could not verify the public BrowseComp dataset") from exc
+
     @app.post("/api/admin/evals/run")
     async def eval_run(req: EvalRunRequest):
         cases = _resolve_cases((req.id or "").strip(), (req.tag or "").strip(),
                                bool(req.all), ids=req.ids,
                                skip_stable=bool(req.skip_stable))
+        if req.public_research:
+            cases = await _public_cases(cases, [None])
         await _acquire_suite_lock()
         try:
             spawn_background(_suite_job(cases), name="eval-suite")
@@ -1002,6 +1017,8 @@ def register(app, s):
                                 detail=f"{total} runs requested — cap is "
                                        f"{_BM_MAX_TOTAL_RUNS}; trim cases, "
                                        "variants or reps")
+        if req.public_research:
+            cases = await _public_cases(cases, variants)
         await _acquire_suite_lock()
 
         async def _job():

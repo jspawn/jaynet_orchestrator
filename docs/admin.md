@@ -360,6 +360,31 @@ comparison. A search hit alone does not establish answer use. Previews can
 be truncated and child traces may be absent. The checks cannot identify
 every mirror or inspect arbitrary network traffic inside code or plugins.
 
+### Public research for BrowseComp
+
+In **Eval → Cases** or **Benchmark**, select BrowseComp cases or the
+`browsecomp` tag, then check **Public research** for that launch. The Admin
+API accepts `public_research: true` on the corresponding run requests.
+The first request after startup downloads the official public CSV through
+BenchLab and caches case hashes in memory. The server checks every selected
+case against its canonical import. A changed case, an alternate dataset URL
+or unavailable verification prevents launch. Scheduled runs and normal
+chats retain their existing policies.
+
+The parent and local workers share a fresh, initially empty directory.
+They can use anonymous web reads, single-page extraction, scratch notes,
+todos and local delegation. Successful scratch activity and ordinary worker
+replies can remain public. Explicit private results and configured private
+namespaces still restrict external calls. Model fallback, shell commands,
+browser sessions, JS rendering, connectors and credentialed requests are
+unavailable. The configured eval judge still grades the result.
+
+The `-public` suffix separates these runs from the regular brain label.
+Use **Results → Run history** to inspect the policy, first private tool,
+whether it ran in a child, and blocked calls. Public policy refusals are
+counted separately. Earlier runs have no recorded privacy summary. Compare
+shared cases and account for the smaller tool set when interpreting gains.
+
 ### Cases
 
 Behavioural tests for the agent itself (unit tests cover the plumbing): 56

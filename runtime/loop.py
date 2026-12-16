@@ -40,7 +40,7 @@ import yaml
 
 from runtime.env import env
 
-from . import brain_overlays, cloud_gate, eval_integrity, protocol
+from . import brain_overlays, cloud_gate, eval_integrity, eval_privacy, protocol
 from .budget import BudgetExceeded
 from .context_compaction import compact_messages as _compact_messages_detailed
 from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
@@ -1343,6 +1343,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
         async def emit(event_type: str, iteration: int, data: dict) -> None:
             protocol.check(event_type, data)
+            if event_type == "tool_result" and (state := eval_integrity.ACTIVE.get()):
+                state.privacy.observe(depth, data)
             try:
                 self.trace.log(run_id, event_type, iteration, data)
             except Exception:
@@ -3494,6 +3496,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if refusal := eval_integrity.before_call(name, args):
             return refusal
         tool = self.registry.get(name)
+        policy = eval_privacy.current()
+        if policy and (refusal := policy.guard(name, tool, args, ctx)):
+            return refusal
         if tool is None:
             return ToolResult(status="error", result=None, tool_name=name,
                               error=f"unknown tool: {name}")
@@ -3527,6 +3532,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Tools may dynamically mark a sensitive result private even when
         # their class-level default is public, or keep a bare error / clean
         # scratch execution untainted; never erase explicit dynamic taint here.
+        if policy and policy.scratch_result(name, result, ctx):
+            return eval_integrity.screen_result(name, result)
         _priv_fn = getattr(tool, "result_is_private", None)
         if callable(_priv_fn):
             result.private = bool(_priv_fn(result, args, ctx))

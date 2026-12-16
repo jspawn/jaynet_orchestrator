@@ -146,6 +146,7 @@ class EvalCase:
     recall: dict = field(default_factory=dict)          # fixtures + prefetch collection
     isolate_turns: bool = False                         # fresh history; sandbox stores persist
     origin: str = "builtin"                             # builtin | custom
+    public_digest: str = field(default="", repr=False)  # Admin launch only, never parsed from YAML
 
     def to_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "tags": self.tags,

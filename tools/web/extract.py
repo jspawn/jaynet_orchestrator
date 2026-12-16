@@ -11,6 +11,7 @@ invent values.
 
 from __future__ import annotations
 
+from runtime import eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 _TOOLS = ["web.fetch", "browser.screenshot", "code.run", "fs.write"]
@@ -100,6 +101,11 @@ class WebExtract(Tool):
                       "it is JS-heavy." if args.get("render") else
                       "Fetch it with web.fetch. If the page is JS-heavy or web.fetch "
                       "returns little usable content, retry with js=true.")
+        validate_step = ("Validate it parses: run json.loads on the JSON string via "
+                         "code.run (language=python). If it fails, fix it and re-validate.")
+        if eval_privacy.current():
+            fetch_step = "Fetch the public page with web.fetch without JS."
+            validate_step = "Check the JSON structure and correct any missing brackets or quotes."
         schema_step = (f"Match this structure:\n{schema}\n" if schema else
                        "Use an array of objects for repeated records; pick short, "
                        "snake_case field names.\n")
@@ -115,8 +121,7 @@ class WebExtract(Tool):
             "banners, and unrelated boilerplate.\n"
             "3. Build the JSON. Use null for a field that's genuinely missing; do "
             "NOT invent, guess, or fill in values that aren't on the page.\n"
-            "4. Validate it parses: run json.loads on the JSON string via "
-            "code.run (language=python). If it fails, fix it and re-validate.\n"
+            f"4. {validate_step}\n"
             f"5. Save the validated JSON to `{output}` with fs.write.\n"
             "6. Report back: the file path, how many records you extracted, the "
             "fields captured, and anything that was missing, ambiguous, or that you "

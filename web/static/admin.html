@@ -822,6 +822,11 @@
       <button id="evJudgeCal" title="Grade 10 frozen transcripts with known-correct verdicts using the current judge — measures whether the judge itself can be trusted (especially after switching judge models).">Judge calibration</button>
       <span class="note" id="evRunNote"></span>
     </div>
+    <label class="row" style="margin-top:10px;font-size:13px">
+      <input type="checkbox" id="evPublicResearch"> Public research · BrowseComp only
+      <span class="muted">Verify against the public dataset, use isolated scratch files and local workers.
+        Results use a -public suffix.</span>
+    </label>
     <div class="muted" id="evJudgeCalOut" style="font-size:12px;margin-top:6px;white-space:pre-wrap"></div>
     <div class="muted" style="font-size:11px;margin-top:4px">Run-all and tag runs skip disabled cases; an explicit selection runs even a disabled one. Run delta skips cases that passed their last 3 runs but spot-checks a random 10% of them.</div>
     <div class="muted" id="evRunStatus" style="font-size:12px;margin-top:6px"></div>
@@ -1110,6 +1115,11 @@
       <button class="danger" id="evBmCancel" style="display:none">Cancel</button>
       <span class="note" id="evBmRunNote"></span>
     </div>
+    <label class="row" style="margin-top:10px;font-size:13px">
+      <input type="checkbox" id="evBmPublicResearch"> Public research · BrowseComp only
+      <span class="muted">Verify against the public dataset, use isolated scratch files and local workers.
+        Results use a -public suffix.</span>
+    </label>
     <div class="muted" id="evBmStatus" style="font-size:12px;margin-top:6px"></div>
   </section>
 
@@ -1242,7 +1252,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=36"></script>
+<script src="/static/admin.js?v=37"></script>
 
 </body>
 </html>

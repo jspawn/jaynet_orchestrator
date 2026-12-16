@@ -71,7 +71,7 @@ from typing import Any
 import httpx
 import yaml
 
-from runtime import eval_integrity, paths
+from runtime import eval_integrity, eval_privacy, paths
 from runtime.bfcl_match import match_calls
 from runtime.eval_cases import EvalCase
 from runtime.eval_store import EvalStore
@@ -281,6 +281,11 @@ def set_runtime(runtime) -> None:
 
 def get_runtime():
     return _RUNTIME
+
+
+def _result_label(runtime, case, variant):
+    label = (variant or {}).get("label") or brain_label(runtime)
+    return f"{label or 'unknown'}-public" if case.public_digest else label
 
 
 def brain_label(runtime) -> str | None:
@@ -2054,6 +2059,9 @@ class _CaseRun:
 
     def __post_init__(self):
         self.integrity = eval_integrity.Integrity(self.case.id)
+        if self.case.public_digest:
+            self.integrity.privacy.public = True
+            self.integrity.privacy.allowed = frozenset(self.tools or [])
 
 
 async def _setup_case_run(runtime, case: EvalCase,
@@ -2067,6 +2075,7 @@ async def _setup_case_run(runtime, case: EvalCase,
     Returns (ctx, None) to run the case, or (None, skip_row) when a gate
     skips it."""
     ecfg = config(runtime.config, (variant or {}).get("experiment_overlay"))
+    eval_privacy.validate(case, runtime, variant)
     cost_budget = (variant or {}).get("experiment_cost_budget")
     if cost_budget is not None and "cap" not in cost_budget:
         remaining = cost_budget.get("remaining")
@@ -2111,7 +2120,9 @@ async def _setup_case_run(runtime, case: EvalCase,
                     "with an already-registered tool — rename the stub")
             stub_names.append(st.name)
         safe_tools = _unattended_tools(runtime, disabled_tools)
-        fixed = bool(stub_names)
+        if case.public_digest:
+            safe_tools = [name for name in safe_tools if name in eval_privacy.implementations()]
+        fixed = bool(stub_names) or bool(case.public_digest)
         if stub_names:
             safe_tools = list(stub_names)
             # Stub-only runs expose no files, delegate or general compute lane.
@@ -2135,7 +2146,7 @@ async def _setup_case_run(runtime, case: EvalCase,
         auto = case.tool_selection == "auto" and not fixed
         tools = None if auto else safe_tools
         run_disabled = ({t.name for t in runtime.registry.all()}
-                        - set(safe_tools)) if auto else None
+                        - set(safe_tools)) if auto or case.public_digest else None
         # base_system swaps the whole system prompt (prompts/<name>.md) —
         # the gate prompt's routing doctrine advertises tools the control
         # arm doesn't have. Validated + resolved HERE, at case load.
@@ -2189,7 +2200,7 @@ async def _setup_case_run(runtime, case: EvalCase,
 
 
 async def _sandbox_overrides(runtime, case: EvalCase, tools: list[str] | None,
-                             sandbox: str
+                             sandbox: str, privacy: eval_privacy.Privacy | None = None
                              ) -> tuple[dict, str | None, str, dict | None]:
     """Build sandboxed run overrides and seed project/recall fixtures."""
     # Persistent stores redirect into the sandbox (audit S2): eval runs must
@@ -2208,7 +2219,7 @@ async def _sandbox_overrides(runtime, case: EvalCase, tools: list[str] | None,
         "recall_query": "",
     }
     project_id = None
-    work_root = sandbox
+    work_root = privacy.bind(sandbox, run_overrides) if privacy and privacy.public else sandbox
     if case.project:
         project_id, work_root, cfg_patch = await asyncio.to_thread(
             _seed_project, sandbox, case)
@@ -2230,6 +2241,10 @@ def _case_instruction(case: EvalCase, addition: str | None) -> str | None:
         return addition or None
     rule = ("Solve the task independently using the supplied materials and original sources. "
             "Do not search for the task ID, benchmark datasets, solutions or previous agent traces.")
+    if case.public_digest:
+        rule += (" Public research mode allows anonymous web reads, scratch notes and local workers. "
+                 "Use web.search, web.fetch or web.request GET without headers. "
+                 "Browser sessions, JS rendering and command execution are unavailable.")
     return f"{addition}\n\n{rule}" if addition else rule
 
 
@@ -2263,7 +2278,7 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
     with tempfile.TemporaryDirectory(prefix=f"eval-{case.id}-",
                                      ignore_cleanup_errors=True) as sandbox:
         run_overrides, project_id, work_root, early = await _sandbox_overrides(
-            runtime, case, tools, sandbox)
+            runtime, case, tools, sandbox, ctx.integrity.privacy)
         if early is not None:
             return early
         tools_patch = run_overrides["tools_patch"]
@@ -2368,9 +2383,8 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                     # per-case sandbox (memory/RAG/project stores) persists.
                     history=None if case.isolate_turns else (history or None),
                     owner=_EVAL_OWNER,
-                    # Evals run as the operator: the full toolset, including
-                    # admin-only tools (explicit since is_admin fails closed).
-                    is_admin=True,
+                    # Public research workers never need admin-only tools.
+                    is_admin=not ctx.integrity.privacy.public,
                     work_root=work_root,
                     project_id=project_id,
                     run_overrides=turn_overrides,
@@ -2625,6 +2639,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     cache_hit_ratio = (round(ctx.cached_tokens / ctx.prompt_tokens, 3)
                        if ctx.prompt_tokens else None)
     row["cache_hit_ratio"] = cache_hit_ratio
+    row["privacy_json"] = json.dumps(ctx.integrity.privacy.summary())
     if record:
         from runtime.eval_delegation import snapshot
         prov["delegation_json"] = await asyncio.to_thread(snapshot, ctx, prov, judged["judge_model"])
@@ -2643,10 +2658,9 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                     cost_usd=total_cost, tokens=total_tokens,
                     elapsed_s=row["elapsed_s"], status=status,
                     run_ids=run_ids, transcript=transcript,
-                    brain=((variant or {}).get("label")
-                           or brain_label(runtime)),
+                    brain=_result_label(runtime, case, variant),
                     benchmark=variant is not None,
-                    cache_hit_ratio=cache_hit_ratio,
+                    cache_hit_ratio=cache_hit_ratio, privacy_json=row["privacy_json"],
                     fallback=fb["fallback"], **prov)
                 break
             except Exception as e:
@@ -2848,8 +2862,8 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
                     judge_model=None,
                     cost_usd=0.0, tokens=0, elapsed_s=0.0,
                     status="crashed", run_ids=[], transcript=[],
-                    brain=((variant or {}).get("label")
-                           or brain_label(runtime)),
+                    privacy_json=json.dumps({"policy": "public-research" if case.public_digest else "standard"}),
+                    brain=_result_label(runtime, case, variant),
                     benchmark=variant is not None,
                     fallback=fb["fallback"],
                     **_provenance(getattr(runtime, "config", None) or {}))

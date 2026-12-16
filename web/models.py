@@ -239,6 +239,7 @@ class EvalDraftRequest(BaseModel):
     prompt: str                              # plain-language brief for the local drafter
 
 class EvalRunRequest(BaseModel):
+    public_research: bool = False
     id: str | None = None                    # one case id …
     ids: list[str] | None = None             # … or an explicit multi-selection …
     tag: str | None = None                   # … or every case carrying this tag
@@ -274,6 +275,7 @@ class EvalBenchmarkVariant(BaseModel):
                                              # "eval-bash-agent")
 
 class EvalBenchmarkRequest(BaseModel):
+    public_research: bool = False
     id: str | None = None                    # one case id …
     ids: list[str] | None = None             # … or an explicit multi-selection …
     tag: str | None = None                   # … or every case carrying this tag

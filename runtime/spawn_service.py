@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import cloud_gate
+from . import cloud_gate, eval_privacy
 
 log = logging.getLogger(__name__)
 
@@ -403,6 +403,11 @@ class SpawnService:
                     tool_ceiling: list[str] | None = None,
                     resume_id: str | None = None) -> dict:
         from runtime.preset_store import alias_allowed
+        policy = eval_privacy.current()
+        if policy and (verify or resume_id or (work_root_path and Path(work_root_path) != policy.root)
+                       or (model and not cloud_gate.is_local_alias(model, self.run_config))):
+            return {"status": "error", "answer": "",
+                    "error": "Public research requires fresh local workers without commands"}
         resumed_cid, sess, sess_err = self._lookup_session(resume_id)
         if sess_err is not None:
             return sess_err
@@ -516,6 +521,8 @@ class SpawnService:
             child_run_overrides = {
                 k: self.run_overrides[k] for k in ("tools_patch", "config_patch")
                 if k in (self.run_overrides or {})}
+            if policy:
+                router_controls = {"disable_fallbacks": True}
             if sampling or router_controls:
                 child_run_overrides.update({
                     "sampling": sampling, "sampling_force": True,
