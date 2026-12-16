@@ -463,7 +463,7 @@ def _fallback_fields(runtime, since_ts: float,
         return {"notes_prefix": "", "fallback": None}
     label = "[fallback: " + "; ".join(f"requested {a} served {b}"
                                       for a, b in pairs) + "]"
-    return {"notes_prefix": label + " ",
+    return {"notes_prefix": label + " ", "sources": sorted({a for a, _ in pairs}),
             "fallback": ", ".join(f"{a}->{b}" for a, b in pairs)}
 
 
@@ -510,7 +510,46 @@ async def _alias_healthy(base: str, alias: str,
     return not (isinstance(data, dict) and data.get("unhealthy_endpoints"))
 
 
-async def _degraded_fallback_sources(cfg: dict) -> list[str]:
+def _delegation_aliases(runtime, cases, variant, disabled_tools):
+    """Use the same run restrictions and cloud eligibility as strength routing."""
+    from runtime.preset_store import alias_allowed
+    from tools.model.catalog import cloud_routes
+
+    if variant.get("harness") == "brain" or not any(
+            not c.stub_tools and not c.public_digest for c in cases):
+        return set()
+    tools = set(_unattended_tools(runtime, disabled_tools))
+    if variant.get("tools_only"):
+        tools.intersection_update(variant["tools_only"])
+    if not tools.intersection({"agent.spawn", "agent.fanout", "specialist.delegate", "code.delegate"}):
+        return set()
+    cfg = runtime.config
+    if variant.get("allowed_presets"):
+        cfg = {**cfg, "models": {**(cfg.get("models") or {}),
+                                 "allowed_presets": variant["allowed_presets"]}}
+    aliases = {route["alias"] for route in cloud_routes(cfg)}
+    if alias_allowed(cfg, "local-specialist"):
+        aliases.add("local-specialist")
+    return aliases
+
+
+def _suite_aliases(runtime, cases, ecfg, variant, disabled_tools):
+    """The grader and driver run outside the agent's preset allowlist."""
+    if not cases:
+        return set()
+    variant = variant or {}
+    cfg = runtime.config
+    names = [variant.get("model") or getattr(runtime, "model", None)
+             or (cfg.get("orchestrator") or {}).get("model")]
+    if any(c.judge for c in cases):
+        names.append(ecfg["judge_model"])
+    if any(c.driver == "adaptive" for c in cases):
+        names.append(ecfg["driver_model"])
+    aliases = {resolve_model_alias(name, cfg) or name for name in names if name}
+    return aliases | _delegation_aliases(runtime, cases, variant, disabled_tools)
+
+
+async def _degraded_fallback_sources(cfg: dict, aliases: set[str]) -> list[str]:
     """Fallback-source aliases whose backend is currently UNHEALTHY — one
     short probe each through the proxy. Only meaningful when
     eval.invalid_on_fallback is on (with it off a fallback only tags the
@@ -524,7 +563,7 @@ async def _degraded_fallback_sources(cfg: dict) -> list[str]:
         return []
     out = []
     for alias in _fallback_sources(cfg):
-        if not await _alias_healthy(base, alias):
+        if alias in aliases and not await _alias_healthy(base, alias):
             out.append(alias)
     return out
 
@@ -554,14 +593,14 @@ async def _retry_invalid_once(runtime, rows: list[dict],
                  if r.get("status") == "invalid" and r.get("auto_retriable")]
     if not retry_idx:
         return 0.0
-    degraded = await _degraded_fallback_sources(runtime.config)
-    if degraded:
-        for i in retry_idx:
-            rows[i]["note"] = ("auto-retry skipped: fallback source(s) still "
-                               "degraded: " + ", ".join(degraded))
-        return 0.0
+    sources = {i: set(rows[i]["fallback_sources"]) for i in retry_idx}
+    degraded = await _degraded_fallback_sources(runtime.config, set().union(*sources.values()))
     extra = 0.0
     for i in retry_idx:
+        if down := sorted(sources[i].intersection(degraded)):
+            rows[i]["note"] = ("auto-retry skipped: fallback source(s) still "
+                               "degraded: " + ", ".join(down))
+            continue
         if spent + extra >= cap:
             rows[i]["note"] = "auto-retry skipped: suite cost cap reached"
             continue
@@ -2710,6 +2749,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
         # them ONCE at suite end when the fallback sources are healthy again
         # (_retry_invalid_once).
         row["auto_retriable"] = True
+        row["fallback_sources"] = fb["sources"]
     return row
 
 
@@ -2792,9 +2832,8 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
     marked skipped-cancelled and the summary carries cancelled=True.
 
     Preflight: with eval.invalid_on_fallback on and LiteLLM fallbacks
-    configured, the fallback-source aliases (specialist…) are health-probed
-    through the proxy ONCE before spending — a silently degraded chain would
-    invalidate every delegating case, so the suite fails fast instead.
+    configured, probe only eligible fallback sources before spending.
+    Actual substitutions are still detected on every case.
     Fallback-invalidated rows are auto-retried ONCE at suite end when the
     sources are healthy again (_retry_invalid_once)."""
     _guards_off_of(variant)      # fail a bad variant spec before spending
@@ -2802,18 +2841,12 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
     _base_system_of(variant)
     ecfg = config(runtime.config, (variant or {}).get("experiment_overlay"))
     cap = float(ecfg["suite_max_cost_usd"])
-    degraded = ([] if (variant or {}).get("harness") == "brain"
-                else await _degraded_fallback_sources(runtime.config))
-    allowed = set((variant or {}).get("allowed_presets") or [])
-    if degraded and allowed:
-        from runtime.preset_store import preset_name_for_alias
-        degraded = [a for a in degraded
-                    if preset_name_for_alias(runtime.config, a) in allowed]
+    aliases = _suite_aliases(runtime, cases, ecfg, variant, disabled_tools)
+    degraded = await _degraded_fallback_sources(runtime.config, aliases)
     if degraded:
         note = ("suite preflight: fallback source(s) unhealthy through the "
-                "proxy (" + ", ".join(degraded) + ") — with "
-                "eval.invalid_on_fallback every delegating case would "
-                "measure the wrong model; fix the backend and re-run")
+                "proxy (" + ", ".join(degraded) + ") — requested models could "
+                "be substituted. Check the backend and re-run.")
         log.error("eval %s", note)
         return _preflight_skip_summary(cases, note)
     spent = 0.0

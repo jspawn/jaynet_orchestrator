@@ -427,8 +427,11 @@ before/after question is a query, and a `fallback` column plus a
 `fallbacks:` routed the request to another model (`model_turn` trace events
 carry the same `served_model`). Fallback evidence is scoped to the case's run
 tree, so a concurrent chat cannot invalidate it. With `eval.invalid_on_fallback`
-on, suites preflight fallback-source aliases, exclude affected rows from the
-tally, and retry each invalidated case once after the source recovers. Budgets
+on, suites check fallback sources for the selected brain, eligible specialists,
+the judge for rubric-graded cases and the driver for adaptive cases. Unrelated
+cloud models do not block launch. Actual substitutions still invalidate the
+affected rows, including explicit tool calls. Each case gets one retry if its
+own fallback sources recover. Budgets
 are $-primary (`eval.max_cost_usd` per case,
 `eval.suite_max_cost_usd` per bulk run) with iteration/token ceilings off;
 the one safety net is a per-turn wall clock (`eval.turn_wall_clock_s`,

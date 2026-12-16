@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.70.1 — 2026-12-16
+
+- **Eval preflight.** An unavailable cloud model outside the suite’s routing
+  choices no longer blocks launch. Health checks cover eligible fallback
+  sources for the brain, specialists, judge and adaptive driver. Actual model
+  substitutions still invalidate affected results. Each retry checks only
+  the fallback sources that affected that case.
+- **Mobile preset management.** The preset catalog and strengths table use
+  labeled cards on narrow screens. Editor controls, action buttons and boot
+  slot selectors now fit within their panels.
+
 ## 1.70.0 — 2026-12-16
 
 - **Benchmark selection and cleanup.** BenchLab previews imports by

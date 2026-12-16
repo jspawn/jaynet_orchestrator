@@ -1249,8 +1249,90 @@ def test_degraded_fallback_sources_gating():
     store/preset reads leak into tests)."""
     assert run(eval_runner._degraded_fallback_sources(
         {"eval": {"invalid_on_fallback": False},
-         "orchestrator": {"litellm_base": "http://p"}})) == []
-    assert run(eval_runner._degraded_fallback_sources({"eval": {}})) == []
+         "orchestrator": {"litellm_base": "http://p"}}, {"local-specialist"})) == []
+    assert run(eval_runner._degraded_fallback_sources({"eval": {}}, {"local-specialist"})) == []
+
+
+def test_suite_probes_only_relevant_fallbacks(tmp_path, monkeypatch):
+    rt = _FakeRuntime(["answer"])
+    rt.config.update(orchestrator={"litellm_base": "http://proxy"},
+                     models={"cloud": {"deepseek": {"litellm_alias": "deepseek-v4.1-flash"},
+                                       "kimi": {"litellm_alias": "kimi-k3"}}})
+    rt.config["eval"].update(judge_model="deepseek", driver_model="kimi")
+    monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
+    monkeypatch.setattr(eval_runner, "_fallback_sources",
+                        lambda cfg: ["kimi-k3", "deepseek-v4.1-flash"])
+    probes = []
+    down = {"kimi-k3"}
+
+    async def probe(base, alias):
+        probes.append(alias)
+        return alias not in down
+
+    monkeypatch.setattr(eval_runner, "_alias_healthy", probe)
+    store = EvalStore(tmp_path / "eval.db")
+    try:
+        summary = run(eval_runner.run_suite(rt, [_case()], store))
+        assert summary["ran"] == 1 and probes == ["deepseek-v4.1-flash"]
+        probes.clear()
+        down.add("deepseek-v4.1-flash")
+        summary = run(eval_runner.run_suite(rt, [_case()], store, variant={"harness": "brain"}))
+        assert not summary["ran"] and probes == ["deepseek-v4.1-flash"]
+        assert "deepseek-v4.1-flash" in summary["skipped"][0]["note"]
+        probes.clear()
+        run(eval_runner.run_suite(rt, [_case(judge=False, driver="adaptive")], store))
+        assert probes == ["kimi-k3"]
+        probes.clear()
+        run(eval_runner.run_suite(rt, [_case(judge=False)], store, variant={"model": "kimi-k3"}))
+        assert probes == ["kimi-k3"]
+    finally:
+        store.close()
+
+
+def test_preflight_specialists_follow_tool_and_model_scope():
+    rt = _FakeRuntime([])
+    rt.registry.all = lambda: [_FakeTool("specialist.delegate")]
+    rt.config["models"] = {"model_scope": "all", "cloud": {
+        "kimi": {"litellm_alias": "kimi-k3", "strengths": []},
+        "coder": {"litellm_alias": "cloud-code", "strengths": ["coding"]}}}
+
+    def candidates(case, variant=None, disabled=None):
+        return eval_runner._delegation_aliases(rt, [case], variant or {}, disabled)
+
+    assert candidates(_case()) == {"cloud-code", "local-specialist"}
+    assert not candidates(_case(public_digest="verified"))
+    assert not candidates(_case(stub_tools=[{"name": "stub"}]))
+    assert not candidates(_case(), {"allowed_presets": ["brain"]})
+    assert not candidates(_case(), {"harness": "brain"})
+    assert not candidates(_case(), {"tools_only": ["fs.read"]})
+    assert not candidates(_case(), disabled={"specialist.delegate"})
+    rt.config["models"]["model_scope"] = "local"
+    assert candidates(_case()) == {"local-specialist"}
+
+
+def test_retries_wait_only_for_their_own_sources(monkeypatch):
+    rt = _FakeRuntime(["answer"])
+    rt.config["orchestrator"] = {"litellm_base": "http://proxy"}
+    monkeypatch.setattr(eval_runner, "_fallback_sources", lambda cfg: ["kimi", "coder", "other"])
+    probes = []
+
+    async def probe(base, alias):
+        probes.append(alias)
+        return alias == "coder"
+
+    async def retry(runtime, case, store, **kwargs):
+        return {"test_id": case.id, "status": "ok", "cost_usd": .01}
+
+    monkeypatch.setattr(eval_runner, "_alias_healthy", probe)
+    monkeypatch.setattr(eval_runner, "run_case", retry)
+    rows = [{"test_id": name, "status": "invalid", "auto_retriable": True,
+             "fallback_sources": [name]} for name in ("kimi", "coder")]
+    cases = {name: _case(id=name) for name in ("kimi", "coder")}
+    cost = run(eval_runner._retry_invalid_once(rt, rows, cases, None, disabled_tools=None,
+                                               variant=None, cap=1, spent=0))
+    assert probes == ["kimi", "coder"]
+    assert rows[0]["status"] == "invalid" and "still degraded" in rows[0]["note"]
+    assert rows[1]["status"] == "ok" and cost == .01
 
 
 def test_run_suite_preflight_fails_fast(tmp_path, monkeypatch):
@@ -1259,7 +1341,7 @@ def test_run_suite_preflight_fails_fast(tmp_path, monkeypatch):
     wrong model for an hour."""
     monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
 
-    async def degraded(cfg):
+    async def degraded(cfg, aliases):
         return ["local-specialist"]
     monkeypatch.setattr(eval_runner, "_degraded_fallback_sources", degraded)
     rt = _FakeRuntime(["a", "b"])
@@ -1291,7 +1373,7 @@ class _FallbackOnceRuntime(_FakeRuntime):
         return await super().run(message, **kwargs)
 
 
-async def _no_degraded(cfg):
+async def _no_degraded(cfg, aliases):
     return []
 
 
@@ -1336,7 +1418,7 @@ def test_run_suite_auto_retry_skipped_when_still_degraded(tmp_path,
     monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
     probes = {"n": 0}
 
-    async def degraded_at_end(cfg):
+    async def degraded_at_end(cfg, aliases):
         probes["n"] += 1
         return [] if probes["n"] == 1 else ["local-specialist"]
     monkeypatch.setattr(eval_runner, "_degraded_fallback_sources",
