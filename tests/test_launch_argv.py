@@ -605,6 +605,50 @@ def test_saber_qwen4_maps_self_contained_w4a8_ple_and_dflash2(tmp_path):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
 
 
+def test_saber_qwen4_fitq_supports_tp2_and_tp1(tmp_path):
+    nvme = tmp_path / "models" / "saber-models"
+    pack = nvme / "models" / "fitq-qwen4" / "Qwen4-35B-A3B-FITQ"
+    pack.mkdir(parents=True)
+    (pack / "model.fitq").write_text("fitq")
+    (pack / "config.json").write_text('{"model_type": "qwen4_moe"}')
+    (pack / "tiktoken.model").write_text("tok")
+    draft = nvme / "models" / "fitq-qwen4" / "Qwen4-35B-A3B-DFlash2-FITQ-t6"
+    draft.mkdir(parents=True)
+    (draft / "drafter.fitq").write_text("fitq")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    binary = repo / "saber"
+    binary.write_text("")
+    conf = {
+        "SABER_MODEL": "qwen4",
+        "MODEL_PATH": str(pack),
+        "MTP_MODEL": str(draft),
+        "SABER_REPO": str(repo),
+        "SABER_BIN": str(binary),
+        "CTX_SIZE": "262144",
+    }
+    argv2, env2, warns2 = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="qwen4-35b-a3b-fitq-saber-tp2"))
+    assert argv2 == ["/bin/x"]
+    assert env2["SABER_MODEL"] == "qwen4"
+    assert env2["PACK"] == str(pack) and env2["QWEN4_PACK"] == str(pack)
+    assert env2["FN_DRAFT_PACK"] == str(draft) and env2["USE_DFLASH2"] == "1"
+    assert env2["SABER_NVME"] == str(nvme)
+    assert env2["TP"] == "2" and env2["HIP_DEVICES"] == "0,1" and "DEVICE" not in env2
+    assert env2["SABER_ONE_PROC"] == "1"
+    assert env2["MAX_CTX"] == "262144"
+    assert warns2 == []
+
+    _, env1, warns1 = build_argv(
+        "saber", conf, **_kwargs(gpu="0", alias="qwen4-35b-a3b-fitq-saber-tp1"))
+    assert env1["TP"] == "1" and env1["DEVICE"] == "0" and "HIP_DEVICES" not in env1
+    assert "SABER_ONE_PROC" not in env1
+    assert warns1 == []
+
+    with pytest.raises(ValueError, match="one GPU.*two GPUs"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1,2"))
+
+
 def test_saber_daisyrose_and_kolibri_accept_self_contained_packs(tmp_path):
     for model, ckpt_key, pack_key in (
         ("daisyrose", "DAISY_CHECKPOINT", "DAISY_PACK"),

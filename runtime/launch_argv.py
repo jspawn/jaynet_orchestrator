@@ -336,12 +336,93 @@ def _saber_flashnext_env(conf: dict[str, str], cards: list[str], *, host: str,
     return env
 
 
+def _is_fitq_src(path: str) -> bool:
+    """True when path is a .fitq file or a directory holding *.fitq without manifest.json."""
+    if not path:
+        return False
+    if os.path.isfile(path) and path.endswith(".fitq"):
+        return True
+    if os.path.isdir(path) and not os.path.isfile(os.path.join(path, "manifest.json")):
+        return any(name.endswith(".fitq") for name in os.listdir(path))
+    return False
+
+
+def _is_exl3_src(path: str) -> bool:
+    """True when path is a native EXL3 checkpoint directory (config.json with quant_method=exl3)."""
+    cfg = os.path.join(path, "config.json")
+    if not (path and os.path.isdir(path) and os.path.isfile(cfg)
+            and not os.path.isfile(os.path.join(path, "manifest.json"))):
+        return False
+    try:
+        with open(cfg, encoding="utf-8") as f:
+            return '"exl3"' in f.read(65536)
+    except OSError:
+        return False
+
+
+def _saber_nvme_root(model: str, conf: dict[str, str]) -> str:
+    """Resolve SABER_NVME root from conf or by stripping /models/... or /saber-packs/..."""
+    explicit = (conf.get("SABER_NVME") or "").strip()
+    if explicit:
+        return explicit
+    abs_path = os.path.abspath(model)
+    for marker in (f"{os.sep}models{os.sep}", f"{os.sep}saber-packs{os.sep}"):
+        idx = abs_path.rfind(marker)
+        if idx > 0:
+            return abs_path[:idx]
+    return os.path.dirname(os.path.dirname(abs_path))
+
+
+def _saber_qwen4_fitq_env(conf: dict[str, str], cards: list[str], *, host: str,
+                          port: str, alias: str) -> dict[str, str]:
+    """Validate Qwen4-35B-A3B native FITQ / EXL3 (+ optional DFlash2) env for TP=1 or TP=2."""
+    if len(cards) not in (1, 2):
+        raise ValueError("saber Qwen4 FITQ needs one GPU (TP=1) or two GPUs (TP=2)")
+    model = (conf.get("MODEL_PATH") or "").strip()
+    draft = (conf.get("MTP_MODEL") or "").strip()
+    repo = (conf.get("SABER_REPO") or "").strip()
+    binary = (conf.get("SABER_BIN") or "").strip()
+    if repo and not os.path.isdir(repo):
+        raise ValueError(f"saber Qwen4 repository not found: {repo}")
+    if binary and not os.path.isfile(binary):
+        raise ValueError(f"saber Qwen4 binary not found: {binary}")
+    if os.path.isdir(model) and not os.path.isfile(os.path.join(model, "config.json")):
+        raise ValueError(f"saber Qwen4 FITQ config.json not found: {model}/config.json")
+    if draft and not (_is_fitq_src(draft)
+                      or (os.path.isdir(draft)
+                          and os.path.isfile(os.path.join(draft, "manifest.json")))):
+        raise ValueError(f"saber Qwen4 DFlash2 drafter not found or invalid: {draft}")
+    env = {
+        "PORT": str(port), "HOST": host, "SABER_MODEL": "qwen4",
+        "QWEN4_PACK": model, "PACK": model,
+        "FN_DRAFT_PACK": draft, "USE_DFLASH2": "1" if draft else "0",
+        "SABER_NVME": _saber_nvme_root(model, conf),
+        "SERVED_NAME": alias or "qwen4-35b-a3b-fitq",
+        "CNAME": f"saber-jaynet-{port}",
+        "TP": str(len(cards)),
+    }
+    if len(cards) == 1:
+        env["DEVICE"] = cards[0]
+    else:
+        env["HIP_DEVICES"] = ",".join(cards)
+        env["SABER_ONE_PROC"] = (conf.get("SABER_ONE_PROC") or "1").strip()
+    if repo:
+        env["SABER_REPO"] = repo
+    if binary:
+        env["SABER_BIN"] = binary
+    if conf.get("CTX_SIZE"):
+        env["MAX_CTX"] = conf["CTX_SIZE"]
+    return env
+
+
 def _saber_qwen4_env(conf: dict[str, str], cards: list[str], *, host: str,
                      port: str, alias: str) -> dict[str, str]:
-    """Validate the Qwen4-35B-A3B W4A8 + PLE (+ optional DFlash2) packs and env."""
+    """Validate the Qwen4-35B-A3B FITQ/EXL3 or legacy W4A8 + PLE packs and env."""
+    model = (conf.get("MODEL_PATH") or "").strip()
+    if _is_fitq_src(model) or _is_exl3_src(model):
+        return _saber_qwen4_fitq_env(conf, cards, host=host, port=port, alias=alias)
     if len(cards) != 2:
         raise ValueError("saber Qwen4 needs two GPUs (TP=2)")
-    model = (conf.get("MODEL_PATH") or "").strip()
     draft = (conf.get("MTP_MODEL") or "").strip()
     repo = (conf.get("SABER_REPO") or "").strip()
     binary = (conf.get("SABER_BIN") or "").strip()

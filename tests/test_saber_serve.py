@@ -223,6 +223,25 @@ printf 'repo=%s args=%s\\n' "${{SABER_REPO:-}}" "$*" > {log}
     assert log.read_text() == f"repo={repo} args=--no-build --flag 1\n"
 
 
+def test_saber_qwen4_tp1_passes_tp1_flag(tmp_path):
+    repo, bindir = _fake_native(tmp_path)
+    native = repo / "tools" / "serve_qwen4_native.sh"
+    native.write_text("""#!/usr/bin/env bash
+HOST=${HOST:-127.0.0.1}
+set -u
+printf 'qwen4:%s\\n' "$*" >> "$FAKE_LOG"
+""")
+    native.chmod(0o755)
+    env, log = _env(tmp_path, repo, bindir)
+    env.pop("HIP_DEVICES", None)
+    env.update({"SABER_RUNTIME": "native", "SABER_MODEL": "qwen4", "DEVICE": "0"})
+    result = subprocess.run(
+        [str(SCRIPT), "--fn-vision", "lazy"], env=env,
+        capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert "qwen4:--tp 1 --no-build --fn-vision lazy" in log.read_text()
+
+
 def test_occamy_wrapper_names_a_missing_unified_launcher(tmp_path):
     script = Path(__file__).parents[1] / "scripts" / "saber-occamy-native.sh"
     env = os.environ.copy()

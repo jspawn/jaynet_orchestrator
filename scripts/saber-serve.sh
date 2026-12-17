@@ -28,9 +28,18 @@ if [[ "$RUNTIME" != auto && "$RUNTIME" != native && "$RUNTIME" != container ]]; 
 fi
 
 TP_ARGS=()
-if [[ "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose || "$SABER_MODEL" == qwen4 ]]; then
+if [[ "$SABER_MODEL" == flashnext || "$SABER_MODEL" == inkling || "$SABER_MODEL" == occamy || "$SABER_MODEL" == ripple || "$SABER_MODEL" == kolibri || "$SABER_MODEL" == daisyrose ]]; then
     [[ "${HIP_DEVICES:-}" =~ ^[0-9]+,[0-9]+$ ]] \
         || { echo "saber: $SABER_MODEL needs HIP_DEVICES=<card,card> (TP=2)" >&2; exit 1; }
+elif [[ "$SABER_MODEL" == qwen4 ]]; then
+    if [[ "${HIP_DEVICES:-}" =~ ^[0-9]+,[0-9]+$ ]]; then
+        :
+    elif [[ "${DEVICE:-}" =~ ^[0-9]+$ ]]; then
+        TP_ARGS=(--tp 1)
+    else
+        echo "saber: qwen4 needs HIP_DEVICES=<card,card> (TP=2) or DEVICE=<card> (TP=1)" >&2
+        exit 1
+    fi
 elif [[ -n "${DEVICE:-}" ]]; then
     TP_ARGS=(--tp 1)
 elif [[ -n "${HIP_DEVICES:-}" ]]; then
