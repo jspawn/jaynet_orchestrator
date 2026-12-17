@@ -60,6 +60,7 @@ side-effect order below.
 | 4 | `research_synthesis` | post_tool | `loop_guard.research_delegate_after` | 24 | After extensive research, pause collection once and delegate synthesis with the gathered evidence. | — |
 | 5 | `delegate_nudge` | post_tool | `loop_guard.delegate_nudge_after` | 3 | Delegate gate (soft mode): count successful inline write/edit calls while specialist.delegate is available but unused. | — |
 | 6 | `badge_watch` | post_tool | `skill frontmatter requires_badge; gate: loop_guard.jspace_badge_gate` | true | Badge watch REMINDER: a skill with `requires_badge: true` in frontmatter asks the model to badge the run (run.… | — |
+| 7 | `function_arguments` | post_tool | `loop_guard.function_guidance` | true | Review a simulated function echo against explicit request values and API scope. | — |
 
 ## Final-answer guards (runtime/final_guards.py FINAL_ANSWER_GUARDS)
 

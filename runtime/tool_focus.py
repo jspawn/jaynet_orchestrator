@@ -79,3 +79,121 @@ def prepare(schemas, registry, config, request, provider, history, depth, extra)
 
 def presented(schemas, public):
     return public_schemas(schemas) if public else schemas
+
+
+def _api_scope(properties):
+    """A URL field may describe a specific service behind a generic GET name."""
+    field = properties.get("url")
+    if not isinstance(field, dict):
+        return ""
+    text = field.get("description") or ""
+    if not isinstance(text, str):
+        return ""
+    prose = re.sub(r"https?://\S+", "", text, flags=re.I)
+    if not re.search(r"\bAPI\b", prose, re.I):
+        return ""
+    if re.search(r"\b(?:example|examples|any URL)\b|e\.g\.", prose, re.I):
+        return ""
+    return text
+
+
+def _city_region(properties):
+    location = properties.get("location")
+    if not isinstance(location, dict) or location.get("type") != "string":
+        return False
+    if any(k in location for k in ("enum", "const", "pattern")):
+        return False
+    return bool(re.search(r"\bcity\s*,\s*(?:state|province|region)\b",
+                          str(location.get("description", "")), re.I))
+
+
+def emphasize_fields(schemas, config):
+    """Highlight constraints in the tool's own description, keeping arguments intact."""
+    if not (config.get("loop_guard") or {}).get("function_guidance", True):
+        return schemas
+    out = []
+    for schema in schemas:
+        fn = schema["function"]
+        props = (fn.get("parameters") or {}).get("properties") or {}
+        if not isinstance(props, dict):
+            out.append(schema)
+            continue
+        scope = _api_scope(props)
+        if scope:
+            note = ("Check API coverage before calling. The url parameter specifies the service. "
+                    "If the request falls outside its scope, skip this function and explain the gap. "
+                    + scope[:400])
+        elif _city_region(props):
+            note = ("When the user supplies a city and region together, copy the entire pair "
+                    "into location. Keep the given region and omit extra country suffixes. "
+                    "Follow any required codes or enumerated units.")
+        else:
+            out.append(schema)
+            continue
+        out.append({**schema, "function": {**fn, "description": note + "\n" + (fn.get("description") or "")}})
+    return out
+
+
+def _host(url):
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit(str(url)).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def _different_service(scope, url, request):
+    """A documentation host is a clue for review, never an authorization rule."""
+    host = _host(url)
+    if not scope or not host:
+        return False
+
+    def hosts(text):
+        return {_host(u.rstrip(".,;:!?)]>")) for u in re.findall(r"https?://\S+", text, re.I)} - {""}
+
+    documented = hosts(scope)
+    if len(documented) != 1 or host in hosts(request):
+        return False
+    domain = next(iter(documented))
+    if domain.startswith("docs.") and host == "api." + domain[5:]:
+        return False
+    return host != domain and not host.endswith("." + domain) and not domain.endswith("." + host)
+
+
+def _changed_region(location, request):
+    """Only flag a city matching one explicit, unambiguous user-supplied pair."""
+    if not isinstance(location, str) or not location.strip():
+        return False
+    city = location.split(",")[0].strip()
+    if not city or len(city) > 100:
+        return False
+    # Capitalized place words stop at the next preposition or punctuation.
+    word = r"[A-ZÀ-ÖØ-Þ][\w'’-]*"
+    pattern = rf"(?<!\w)(?i:{re.escape(city)})\s*,\s*({word}(?:[ \t]+{word}){{0,3}})"
+    regions = {m.casefold() for m in re.findall(pattern, request)}
+    if len(regions) != 1:
+        return False
+    parts = [x.strip().casefold() for x in location.split(",")]
+    # A compact region code may satisfy a schema asking for abbreviations.
+    if len(parts) == 2 and re.fullmatch(r"[A-Z]{2,3}", location.split(",")[1].strip()):
+        return False
+    return parts[1:] != [next(iter(regions))]
+
+
+def argument_hint(tool, args, request):
+    """Check echoed proposals only. Never suggest repeating a real operation."""
+    if (not isinstance(tool, RecordingStubTool) or tool.has_canned_result
+            or not isinstance(args, dict) or not isinstance(request, str)):
+        return None
+    props = tool.parameters.get("properties") or {}
+    if not isinstance(props, dict):
+        return None
+    if _different_service(_api_scope(props), args.get("url"), request):
+        return ("The proposed host differs from the service documented in the url field. "
+                "The echo contains no retrieved data. If that service cannot answer the request, "
+                "stop and explain the missing capability. Do not guess another endpoint.")
+    if _city_region(props) and _changed_region(args.get("location"), request):
+        return ("The proposed location differs from the city and region supplied together "
+                "in the request. Recheck the pair verbatim, including the region and no added "
+                "country. Keep the other supplied values unchanged.")
+    return None

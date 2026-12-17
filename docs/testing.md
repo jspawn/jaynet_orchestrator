@@ -211,3 +211,22 @@ These excerpts are partial, untrusted evidence and expire as newer results
 arrive. No reference answers are used. Keep case IDs, judge, brain, tool set,
 sampling and budgets fixed when comparing outcomes. Function-call diagnostics
 separate first-turn matches from later calls. The existing verdict rules apply.
+
+### Function argument review
+
+With `loop_guard.function_guidance` enabled, tool descriptions highlight API
+scope documented in a URL field and city/region pairs in free-form locations.
+The model still receives the original function names and parameter definitions.
+
+The `function_arguments` post-tool guard reviews only simulated argument echoes.
+It checks for a host outside the documented service or a changed city/region
+pair. These are heuristic warnings. Documentation and service hosts can differ,
+and region names can have alternate spellings. A second turn with the same
+conflict triggers wrap-up when that function is the only one available.
+Parallel calls in one turn count as one opportunity to correct the issue.
+Real operations and explicit fixture responses receive no retry instructions.
+
+For a controlled comparison, set `guards_off: [function_arguments]` to remove
+post-call review while keeping the descriptions identical. Compare first-turn
+matches, later calls and final verdicts separately. All original attempts stay
+in the trace, including unsupported calls that cause abstention cases to fail.

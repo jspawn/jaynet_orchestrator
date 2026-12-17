@@ -46,6 +46,7 @@ META: dict[str, tuple[str, str]] = {
     "task_state": ("agent.task_state", "true"),
     # post-tool (POST_TOOL_GUARDS)
     "failure_streak": ("loop_guard.failure_nudge_after", "3"),
+    "function_arguments": ("loop_guard.function_guidance", "true"),
     "host_give_up": ("loop_guard.host_give_up_after", "4"),
     "verify_arm": ("— (bookkeeping for the final-answer bounces + fresh-retry)",
                    "—"),

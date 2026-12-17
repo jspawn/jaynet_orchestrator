@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.71.1 — 2026-12-17
+
+- **Function calling.** Tool descriptions highlight API scope and city or
+  region requirements before the first call. The new `function_arguments`
+  guard reviews simulated argument echoes and prompts for corrections.
+  When only one simulated function is available, repeating the same conflict
+  on a later turn triggers wrap-up. Parallel calls count as one turn.
+- **Eval integrity.** Original attempts and arguments remain available to the
+  grader. The review leaves real operations and canned responses alone.
+  See [testing guidance](docs/testing.md#function-argument-review) for controls.
+
 ## 1.71.0 — 2026-12-17
 
 - **Terminal-Bench** keeps passive Compose clients alive and reports early exits.

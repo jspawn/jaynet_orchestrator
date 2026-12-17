@@ -36,6 +36,10 @@ class RecordingStubTool(Tool):
             "type": "object", "properties": {}, "required": []}
         self._canned = result
 
+    @property
+    def has_canned_result(self) -> bool:
+        return self._canned is not None
+
     async def execute(self, args: dict[str, Any],
                       context: ToolContext) -> ToolResult:
         canned = self._canned if self._canned is not None else {

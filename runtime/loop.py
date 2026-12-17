@@ -1463,6 +1463,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         rs.tools_schema = _maybe_brain_gate_schema_notes(
             rs.tools_schema, brain_gate, dispatch_gate)
         from runtime import tool_focus
+        rs.tools_schema = tool_focus.emphasize_fields(rs.tools_schema, run_config)
         focus, extra_system = tool_focus.prepare(
             rs.tools_schema, self.registry, run_config, user_message, ask_provider,
             history, depth, extra_system)
@@ -1608,6 +1609,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _ro.get("tool_descriptions"))
             rs.tools_schema = _maybe_brain_gate_schema_notes(
                 rs.tools_schema, brain_gate, dispatch_gate)
+            rs.tools_schema = tool_focus.emphasize_fields(rs.tools_schema, run_config)
             rs.expansions_used += 1
             await emit("tool_selection", rs.budget.iterations, {
                 "mode": "expanded", "added": added, "count": len(rs.tools_schema)})

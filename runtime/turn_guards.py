@@ -892,6 +892,35 @@ class BadgeWatchGuard(PostToolGuard):
             "now, then continue.")
 
 
+class FunctionArgumentGuard(PostToolGuard):
+    """Review a simulated function echo against explicit request values and
+    API scope. Give one correction per issue, then recommend stopping. All
+    attempted calls and their original arguments remain visible to grading."""
+    name = "function_arguments"
+    slot = "function"
+
+    def __init__(self, tctx: TurnGuardContext) -> None:
+        super().__init__(tctx)
+        self.first_turn: dict[tuple[str, str], int] = {}
+
+    async def check(self, rs: RunState, call: ToolCallView) -> str | None:
+        if call.result.status != "ok" or not self.tctx.lg_cfg.get("function_guidance", True):
+            return None
+        from runtime.tool_focus import argument_hint
+        hint = argument_hint(self.tctx.runtime.registry.get(call.name), call.args,
+                             self.tctx.user_message)
+        if not hint:
+            return None
+        key = (call.name, hint)
+        # Parallel proposals in one turn have not yet seen the correction.
+        first = self.first_turn.setdefault(key, rs.budget.iterations)
+        if first < rs.budget.iterations:
+            hint = "The same input conflict persists. Stop retrying and report the limitation."
+            if len(rs.tools_schema) == 1 and rs.tools_schema[0]["function"]["name"] == call.name:
+                rs.wrap_up = True
+        return "\n\n[Argument review] " + hint
+
+
 #: The post-tool guard chain, in SIDE-EFFECT order (the historical order of
 #: the inline blocks). The hint TEXT reassembles in the legacy fail →
 #: research → delegate → badge → host order via each guard's `slot`:
@@ -903,6 +932,7 @@ POST_TOOL_GUARDS: list[type[PostToolGuard]] = [
     ResearchSynthesisGuard,
     DelegateNudgeGuard,
     BadgeWatchGuard,
+    FunctionArgumentGuard,
 ]
 
 #: Dispatch-gate ablation names moved to the DISPATCH_GATES registry in
@@ -913,4 +943,4 @@ POST_TOOL_GUARDS: list[type[PostToolGuard]] = [
 #: Legacy tool-result content order: the inline era appended
 #: fail_hint + delegate_hint + badge_hint + host_hint. The loop
 #: reassembles fired hints in exactly this order (byte-identical content).
-_POST_TOOL_HINT_SLOTS = ("fail", "research", "delegate", "badge", "host")
+_POST_TOOL_HINT_SLOTS = ("fail", "research", "delegate", "badge", "host", "function")
