@@ -825,10 +825,44 @@ function presetDrop(e,targetName){
   const [moved]=rows.splice(from,1);
   let at=rows.findIndex(p=>p.name===targetName);
   if(after) at++;
+  placePreset(rows,moved,at);
+}
+function placePreset(rows,moved,at){
   rows.splice(at,0,moved);
   _presets.routing_order=rows.map(p=>p.name);
   renderPresetRows();
   savePresetOrder();
+}
+function presetMobileControls(row,index,count){
+  const name=row.dataset.presetName;
+  const position=document.createElement("select");
+  position.className="preset-position";
+  position.setAttribute("aria-label","Priority for "+name);
+  // Populate the full picker on demand so a large catalog stays cheap to render.
+  position.add(new Option(String(index+1),String(index)));
+  function fill(){
+    if(position.options.length===count) return;
+    position.replaceChildren();
+    for(let i=0;i<count;i++) position.add(new Option(String(i+1),String(i)));
+    position.value=String(index);
+  }
+  position.onpointerdown=position.onfocus=fill;
+  position.onchange=()=>{
+    const at=Number(position.value);
+    if(_presetOrderSaving){ position.value=String(index); return; }
+    if(at===index) return;
+    const rows=priorityRows();
+    const [moved]=rows.splice(index,1);
+    placePreset(rows,moved,at);
+  };
+  row.cells[0].append(position);
+  const toggle=document.createElement("button");
+  toggle.type="button";
+  toggle.className="preset-toggle";
+  toggle.setAttribute("aria-label","Details and actions for "+name);
+  toggle.setAttribute("aria-expanded","false");
+  toggle.onclick=()=>toggle.setAttribute("aria-expanded",String(row.classList.toggle("preset-expanded")));
+  row.cells[1].prepend(toggle);
 }
 function renderPresetRows(){
   const ordered=priorityRows();
@@ -867,7 +901,8 @@ function renderPresetRows(){
     goTab("models","cloud");
     editCloud(b.dataset.cloudEdit);
   });
-  $("#presetRows").querySelectorAll(".preset-row").forEach(row=>{
+  $("#presetRows").querySelectorAll(".preset-row").forEach((row,index)=>{
+    presetMobileControls(row,index,ordered.length);
     row.ondragstart=e=>{
       if(_presetOrderSaving){ e.preventDefault(); return; }
       _presetDragName=row.dataset.presetName;

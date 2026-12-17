@@ -42,6 +42,7 @@
   .pill.bad{color:var(--err);border-color:var(--err)}
   .preset-priority-cell{white-space:nowrap;width:70px;font-variant-numeric:tabular-nums}
   .preset-drag-handle{display:inline-block;margin-right:8px;color:var(--muted);cursor:grab;user-select:none}
+  .preset-position,.preset-toggle{display:none}
   .preset-row.dragging{opacity:.4}
   .preset-drop-before{box-shadow:inset 0 2px 0 var(--accent)}
   .preset-drop-after{box-shadow:inset 0 -2px 0 var(--accent)}
@@ -293,8 +294,35 @@
     #tab-presets td[data-label]:not(:first-child,:last-child,[data-label="Name"])::before{
       content:attr(data-label);position:absolute;left:0;top:2px;color:var(--muted);font-size:11px}
     #tab-presets #strengthRows td[data-label="Description"]{padding:20px 0 0}
-    #presetRows td.preset-priority-cell{grid-column:1;width:auto;color:var(--accent)}
-    #presetRows tr td:nth-child(2){grid-column:2}
+    /* Keep routing information in view while sorting. Details wrap in pairs. */
+    #tab-presets #presetRows .preset-row{display:flex;flex-wrap:wrap;align-items:center;
+      gap:4px 8px;padding:8px 10px;margin-top:6px}
+    #tab-presets #presetRows td[data-label]{padding:0;max-width:100%}
+    #tab-presets #presetRows td[data-label]::before{content:none}
+    #presetRows .preset-priority-cell{width:56px}
+    #presetRows .preset-priority-cell span{display:none}
+    #presetRows .preset-position{display:block;width:100%;height:42px;padding:4px 5px;
+      color:var(--accent);font-size:16px;font-variant-numeric:tabular-nums}
+    #tab-presets #presetRows td[data-label="Name"]{flex:1 0 calc(100% - 64px);position:relative;
+      padding-right:48px;min-height:42px;align-content:center;line-height:1.35}
+    #presetRows .preset-toggle{display:grid;place-items:center;position:absolute;right:0;top:50%;
+      transform:translateY(-50%);width:42px;height:42px;color:var(--muted)}
+    #presetRows .preset-toggle::after{content:"";width:8px;height:8px;
+      border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+    #presetRows .preset-toggle[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+    #presetRows td:is([data-label="Slot"],[data-label="Availability"],[data-label="Strengths"]){order:1}
+    #presetRows td[data-label="Availability"]{font-size:12px}
+    #presetRows .preset-expanded::after{content:"";order:1;flex-basis:100%;
+      border-top:1px solid var(--border);margin:3px 0}
+    #tab-presets #presetRows td:is([data-label="Device"],[data-label="Binary"],[data-label="Port"],
+      [data-label="VRAM"],[data-label="Alias"],[data-label="Role"]){order:2;flex:1 1 42%;line-height:1.4}
+    #tab-presets #presetRows td:is([data-label="Device"],[data-label="Binary"],[data-label="Port"],
+      [data-label="VRAM"],[data-label="Alias"],[data-label="Role"])::before{
+      content:attr(data-label);position:static;display:block;color:var(--muted);font-size:11px}
+    #tab-presets #presetRows td[data-label="Role"]{flex-basis:100%}
+    #tab-presets #presetRows td:last-child{order:3;flex-basis:100%}
+    #tab-presets #presetRows .preset-row:not(.preset-expanded) td:not(:first-child,[data-label="Name"],
+      [data-label="Slot"],[data-label="Availability"],[data-label="Strengths"]){display:none}
     #tab-presets td:last-child:not([colspan]){display:flex;flex-wrap:wrap;gap:6px;
       border-top:1px solid var(--border);padding-top:9px;margin-top:3px}
     #tab-presets td button{margin:0;min-height:40px}
