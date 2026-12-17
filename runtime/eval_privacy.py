@@ -216,7 +216,9 @@ class Privacy:
             return None
         self.restricted += 1
         return IntegrityRefusal(status="error", result=None, tool_name=name,
-                                error="Unavailable in isolated public research. Use anonymous web reads and scratch notes.")
+                                error="Unavailable in isolated public research. "
+                                "Use anonymous GET or HEAD, no JS, single pages, "
+                                "plain todos without checks and fresh workers without resumes.")
 
     def _result_in_root(self, name, result) -> bool:
         if name not in {"fs.read", "fs.list", "fs.write"} or not isinstance(result.result, dict):

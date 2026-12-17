@@ -159,6 +159,10 @@ budgets:
 # ONE run, the next model turn runs with tools DISABLED to force the final
 # answer; if the model still tries tools, the run ends as "stuck". 0 disables.
 loop_guard:
+  research_failures: 3
+  research_cooldown_s: 60
+  clarify_destructive: true
+  function_guidance: true
   max_rejections: 6
   # Near-duplicate guard: the exact-args check misses reworded repeats — the
   # same search with shuffled words ("price 2026 CHF" → "24h price CHF 2026"),
@@ -304,6 +308,7 @@ watchdog:
 # clock (iteration/token ceilings stay disabled). Results + gated improvement
 # proposals land in eval.db; admin area: Eval → Proposals.
 eval:
+  search_control_interval: 0
   enabled: true
   max_cost_usd: 0.50          # per test case (harness turns + judge + driver)
   suite_max_cost_usd: 2.00    # per bulk run (eval.run with a tag)
@@ -355,6 +360,10 @@ reflect:
 # Sub-agents (agent.spawn). A nested run inherits the parent's confirmation flow
 # and can only narrow the parent's tool set; its spend counts against the parent.
 agent:
+  max_children_per_run: 24
+  max_active_children: 20
+  child_min_remaining_s: 20
+  child_reserve_s: 15
   max_depth: 2                  # how deep spawning may nest (parent=0)
   # Child max_iterations when the spawn call doesn't pass a budget. A ceiling,
   # not a target — children that finish early are unaffected. 8 was sized for
@@ -800,6 +809,8 @@ architect:
 # head snippet. Full evidence stays in trace.query. System/user/assistant messages
 # are never touched. Batched every 3rd iteration to amortize prompt-cache breaks.
 compaction:
+  evidence_chars: 850
+  evidence_keep: 8
   enabled: true
   dedupe_reads: true         # remove superseded fs.read results, even small ones;
                              # identical slices only, and a later fs.write/edit invalidates them

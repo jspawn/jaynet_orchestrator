@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 _LOG_TOOLS = frozenset({
@@ -167,6 +168,72 @@ def _prune_log(message: dict, args: dict) -> None:
     _replace(message, stub)
 
 
+_EVIDENCE = {"web.search", "web.fetch", "web.request", "web.extract",
+             "agent.spawn", "agent.fanout", "specialist.delegate", "code.delegate"}
+
+
+def _excerpt(result, terms, size):
+    if isinstance(result, list):
+        rows = [row for row in result if isinstance(row, dict)]
+        rows.sort(key=lambda row: -len(terms.intersection(re.findall(
+            r"\w{4,}", str(row.get("title", "")).casefold()))))
+        return "\n".join(f"{str(row.get('title') or '')[:90]} {str(row.get('url') or '')[:140]} "
+                         f"{str(row.get('snippet') or '')[:90]}" for row in rows)[:size]
+    if isinstance(result, str):
+        # ToolResult also wraps truncated JSON as a string.
+        result = {"content": result}
+    if not isinstance(result, dict):
+        return ""
+    source = " ".join(str(result[k])[:180] for k in
+                      ("url", "status_code", "agent", "status", "verified", "saved_to") if k in result)
+    body = next((str(result[k]) for k in ("answer", "content", "body", "json", "text", "items", "report", "children")
+                 if result.get(k)), "")
+    body = " ".join(body.split())
+    if not body:
+        return ""
+    room = max(90, size - len(source) - 16)
+    width = room // 3
+    chunks = [body[i:i + width] for i in range(0, len(body), width)]
+    # Keep the introduction, strongest supporting passage and closing caveat.
+    def score(i):
+        return len(terms.intersection(re.findall(r"\w{4,}", chunks[i].casefold())))
+    best = max(range(1, len(chunks) - 1), key=score, default=0)
+    return (source + "\n" + " … ".join(chunks[i] for i in sorted({0, best, len(chunks)-1})))[:size]
+
+
+def _retain_evidence(messages, tool_idx, protect, cfg, calls):
+    count = max(0, int(cfg.get("evidence_keep", 8)))
+    size = min(2000, int(cfg.get("evidence_chars", 850)))
+    question = next((m.get("content") for m in reversed(messages)
+                     if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+    keep = set()
+    for i in reversed(tool_idx):
+        msg = messages[i]
+        if i in protect or msg.get("name") not in _EVIDENCE:
+            continue
+        raw = msg.get("content") or ""
+        decoded = _json_prefix(raw) if isinstance(raw, str) else None
+        if not decoded or not isinstance(decoded[0], dict):
+            continue
+        data = decoded[0]
+        if data.get("strategy") == "evidence":
+            if len(keep) < count and size > 0:
+                keep.add(i)
+            else:
+                _replace(msg, {"__compacted__": True, "status": data.get("status"),
+                               "head": str(data.get("excerpt"))[:300]})
+        elif (len(keep) < count and size > 0 and data.get("status") == "ok"
+              and len(raw) > int(cfg.get("max_result_chars", 2000))):
+            query = calls.get(str(msg.get("tool_call_id")), {}).get("query", "")
+            terms = set(re.findall(r"\w{4,}", (question + " " + str(query)).casefold()))
+            excerpt = _excerpt(data.get("result"), terms, size)
+            stub = {"__compacted__": True, "strategy": "evidence", "status": "ok",
+                    "excerpt": excerpt}
+            if excerpt and len(json.dumps(stub, ensure_ascii=False)) < len(raw):
+                _replace(msg, stub)
+                keep.add(i)
+
+
 def compact_messages(messages: list[dict], cfg: dict,
                      pinned: set | None = None) -> dict:
     """Compact eligible tool results and return exact character telemetry.
@@ -190,7 +257,13 @@ def compact_messages(messages: list[dict], cfg: dict,
     if cfg.get("dedupe_reads", True):
         _dedupe_reads(messages, protect, calls, stats)
 
-    for i in tool_idx:
+    lengths = [len(messages[i].get("content") or "") for i in tool_idx]
+    _retain_evidence(messages, tool_idx, protect, cfg, calls)
+    for i, original in zip(tool_idx, lengths):
+        if original > len(messages[i].get("content") or ""):
+            stats["compacted"] += 1
+            stats["saved_chars"] += original - len(messages[i]["content"])
+            continue
         if i in protect:
             continue
         message = messages[i]

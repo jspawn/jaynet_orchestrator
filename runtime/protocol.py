@@ -121,6 +121,7 @@ EVENTS: dict[str, EventSpec] = {
     "tool_result": EventSpec(
         required={"tool": (str,), "status": (str,)},
         optional={"args": (dict, str, _NoneT), "error": _StrOpt,
+                  "routing": (dict,), "sub_run_id": _StrOpt,
                   "result_preview": _StrOpt, "latency_ms": _Num + (_NoneT,),
                   "tokens": (dict, _NoneT), "private": (bool,)},
         doc="one executed tool call: status, preview, latency"),

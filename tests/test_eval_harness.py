@@ -2103,11 +2103,11 @@ class _FakeCompose:
 
 class _FakePodmanCompose(_FakePodman):
     """_FakePodman plus a running-state answer for the compose readiness
-    poll (podman inspect -f {{.State.Running}})."""
+    poll (podman inspect for status and exit code)."""
     def __call__(self, *args, timeout=60):
         if args[0] == "inspect":
             self.calls.append(list(args))
-            return (0, b"true\n")
+            return (0, b"running 0\n")
         return super().__call__(*args, timeout=timeout)
 
 
@@ -2178,8 +2178,8 @@ def test_run_case_compose_lifecycle(tmp_path, monkeypatch):
 
 
 def test_run_case_compose_up_failure_skips(tmp_path, monkeypatch):
-    """A failed `compose up` skips the case (never crashes it) and tears
-    nothing down — the stack never came up."""
+    """A failed `compose up` skips the case (never crashes it) and cleans
+    up any partially started services."""
     monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
     fake = _FakePodmanCompose()
     _podman_on(monkeypatch, fake)
@@ -2191,7 +2191,7 @@ def test_run_case_compose_up_failure_skips(tmp_path, monkeypatch):
     row = run(eval_runner.run_case(rt, case, store))
     assert row["skipped"] is True and "failed to start" in row["note"]
     assert rt.calls == []
-    assert [c["args"][0] for c in fcomp.calls] == ["up"]
+    assert [c["args"][0] for c in fcomp.calls] == ["up", "down"]
     store.close()
 
 

@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.71.0 — 2026-12-17
+
+- **Terminal-Bench** keeps passive Compose clients alive and reports early exits.
+  Separate verifiers check both artifact transfers and report sizes, missing
+  outputs and available test totals. Transfer failures invalidate the result.
+- **Research** shares read cooldowns across workers. Admin shows recent search
+  yield. An optional SearXNG control can skip research cases during outages.
+  Public research advertises fewer unsupported options and retains privacy checks.
+- **Compaction** keeps bounded source excerpts and worker findings in the
+  original tool messages, preserving their privacy and trust boundaries.
+- **Delegation** limits total and concurrent child starts across a turn and
+  reserves time for synthesis. Eval traces distinguish automatic and model-issued
+  requests and preserve the requested strength, selected route and served identity.
+- **Interaction** focuses vague deletion requests on clarification and guides
+  function callers to preserve inputs and avoid guessed endpoints. Deterministic
+  function grades include first-turn diagnostics without changing scoring.
+
 ## 1.70.2 — 2026-12-16
 
 - **Docs & README refresh.** Tightened the README intro around JayNet's

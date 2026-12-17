@@ -331,13 +331,23 @@ class SpawnService:
                              f"({pb.elapsed_s:.0f}s of {pb.max_wall_clock_s:.0f}s "
                              f"spent); a sub-agent would run with no time "
                              f"allowance — refused"}
-            rem_wall = max(1.0, raw_wall) if pb.max_wall_clock_s else 0.0
+            tree = getattr(self.parent_ctx, "run_tree", None)
+            window = (pb.max_wall_clock_s or 0) * 0.2
+            reserve = max(0, min(self.agent_cfg.get("child_reserve_s", 15), window))
+            minimum = max(0, min(self.agent_cfg.get("child_min_remaining_s", 20), window))
+            if pb.max_wall_clock_s and raw_wall <= reserve + minimum:
+                return None, 0.0, 0, {"status": "error", "answer": "",
+                                      "error": "Remaining time reserved for parent synthesis."}
+            rem_wall = raw_wall - reserve if pb.max_wall_clock_s else 0.0
             child_overrides = _child_budget(
                 req, db,
                 self.agent_cfg.get("default_sub_iterations", 16),
                 rem_cost, rem_tok, rem_wall)
             res_cost = float(child_overrides.get("max_cost_usd") or 0.0) if pb.max_cost_usd else 0.0
             res_tok = int(child_overrides.get("max_total_tokens") or 0) if pb.max_total_tokens else 0
+            if tree and not tree.claim_child():
+                return None, 0.0, 0, {"status": "error", "answer": "",
+                                      "error": "Shared child budget exhausted. Synthesize existing findings."}
             self._reserved_cost += res_cost
             self._reserved_tokens += res_tok
             return child_overrides, res_cost, res_tok, None
@@ -546,6 +556,7 @@ class SpawnService:
                 # child even when it runs on a specialist alias — the whole
                 # point is to override that preset's server-side defaults for
                 # this kind of work (execution cold, ideation warm).
+                _run_tree=getattr(self.parent_ctx, "run_tree", None),
                 run_overrides=child_run_overrides or None,
                 # Per-run vision override (specialist.delegate looks up the
                 # target slot's caps.vision): None = inherit the brain flag.
@@ -569,6 +580,8 @@ class SpawnService:
                 initial_taint=child_init_taint,
             )
         finally:
+            if tree := getattr(self.parent_ctx, "run_tree", None):
+                tree.active -= 1
             await _release_reservation(child)
         cs = child.get("budget", {}) if isinstance(child, dict) else {}
         await emit("subagent_finish", budget_obj.iterations, {

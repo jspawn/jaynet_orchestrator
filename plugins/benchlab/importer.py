@@ -49,6 +49,7 @@ import yaml
 
 from runtime.bfcl_match import sanitize_name
 from runtime.eval_cases import parse_case, validate_case_dict
+from runtime.harbor_checker import SEPARATE_BODY
 from runtime.podman import podman as _shared_podman
 
 log = logging.getLogger(__name__)
@@ -672,76 +673,7 @@ VERIFIER_IMAGE = @VERIFIER_IMAGE@
 ARTIFACTS = @ARTIFACTS@
 TIMEOUT_S = @TIMEOUT_S@
 
-def _run(*argv, timeout):
-    return subprocess.run(list(argv), stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, timeout=timeout)
-
-def _clean_path(raw):
-    p = posixpath.normpath(str(raw or "").strip())
-    if not p.startswith("/") or p == "/" or ".." in p.split("/"):
-        return None
-    return p
-
-start = _run("podman", "run", "-d", "--entrypoint", "", VERIFIER_IMAGE,
-             "sleep", "infinity", timeout=60)
-if start.returncode != 0:
-    print("verifier start failed:", start.stdout.decode("utf-8", "replace")[-500:])
-    sys.exit(1)
-vcid = start.stdout.decode("utf-8", "replace").strip().splitlines()[-1]
-stage = tempfile.mkdtemp(prefix="benchlab-artifacts-")
-try:
-    paths = ARTIFACTS or [WORKDIR]
-    for idx, raw in enumerate(paths):
-        norm = _clean_path(raw)
-        if not norm:
-            continue
-        dst = os.path.join(stage, f"art-{idx}")
-        cp_out = _run("podman", "cp", f"{CID}:{norm}", dst, timeout=60)
-        if cp_out.returncode != 0 or not os.path.exists(dst):
-            continue
-        if os.path.isdir(dst):
-            _run("podman", "exec", vcid, "rm", "-rf", norm, timeout=20)
-            _run("podman", "exec", vcid, "mkdir", "-p", norm, timeout=20)
-            _run("podman", "cp", os.path.join(dst, "."), f"{vcid}:{norm}", timeout=60)
-        else:
-            parent = posixpath.dirname(norm) or "/"
-            _run("podman", "exec", vcid, "mkdir", "-p", parent, timeout=20)
-            _run("podman", "cp", dst, f"{vcid}:{norm}", timeout=60)
-
-    _run("podman", "exec", vcid, "mkdir", "-p", "/logs/verifier", timeout=20)
-    proc = _run("podman", "exec", "-e", "TEST_DIR=/tests", vcid,
-                "bash", "/tests/test.sh", timeout=TIMEOUT_S)
-
-    passed = None
-    r_txt = _run("podman", "exec", vcid, "cat", "/logs/verifier/reward.txt", timeout=10)
-    if r_txt.returncode == 0 and r_txt.stdout.strip():
-        try:
-            passed = float(r_txt.stdout.decode("utf-8", "replace").strip().splitlines()[0]) >= 1.0
-        except ValueError:
-            passed = False
-    if passed is None:
-        r_json = _run("podman", "exec", vcid, "cat", "/logs/verifier/reward.json", timeout=10)
-        if r_json.returncode == 0 and r_json.stdout.strip():
-            try:
-                payload = json.loads(r_json.stdout.decode("utf-8", "replace"))
-                if isinstance(payload, dict) and "reward" in payload:
-                    passed = float(payload["reward"]) >= 1.0
-                elif isinstance(payload, dict) and payload:
-                    passed = all(float(v) >= 1.0 for v in payload.values())
-                else:
-                    passed = False
-            except (ValueError, TypeError):
-                passed = False
-    if passed is None:
-        passed = proc.returncode == 0
-
-    if not passed:
-        print(proc.stdout.decode("utf-8", "replace")[-3000:])
-    sys.exit(0 if passed else 1)
-finally:
-    _run("podman", "rm", "-f", vcid, timeout=30)
-    shutil.rmtree(stage, ignore_errors=True)
-'''
+''' + SEPARATE_BODY
 
 
 def build_container_checker(tests_dir=None, *,

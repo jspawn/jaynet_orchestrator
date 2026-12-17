@@ -1048,6 +1048,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             plan["terminal_poll"] = _terminal_job_poll(name, result)
             await emit("tool_result", rs.budget.iterations, {
                 "tool": name,
+                **({"routing": {**result.routing, "trigger": "manual"}} if result.routing else {}),
                 **({"sub_run_id": str(result.result.get("sub_run_id"))}
                    if name in ("specialist.delegate", "code.delegate")
                    and isinstance(result.result, dict)
@@ -1261,6 +1262,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                   initial_private_taint: bool = False,
                   tool_expansion: bool = False,
                   tool_ceiling: list[str] | None = None,
+                  _run_tree=None,
                   stream: bool = False) -> dict:
         """Execute one full agent run. Returns a result dict with answer + metadata.
 
@@ -1460,6 +1462,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             _ro.get("tool_descriptions"))
         rs.tools_schema = _maybe_brain_gate_schema_notes(
             rs.tools_schema, brain_gate, dispatch_gate)
+        from runtime import tool_focus
+        focus, extra_system = tool_focus.prepare(
+            rs.tools_schema, self.registry, run_config, user_message, ask_provider,
+            history, depth, extra_system)
         await emit("tool_selection", 0, {
             "mode": self.selector.mode,
             "requested": tools,
@@ -1514,7 +1520,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 "tokens_cached": rs.budget.tokens_cached,
             })
 
+        from runtime.run_tree import RunTree
         ctx = ToolContext(
+            run_tree=_run_tree or RunTree(run_config), run_depth=depth,
             request_id=run_id,
             config=run_config,
             budget=rs.budget,
@@ -1790,7 +1798,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     rs.messages.append({"role": "system", "content": (
                         "Privacy stopped research. Finish now without tools or questions. "
                         "Use only existing evidence and state any uncertainty.")})
-                _turn_tools = [] if rs.wrap_up else rs.tools_schema
+                _turn_tools = [] if rs.wrap_up else (focus or rs.tools_schema)
+                focus = []
+                _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
                 # cannot reuse a snapshot whose ephemeral tail disappeared).
@@ -3511,6 +3521,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             return 180.0
 
     async def _execute_tool(self, name: str, args: dict, ctx: ToolContext) -> ToolResult:
+        from runtime.run_tree import execute_tool
         if refusal := eval_integrity.before_call(name, args):
             return refusal
         tool = self.registry.get(name)
@@ -3528,9 +3539,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # regardless of whether the tool bounds its own I/O. On timeout the call
             # is cancelled and the run continues (the budget still bounds the loop).
             if timeout > 0:
-                result = await asyncio.wait_for(tool.execute(args, ctx), timeout=timeout)
+                result = await asyncio.wait_for(execute_tool(name, tool, args, ctx), timeout=timeout)
             else:
-                result = await tool.execute(args, ctx)
+                result = await execute_tool(name, tool, args, ctx)
         except TimeoutError:
             log.warning("Tool %s exceeded the %ss call timeout — cancelled", name, timeout)
             return ToolResult(status="error", result=None, tool_name=name,

@@ -123,6 +123,7 @@ def test_snapshot_resolves_served_id_to_preset_and_custom_trace_db(tmp_path):
         )
         return __import__("json").loads(eval_delegation.snapshot(ctx, {}, "off"))
 
+    assert _snap("r-legacy")["calls"][0]["served_preset"] == "backup-32b"
     assert _snap("r-match")["brain"] == "qwen4-27b"
     assert _snap("r-prefixed")["brain"] == "qwen4-27b"
     assert _snap("r-fallback")["brain"] == "backup-32b"

@@ -5556,3 +5556,27 @@ def test_can_run_parallel_serializes_gpu_exclusive_tools():
         [{"name": "custom.gpu_op"}, {"name": "fs.read"}],
         registry={"custom.gpu_op": _CustomGpuTool()},
     ) is False
+
+
+def test_vague_deletion_offers_clarification_then_restores_tools():
+    from tools.ask.user import AskUserTool
+
+    class Provider:
+        async def ask(self, run_id, questions, emit):
+            return {"target": {"text": "March report"}}
+
+    registry = _Registry(["fs.list"], real={"ask.user": AskUserTool()})
+    rt, _ = _runtime(registry, [
+        _tc("ask.user", json.dumps({"questions": [{"text": "Which report?", "id": "target"}]})),
+        _final("I need the report path.")])
+    offered = []
+    model = rt._model_turn
+
+    async def observe(messages, tools_schema, **kwargs):
+        offered.append({item["function"]["name"] for item in tools_schema})
+        return await model(messages, tools_schema, **kwargs)
+
+    rt._model_turn = observe
+    asyncio.run(rt.run("Please delete the report.", tools=["ask.user", "fs.list"],
+                       ask_provider=Provider()))
+    assert offered[:2] == [{"ask.user"}, {"ask.user", "fs.list"}]

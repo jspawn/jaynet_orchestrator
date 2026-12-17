@@ -1405,4 +1405,9 @@ class SpecialistDelegate(Tool):
                     f"{_tp}")
         return ToolResult(status="ok" if ok else "error", result=result,
                           tool_name=self.name,
+                          routing={"requested_strength": run.args.get("strength"),
+                                   "resolved_strength": run.wanted if run.routed else run.args.get("strength"),
+                                   "selected_preset": run.route_preset or None,
+                                   "model": run.model,
+                                   "depth": getattr(run.ctx, "run_depth", 0) + 1},
                           error=_err)

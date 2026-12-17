@@ -154,6 +154,8 @@ class ToolResult:
     # they are dropped. Deliberately NOT part of to_model_message (text-only).
     images: list[str] = field(default_factory=list)
 
+    routing: dict = field(default_factory=dict)
+
     def to_model_message(self) -> str:
         """Serialize for the LLM. Truncates huge results to keep context lean."""
         import json
@@ -380,6 +382,9 @@ class ToolContext:
     # snippet runs without llm_query helpers.
     subcall_grant: Any = None              # async callable(limits: dict) -> dict
     subcall_revoke: Any = None             # async callable(grant: dict) -> None
+    # Internal state shared by nested runs, separate from model overrides.
+    run_tree: Any = None
+    run_depth: int = 0
 
 
 # ----------------------------------------------------------------------------

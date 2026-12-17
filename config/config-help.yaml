@@ -10,6 +10,17 @@
 # plus the one caveat that bites (units, 0/null meaning).
 
 exact:
+  eval.search_control_interval: "Probe configured SearXNG before each group of N research cases. Two misses skip that group. 0 disables."
+  compaction.evidence_chars: "Character allowance for each compacted research or worker excerpt. 0 disables."
+  compaction.evidence_keep: "Number of older research and worker results that retain expanded excerpts. 0 disables."
+  loop_guard.research_failures: "Consecutive empty searches or failed reads on one endpoint before cooldown. 0 disables shared read guards."
+  loop_guard.research_cooldown_s: "Seconds to remember consecutive failures and pause a failing source across workers. 0 disables."
+  loop_guard.clarify_destructive: "Focus the first interactive turn on clarification for a vague deletion without prior context."
+  loop_guard.function_guidance: "Remind function callers to preserve values and avoid guessed API endpoints."
+  agent.max_active_children: "Maximum concurrent workers across a turn including nested work. 0 disables."
+  agent.child_min_remaining_s: "Minimum usable seconds after the parent reserve to launch a worker, capped at 20% of parent time. 0 disables."
+  agent.max_children_per_run: "Maximum worker starts across a turn including nested calls and resumes. 0 removes this limit."
+  agent.child_reserve_s: "Seconds to leave for parent synthesis, capped at 20% of its time budget. 0 disables."
   # --- orchestrator: the brain and its loop ---
   orchestrator.model: "Brain alias that drives the reasoning loop (via LiteLLM)."
   orchestrator.litellm_base: "Where the LiteLLM proxy listens."

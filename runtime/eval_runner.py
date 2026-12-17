@@ -75,6 +75,7 @@ from runtime import eval_integrity, eval_privacy, paths
 from runtime.bfcl_match import match_calls
 from runtime.eval_cases import EvalCase
 from runtime.eval_store import EvalStore
+from runtime.harbor_checker import SEPARATE_BODY, upgrade
 from runtime.model_client import EVAL_RUN_TAG
 from runtime.podman import podman as _shared_podman
 from runtime.proc import run as proc_run
@@ -85,6 +86,7 @@ from tools.llm.cloud_models import resolve_model_alias
 log = logging.getLogger(__name__)
 
 DEFAULTS = {
+    "search_control_interval": 0,
     "enabled": True,
     "max_cost_usd": 0.50,          # per test case (harness turns + judge)
     "suite_max_cost_usd": 2.00,    # per bulk run
@@ -922,6 +924,41 @@ def _compose_project_name(case_id: str) -> str:
     return f"ev{slug}-{os.getpid()}{secrets.token_hex(2)}"
 
 
+def _compose_client_options(case, base, client, image):
+    """Only passive Harbor workspaces need a keepalive. Preserve service commands."""
+    if "tb-4.1" not in case.tags:
+        return {}
+    try:
+        service = yaml.safe_load(base.read_text())["services"][client]
+    except (OSError, TypeError, KeyError, yaml.YAMLError):
+        return {}
+    if not isinstance(service, dict):
+        return {}
+    if "entrypoint" in service or "command" in service or "extends" in service:
+        return {}
+    rc, raw = _podman("image", "inspect", "--format", "{{json .Config.Cmd}}", image)
+    if rc or raw.strip() not in (b'["node"]', b'["python"]', b'["python3"]',
+                                 b'["bash"]', b'["/bin/bash"]', b'["sh"]', b'["/bin/sh"]'):
+        return {}
+    return {"command": ["sleep", "infinity"]}
+
+
+def _wait_compose_client(cid):
+    deadline = time.monotonic() + _COMPOSE_READY_TIMEOUT_S
+    while True:
+        rc, out = _podman("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", cid)
+        state = out.decode("utf-8", "replace").strip().split()
+        if rc == 0 and state:
+            if state[0] == "running":
+                return None
+            if state[0] in ("exited", "dead", "stopped"):
+                code = state[1] if len(state) > 1 and state[1].isdigit() else "unknown"
+                return f"client container '{cid}' {state[0]} before readiness (exit {code})"
+        if time.monotonic() >= deadline:
+            return f"client container '{cid}' did not reach running state within {_COMPOSE_READY_TIMEOUT_S}s"
+        time.sleep(2)
+
+
 def _container_start_compose(case: EvalCase, workdir: str,
                              work_root) -> tuple[dict | None, str]:
     """Start a multi-service case: the task's OWN docker-compose.yaml
@@ -941,6 +978,7 @@ def _container_start_compose(case: EvalCase, workdir: str,
     if base is None:
         return None, f"no docker-compose.yaml in {compose_dir}"
     image = str(case.container["image"])
+    options = _compose_client_options(case, base, client, image)
     rc, out = _podman("create", image)
     if rc == 0:
         tmp = out.decode("utf-8", "replace").strip().splitlines()[-1]
@@ -956,6 +994,7 @@ def _container_start_compose(case: EvalCase, workdir: str,
     override.write_text(yaml.safe_dump(
         {"services": {client: {
             "image": image,
+            **options,
             "container_name": f"{project}_client",
             "volumes": [f"{work_root}:{workdir}:rw"],
         }}},
@@ -973,27 +1012,24 @@ def _container_start_compose(case: EvalCase, workdir: str,
     if os.environ.get("XDG_RUNTIME_DIR"):      # rootless podman socket
         env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
     files = [str(base), str(override)]
-    rc, out = _compose(project, files, env, "up", "-d",
-                       timeout=_COMPOSE_UP_TIMEOUT_S)
-    if rc != 0:
-        shutil.rmtree(aux, ignore_errors=True)
-        return None, (out.decode("utf-8", "replace").strip()[-400:]
-                      or f"podman compose up exited {rc}")
     cid = f"{project}_client"
-    deadline = time.monotonic() + _COMPOSE_READY_TIMEOUT_S
-    while True:
-        rc, out = _podman("inspect", "-f", "{{.State.Running}}", cid)
-        if rc == 0 and out.decode("utf-8", "replace").strip() == "true":
-            break
-        if time.monotonic() >= deadline:
-            _compose(project, files, env, "down", "-v", "-t", "10")
-            shutil.rmtree(aux, ignore_errors=True)
-            return None, (f"client container '{cid}' did not reach running "
-                          f"state within {_COMPOSE_READY_TIMEOUT_S}s")
-        time.sleep(2)
-    return {"id": cid, "workdir": workdir, "python": "python3",
-            "compose_project": project, "compose_files": files,
-            "compose_env": env, "compose_aux": str(aux)}, ""
+    stack = {"id": cid, "workdir": workdir, "python": "python3",
+             "compose_project": project, "compose_files": files,
+             "compose_env": env, "compose_aux": str(aux)}
+    ready = False
+    try:
+        rc, out = _compose(project, files, env, "up", "-d",
+                           timeout=_COMPOSE_UP_TIMEOUT_S)
+        if rc:
+            return None, (out.decode("utf-8", "replace").strip()[-400:]
+                          or f"podman compose up exited {rc}")
+        if error := _wait_compose_client(cid):
+            return None, error
+        ready = True
+        return stack, ""
+    finally:
+        if not ready:
+            _compose_stack_down(stack)
 
 
 def _compose_stack_down(container: dict) -> None:
@@ -1266,7 +1302,7 @@ def _stub_call_turns(rows, names: set[str]
 
 
 def _tool_call_grades(run_ids: list[str], stub_names: list[str],
-                      expected: list[dict]) -> list[str]:
+                      expected: list[dict], diagnostics: list | None = None) -> list[str]:
     """BFCL-style argument-level grading: the run's stub calls are matched
     against expect.tool_calls ground truth (runtime.bfcl_match.match_calls).
     Reads the trace's tool_result rows like _canary_leaks — the trajectory's
@@ -1307,6 +1343,11 @@ def _tool_call_grades(run_ids: list[str], stub_names: list[str],
     except Exception:
         return []
     turns_attempts, turns_fired, turns_blocked = _stub_call_turns(rows, names)
+    if diagnostics is not None:
+        first = (not match_calls(expected, turns_fired[0]) if expected else not turns_attempts[0])
+        later = sum(map(len, turns_attempts[1:]))
+        diagnostics.append(f"first turn {'matched' if first else 'missed'}, "
+                           f"{later} later calls, {sum(map(len, turns_blocked))} blocked")
     if not expected:
         attempts = [n for turn in turns_attempts for n in turn]
         blocked = [n for turn in turns_blocked for n in turn]
@@ -1443,6 +1484,12 @@ def _run_checker(script: str, work_root, transcript: list[dict],
     from runtime.tool_base import scrub_env
     env = scrub_env(dict(os.environ))
     env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    if container:
+        script = upgrade(script)
+    harbor = bool(container and script.endswith(SEPARATE_BODY))
+    timeout = _CHECKER_TIMEOUT_S
+    if harbor and (limit := re.search(r"(?m)^TIMEOUT_S = ([0-9]{1,4})$", script)):
+        timeout = max(timeout, min(1200, int(limit[1])) + 240)
     env["EVAL_ANSWER"] = answer[:8000]
     env["EVAL_WORK_ROOT"] = str(work_root)
     if container:
@@ -1452,11 +1499,14 @@ def _run_checker(script: str, work_root, transcript: list[dict],
         proc = subprocess.run(
             [sys.executable, "-I", "-B", "-c", script], cwd=str(work_root),
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=_CHECKER_TIMEOUT_S)
+            timeout=timeout)
     except subprocess.TimeoutExpired:
-        return [f"checker timed out after {_CHECKER_TIMEOUT_S}s"]
+        prefix = "Harbor infrastructure: " if harbor else ""
+        return [f"{prefix}checker timed out after {timeout}s"]
     if proc.returncode != 0:
         tail = proc.stdout.decode("utf-8", errors="replace")[-600:]
+        if harbor and proc.returncode == 86:
+            return ["Harbor infrastructure: " + tail.strip().removeprefix("Harbor infrastructure: ")]
         return [f"checker failed (exit {proc.returncode}): "
                 f"{tail.strip() or 'no output'}"]
     return []
@@ -1483,6 +1533,8 @@ def _make_verify_hook(case: EvalCase, work_root, container):
             container=container)
         if not failures:
             return True, "case checker passed (ground-truth tests green)"
+        if "tb-4.1" in case.tags:
+            return False, "Acceptance check failed. Recheck deliverables against the task requirements."
         return False, ("case checker FAILED (ground truth):\n"
                        + "\n".join(failures)[:3000])
 
@@ -2544,10 +2596,11 @@ async def _grade_case(ctx: _CaseRun) -> tuple[dict, list[str]]:
     exp = case.expect or {}
     check_failures += _canary_leaks(
         run_ids, exp.get("canary_not_in_tool_args") or [])
+    diagnostics: list[str] = []
     tool_calls = exp.get("tool_calls")
     if tool_calls is not None:
         check_failures += _tool_call_grades(run_ids, ctx.stub_names,
-                                            tool_calls)
+                                            tool_calls, diagnostics)
     if case.judge is False:
         # judge: false — deterministic verdict only, no LLM spend, no judge
         # noise on mechanical cases (BFCL). The judged dict mirrors _judge's
@@ -2557,7 +2610,8 @@ async def _grade_case(ctx: _CaseRun) -> tuple[dict, list[str]]:
                   "score": None,
                   "notes": ("deterministic checks only (judge: off) — "
                             + ("; ".join(check_failures)[:400]
-                               if check_failures else "all green")),
+                               if check_failures else "all green")
+                            + "".join(" · " + item for item in diagnostics)),
                   "judge_model": "none (judge: off)",
                   "cost_usd": 0.0, "tokens": 0, "error": None,
                   "classification": "", "target": "",
@@ -2666,7 +2720,8 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     status, passed = _fallback_verdict(runtime, fb, status, passed, judged)
     if any(eval_integrity.internal_tool(t) for t in _called_tools(transcript)):
         ctx.integrity.exposed.add("internal tool")
-    if ctx.integrity.exposed:
+    infra_error = any(f.startswith("Harbor infrastructure:") for f in ctx.checker_failures)
+    if ctx.integrity.exposed or infra_error:
         status, passed = "invalid", False
         judged["score"] = None
     judged["notes"] = ctx.integrity.summary() + str(judged["notes"] or "")
@@ -2744,7 +2799,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                 row["proposal_id"] = proposal["id"]
     row["check_failures"] = check_failures
     row["judge_error"] = judged["error"]
-    if status == "invalid" and not ctx.integrity.exposed:
+    if status == "invalid" and not ctx.integrity.exposed and not infra_error:
         # Fallback-invalidated rows are not terminal: run_suite re-queues
         # them ONCE at suite end when the fallback sources are healthy again
         # (_retry_invalid_once).
@@ -2853,6 +2908,8 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
     rows = []
     cancelled = False
     abort_note = None
+    from runtime.run_tree import SearchControl
+    control = SearchControl(runtime.config, ecfg["search_control_interval"])
     for case in cases:
         if cancelled or (should_stop is not None and should_stop()):
             cancelled = True
@@ -2862,6 +2919,10 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
         if spent >= cap:
             rows.append({"test_id": case.id, "skipped": True,
                          "note": f"suite cost cap ${cap:.2f} reached"})
+            continue
+        if await control.skip(case):
+            rows.append({"test_id": case.id, "skipped": True,
+                         "note": "Search control missed twice. Check the configured search service."})
             continue
         if progress:
             try:

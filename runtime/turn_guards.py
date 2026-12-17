@@ -699,7 +699,9 @@ class HostGiveUpGuard(PostToolGuard):
         result = call.result
         _bad = result.status == "error" or (
             isinstance(result.result, dict)
-            and bool(result.result.get("thin")))
+            and (bool(result.result.get("thin"))
+                 or (call.name == "web.request" and isinstance(result.result.get("status_code"), int)
+                     and result.result["status_code"] >= 400)))
         if not _bad:
             if result.status == "ok":
                 rs.host_fails.pop(_host, None)

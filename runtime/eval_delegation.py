@@ -15,6 +15,17 @@ log = logging.getLogger(__name__)
 TOOLS = ("specialist.delegate", "code.delegate")
 
 
+def _route(raw):
+    if isinstance(raw, str) and raw.startswith("{"):
+        try:
+            route = json.loads(raw)
+            return {key: route[key] for key in ("requested_strength", "trigger", "depth", "model", "selected_preset")
+                    if key in route and isinstance(route[key], (str, int, type(None)))}
+        except ValueError:
+            pass
+    return {}
+
+
 def _events(db, ids):
     """Read only routing metadata. Never retain prompts, arguments or answers."""
     result = defaultdict(list)
@@ -27,16 +38,17 @@ def _events(db, ids):
                 json_extract(payload_json, '$.served_model'),
                 json_extract(payload_json, '$.tool'),
                 json_extract(payload_json, '$.status'),
-                json_extract(payload_json, '$.args.strength'),
+                coalesce(json_extract(payload_json, '$.routing.resolved_strength'),
+                         json_extract(payload_json, '$.args.strength')),
                 json_extract(payload_json, '$.sub_run_id'),
-                json_extract(payload_json, '$.name')
+                json_extract(payload_json, '$.name'), json_extract(payload_json, '$.routing')
             FROM events WHERE run_id IN ({marks}) AND json_valid(payload_json)
               AND kind IN ('run_finish','model_turn','subagent_finish','tool_result')
         """, batch)
-        for rid, kind, served, tool, status, strength, child, name in rows:
+        for rid, kind, served, tool, status, strength, child, name, routing in rows:
             if kind == "tool_result" and tool not in TOOLS:
                 continue
-            result[rid].append((kind, served, status, strength, child, name))
+            result[rid].append((kind, served, status, strength, child, name, _route(routing)))
     return result
 
 
@@ -57,8 +69,8 @@ def _parent(events):
             "model": _model(events),
             "calls": [{"child": child or legacy,
                        "strength": str(strength or "Unspecified")[:100],
-                       "ok": status == "ok"}
-                      for _, _, status, strength, child, _ in calls]}
+                       **route, "ok": status == "ok"}
+                      for _, _, status, strength, child, _, route in calls]}
 
 
 def read_traces(ids, path):
@@ -125,6 +137,14 @@ def snapshot(ctx, provenance, judge):
         variant = ctx.variant or {}
         alias = variant.get("model") or getattr(ctx.runtime, "model", None)
         data["brain"] = _preset_for_served(ctx.runtime.config, data["model"], alias)
+        presets = ((ctx.runtime.config.get("models") or {}).get("presets") or {})
+        for call in data["calls"]:
+            served = call.get("specialist")
+            if served:
+                matches = [name for name, preset in presets.items()
+                           if isinstance(preset, dict) and _served_matches(served, preset.get("served_id"))]
+                if len(matches) == 1:
+                    call["served_preset"] = matches[0]
         data["harness"] = variant.get("harness", "full")
         if variant.get("_benchmark_id") and data["model"]:
             options = {k: v for k, v in variant.items() if k not in ("label", "reps", "harness")}
@@ -177,7 +197,7 @@ def _delta(samples, controls):
 
 
 def _summary(route, entries, controls):
-    brain, label, specialist, strength = route
+    brain, label, specialist, strength, trigger = route
     cases, samples = defaultdict(list), defaultdict(list)
     calls = []
     for row, data in entries:
@@ -192,7 +212,7 @@ def _summary(route, entries, controls):
         attempts[c["specialist"] or "Unknown", c["strength"]].append(c["ok"])
     breakdown = [{"model": m, "strength": s, "completed": sum(v), "calls": len(v)}
                  for (m, s), v in sorted(attempts.items())]
-    return {"brain": brain, "label": label, "specialist": specialist, "strength": strength,
+    return {"brain": brain, "trigger": trigger, "label": label, "specialist": specialist, "strength": strength,
             "calls": len(calls), "completed": sum(c["ok"] for c in calls),
             "cases": details, "runs": len(entries), "breakdown": breakdown,
             "pass_rate": fmean(fmean(v) for v in cases.values()),
@@ -216,7 +236,9 @@ def report(rows, trace_db=None):
         routes = {(c["specialist"], c["strength"]) for c in calls}
         specialist, strength = next(iter(routes)) if len(routes) == 1 else ("Multiple routes", "Mixed")
         brain = data.get("brain") or data.get("model") or "Unknown"
-        groups[brain, row["brain"] or None, specialist or "Unknown", strength].append((row, data))
+        triggers = {c.get("trigger") for c in calls}
+        trigger = next(iter(triggers)) if len(triggers) == 1 else "mixed"
+        groups[brain, row["brain"] or None, specialist or "Unknown", strength, trigger].append((row, data))
     summaries = [_summary(route, entries, controls) for route, entries in groups.items()]
     return {"runs": len(rows), "unknown": unknown, "delegated": delegated, "controls": baseline,
             "routes": sorted(summaries, key=lambda r: r["pass_rate"])}

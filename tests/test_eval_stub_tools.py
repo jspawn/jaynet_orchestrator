@@ -221,7 +221,9 @@ def test_tool_call_grades_pass_on_later_turn(tmp_path, monkeypatch):
     ])
     monkeypatch.setattr(paths, "TRACE_DB", db)
     gt = [{"bfcl.calc": {"base": [10], "height": [5]}}]
-    assert eval_runner._tool_call_grades(["r1"], ["bfcl.calc"], gt) == []
+    diagnostics = []
+    assert eval_runner._tool_call_grades(["r1"], ["bfcl.calc"], gt, diagnostics) == []
+    assert diagnostics == ["first turn missed, 1 later calls, 0 blocked"]
 
 
 def test_tool_call_grades_retry_storm_still_fails(tmp_path, monkeypatch):

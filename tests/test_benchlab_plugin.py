@@ -437,7 +437,8 @@ def test_harbor_checker_honors_reward_files(tmp_path, test_rc, reward_txt,
     assert proc.returncode == expect_rc, proc.stdout.decode("utf-8", "replace")
 
 
-def test_harbor_separate_verifier_checker_copies_artifacts_and_cleans_up(tmp_path):
+@pytest.mark.parametrize("mode", ["pass", "missing", "transfer", "rejected"])
+def test_harbor_separate_verifier_checker_copies_artifacts_and_cleans_up(tmp_path, mode):
     """Execute the separate-mode Harbor checker against a fake `podman` shim
     to verify artifact staging, verifier exec, reward.txt reading, and cleanup."""
     bin_dir = tmp_path / "bin"
@@ -453,6 +454,11 @@ def test_harbor_separate_verifier_checker_copies_artifacts_and_cleans_up(tmp_pat
         f"if args and args[0] == 'run':\n"
         f"    print('vcid-999')\n"
         f"    sys.exit(0)\n"
+        f"mode = {mode!r}\n"
+        "if mode == 'missing' and ('agent-1:/app/out.txt' in args or 'test' in args): sys.exit(1)\n"
+        "if mode == 'transfer' and 'vcid-999:/app/out.txt' in args: sys.exit(42)\n"
+        "if 'head' in args: print('{\"results\":{\"summary\":{\"failed\":3,\"secret\":1}}}')\n"
+        "if 'cat' in args and mode != 'pass': print(0); sys.exit(0)\n"
         f"if args and args[0] == 'cp' and args[1].startswith('agent-1:'):\n"
         f"    dst = pathlib.Path(args[2])\n"
         f"    if args[1].endswith('/src'):\n"
@@ -481,8 +487,16 @@ def test_harbor_separate_verifier_checker_copies_artifacts_and_cleans_up(tmp_pat
     proc = subprocess.run([sys.executable, "-c", script], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           timeout=30)
-    assert proc.returncode == 0, proc.stdout.decode("utf-8", "replace")
     calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert "rm -f vcid-999" in calls
+    if mode == "transfer":
+        assert proc.returncode == 86 and b"import artifact 0 exit 42" in proc.stdout
+        return
+    if mode != "pass":
+        assert proc.returncode == 1 and b"failed=3" in proc.stdout and b"secret" not in proc.stdout
+        assert (b"0=missing" if mode == "missing" else b"0=5B") in proc.stdout
+        return
+    assert proc.returncode == 0, proc.stdout.decode("utf-8", "replace")
     assert any("run -d --entrypoint  benchlab-tb-demo-v-abc123 sleep infinity" in c for c in calls)
     assert any("cp agent-1:/app/out.txt" in c for c in calls)
     assert any("cp agent-1:/app/src" in c for c in calls)

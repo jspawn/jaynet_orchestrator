@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from runtime import __version__
+from runtime.run_tree import search_health
 from web.auth import MIN_PASSWORD_LEN
 from web.ctx import _BUDGET_KEYS, read_upload_capped
 from web.models import (
@@ -1295,6 +1296,7 @@ def register(app, s):
                 "users": users.count(),
             },
             "services": services,
+            "search_health": search_health(),
             # Successful LiteLLM fallbacks otherwise hide the backend error.
             # Expose only aliases/timestamp — never the eval attribution tag.
             "model_fallbacks": [

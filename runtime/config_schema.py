@@ -67,6 +67,7 @@ class BudgetsConfig(_Section):
 # ---- eval ------------------------------------------------------------------
 
 class EvalConfig(_Section):
+    search_control_interval: int = 0
     enabled: bool = True
     max_cost_usd: float = 0.50
     suite_max_cost_usd: float = 2.00
@@ -301,6 +302,10 @@ class AgentVerifyConfig(_Section):
 
 
 class AgentConfig(_Section):
+    max_children_per_run: int = 24
+    max_active_children: int = 20
+    child_min_remaining_s: int = 20
+    child_reserve_s: int = 15
     max_depth: int = 2
     default_sub_iterations: int = 16
     final_synthesis: bool = True
@@ -355,6 +360,10 @@ class SecurityConfig(_Section):
 
 
 class LoopGuardConfig(_Section):
+    research_failures: int = 3
+    research_cooldown_s: int = 60
+    clarify_destructive: bool = True
+    function_guidance: bool = True
     max_rejections: int = 6
     near_dup_threshold: float = 0.75
     near_dup_tools: list[str] = ["web.search", "web.fetch", "arxiv.search"]

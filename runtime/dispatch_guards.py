@@ -262,6 +262,8 @@ class DispatchGateContext:
                     .get("tool_preview_chars", 8000))
         await self.emit("tool_result", rs.budget.iterations, {
             "tool": tool_name,
+            "routing": {**result.routing, "trigger": "auto"},
+            "sub_run_id": result.result.get("sub_run_id") if isinstance(result.result, dict) else None,
             "args": {"task": brief[:200] + "…", "strength": tag},
             "status": result.status, "error": result.error,
             "result_preview": (result.to_model_message()[:_pcap]

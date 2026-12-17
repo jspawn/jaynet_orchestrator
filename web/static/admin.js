@@ -188,7 +188,9 @@ async function loadStatus(){
   const p=d.process;
   $("#stats").innerHTML=[
     ["version","v"+p.version],["uptime",dur(p.uptime_s)],["active runs",p.active_runs],["tools",p.tools],
-    ["users",p.users],["brain model",p.model]
+    ["users",p.users],["brain model",p.model],
+    ...(d.search_health?.calls ? [["searches with results (last 50 in 15 min)",
+      d.search_health.with_results+"/"+d.search_health.calls]] : [])
   ].map(([k,v])=>`<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join("");
   $("#svc").innerHTML=[{name:"JayNet web (this console)", self:true, ok:true,
                        status:200, latency_ms:0, url:""}, ...d.services].map(s=>{
@@ -4702,6 +4704,7 @@ function renderDelegations(d){
     const cases=r.cases.map(c=>esc(c.id)+" · "+c.passes+"/"+c.runs+" passed"+
       (c.gain==null?"":" · "+signed(c.gain)+" pp vs brain only")).join("<br>");
     return "<tr><td>"+esc(r.brain)+label+"</td><td>"+esc(r.specialist)+"<small>"+esc(r.strength)+
+      (r.trigger?" · "+esc(r.trigger):"")+
       '</small></td><td><button aria-expanded="false" aria-controls="evRoute'+i+'">'+r.cases.length+
       ' ▾</button><small>'+r.runs+(r.runs===1?" run":" runs")+"</small></td><td>"+r.completed+"/"+r.calls+
       "</td><td>"+(100*r.pass_rate).toFixed(1)+"%</td><td>"+change(r.gain,r.matched," pp")+

@@ -46,6 +46,22 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _legacy_import(path, case, digest):
+    """Require a byte-exact canonical import even for the previous checker."""
+    from runtime.harbor_checker import upgrade
+    if not digest or path.is_symlink() or path.stat().st_size > 1_000_000:
+        return False
+    try:
+        old = yaml.safe_load(path.read_bytes())["expect"]["checker"]
+        if not isinstance(old, str) or upgrade(old) != case["expect"]["checker"]:
+            return False
+        previous = {**case, "expect": {**case["expect"], "checker": old}}
+        text = yaml.safe_dump(previous, sort_keys=False, allow_unicode=True, width=100)
+        return hashlib.sha256(text.encode()).hexdigest() == digest
+    except (KeyError, TypeError, RecursionError):
+        return False
+
+
 def installed_catalog(bench, source, catalog):
     """Keep upstream order and only include byte-identical generated cases."""
     directory = paths.CUSTOM_EVALS_DIR
@@ -59,9 +75,11 @@ def installed_catalog(bench, source, catalog):
             case = _expected_tb(bench, item) if source == "terminal-bench" else item
             text = yaml.safe_dump(case, sort_keys=False, allow_unicode=True, width=100)
             digest = hashlib.sha256(text.encode()).hexdigest()
-            if _digest(directory / (cid + ".yaml")) == digest:
+            path = directory / (cid + ".yaml")
+            actual = _digest(path)
+            if actual == digest or (source == "terminal-bench" and _legacy_import(path, case, actual)):
                 eligible.append((category, cid, cid))
-                hashes[cid] = digest
+                hashes[cid] = actual
         except (OSError, ValueError, bench.importer.SkipTask, yaml.YAMLError):
             continue
     return (eligible, skipped), hashes, sorted(candidates - hashes.keys())

@@ -177,3 +177,37 @@ The tables below highlight the anchor suites by subsystem (not every single
 |---|---|
 | `test_release.py` | release version markers, systemd unit hygiene, `build_tools.sh` prune safety, doc screenshot references, and conftest root guard |
 | `test_hf_pull.py` | Hugging Face downloader, preset suggestion, and `scripts/pull-model` CLI contract |
+
+### Research and worker controls in v1.71
+
+The Admin status page counts completed search calls with results among the last
+50 calls in this web process within 15 minutes. This measures retrieval yield.
+It cannot establish the relevance of results or the health of individual engines.
+The counter stores timestamps and success flags only.
+
+Set `eval.search_control_interval` to 5 to check the configured SearXNG endpoint
+before the first research case and every five research cases thereafter. The
+probe searches for Python documentation and checks for a Python.org result.
+Two consecutive misses skip that group with an explicit reason. Other cases
+continue. The default is 0 because a provider may filter that query or another
+backend may still work. No case text goes into the probe.
+
+Within a turn, duplicate pending reads and recently failed reads share a
+60-second cooldown. Three consecutive failed requests to one host and path,
+or three searches without usable results, pause that source across workers.
+A success resets the source counter. Changing offsets distinguishes individual
+reads. Writes, custom headers and downloads bypass this read guard. Set either
+`loop_guard.research_failures` or `loop_guard.research_cooldown_s` to 0 to disable it.
+
+The default turn allows 24 worker launches including resumes, with 20 active at
+once. A child needs 20 seconds after a 15-second parent reserve. Each window
+is capped at 20% of the parent's total wall budget. A zero time budget remains
+unlimited. The reserve reduces the child allowance and cannot guarantee that
+a slow tool or model will finish on time.
+
+Compaction retains up to eight older excerpts of 850 characters each in their
+original tool messages. Matching words from the request help select passages.
+These excerpts are partial, untrusted evidence and expire as newer results
+arrive. No reference answers are used. Keep case IDs, judge, brain, tool set,
+sampling and budgets fixed when comparing outcomes. Function-call diagnostics
+separate first-turn matches from later calls. The existing verdict rules apply.

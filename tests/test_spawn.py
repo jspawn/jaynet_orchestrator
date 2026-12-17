@@ -46,7 +46,14 @@ def test_spawn_uses_run_config_and_cannot_widen_share_private(monkeypatch):
         auto_confirm=False, disabled_tools=set(), work_root=None,
         extra_roots=[], run_tmp=None, project_id=None, owner=None,
         is_admin=True, think=True)
+    from runtime.run_tree import RunTree
+    tree = RunTree({"agent": {"max_children_per_run": 1}})
+    svc.parent_ctx = SimpleNamespace(run_tree=tree)
     out = asyncio.run(svc.spawn("task", model="cloud-target", share_private=True))
+    assert seen["child"]["_run_tree"] is tree
+    assert tree.active == 0 and tree.children == 1
+    assert 80 < seen["child"]["budget_overrides"]["max_wall_clock_s"] <= 85
+    assert "budget exhausted" in asyncio.run(svc.spawn("task", model="cloud-target"))["error"]
     assert out["status"] == "ok"
     assert seen["vision_config"] is patched
     assert seen["gate_config"] is patched
