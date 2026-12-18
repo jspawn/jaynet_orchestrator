@@ -16,7 +16,7 @@ exact:
   loop_guard.research_failures: "Consecutive empty searches or failed reads on one endpoint before cooldown. 0 disables shared read guards."
   loop_guard.research_cooldown_s: "Seconds to remember consecutive failures and pause a failing source across workers. 0 disables."
   loop_guard.clarify_destructive: "Focus the first interactive turn on clarification for a vague deletion without prior context."
-  loop_guard.function_guidance: "Highlight API scope and city/region requirements, and review simulated calls for conflicting arguments."
+  loop_guard.function_guidance: "Highlight API scope, boolean types and city/region requirements, and review simulated calls for conflicting arguments."
   agent.max_active_children: "Maximum concurrent workers across a turn including nested work. 0 disables."
   agent.child_min_remaining_s: "Minimum usable seconds after the parent reserve to launch a worker, capped at 20% of parent time. 0 disables."
   agent.max_children_per_run: "Maximum worker starts across a turn including nested calls and resumes. 0 removes this limit."

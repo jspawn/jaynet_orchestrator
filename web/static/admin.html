@@ -977,6 +977,11 @@
       <p>Calls OK counts successful delegation calls, including retries. Final pass is the mean of the
         per-case pass rates for runs using this route. Expand Cases to see the outcomes.
         A completed call can still produce a wrong answer.</p>
+      <p>Expanded rows show each attempted preset, including failed swaps before a retry.
+        Mean load includes the readiness probe. Restore and child execution are timed separately.
+        Each mean uses only recorded attempts. Parent follow-up counts failed delegations
+        followed by a different tool on a later parent turn, including verification.
+        Older runs may lack these details.</p>
       <p>For a comparison, run full and brain-only variants together in Benchmark and select both
         labels above. Keep the model, sampling and other settings identical. Gain is the difference
         in pass rates in percentage points (pp) on matched cases. Time compares mean successful
@@ -1267,7 +1272,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=43"></script>
+<script src="/static/admin.js?v=45"></script>
 
 </body>
 </html>

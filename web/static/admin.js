@@ -864,7 +864,32 @@ function presetMobileControls(row,index,count){
   toggle.onclick=()=>toggle.setAttribute("aria-expanded",String(row.classList.toggle("preset-expanded")));
   row.cells[1].prepend(toggle);
 }
+async function togglePresetArchive(button){
+  const name=button.dataset.archive;
+  const preset=_presets.presets.find(p=>p.name===name);
+  if(!preset) return;
+  const archived=!preset.archived;
+  button.disabled=true;
+  try{
+    const r=await api("/api/admin/presets/"+encodeURIComponent(name),{
+      method:"PUT",body:JSON.stringify({archived})});
+    const j=await r.json();
+    if(!r.ok) throw new Error(j.detail||"Could not update preset");
+    _presets=j;
+    if(_peTarget===name) $("#peArchived").checked=archived;
+    renderPresetRows();
+    _modelTree=null;
+    const updated=Array.from($("#presetRows").querySelectorAll("[data-archive]"))
+      .find(b=>b.dataset.archive===name);
+    updated?.focus({preventScroll:true});
+    note($("#presetNote"),archived?"preset archived":"preset restored",true);
+  }catch(e){
+    await dlgAlert("Could not update "+name+" — "+(e.message||e));
+  }finally{ button.disabled=false; }
+}
 function renderPresetRows(){
+  const expanded=new Set(Array.from($("#presetRows").querySelectorAll(".preset-expanded"),
+    row=>row.dataset.presetName));
   const ordered=priorityRows();
   const fallback=ordered.find(p=>!p.cloud&&!p.archived&&p.alias==="local-orchestrator");
   const chatTop=ordered.find(p=>!p.cloud&&!p.archived&&p.alias==="local-chat");
@@ -893,6 +918,7 @@ function renderPresetRows(){
         <button data-edit="${esc(p.name)}">edit</button>
         <button data-dup="${esc(p.name)}" title="Copy as a new preset">duplicate</button>
         <button data-x="${esc(p.name)}" title="Export as .jaypack (shareable preset pack)">export</button>
+        <button type="button" data-archive="${esc(p.name)}" title="${p.archived?"Restore to routing":"Exclude from routing without deleting or changing boot slots"}">${p.archived?"restore":"archive"}</button>
         <button class="danger" data-del="${esc(p.name)}">delete</button></td></tr>`;
   }).join("");
   labelPresetCells($("#presetRows"));
@@ -903,6 +929,12 @@ function renderPresetRows(){
   });
   $("#presetRows").querySelectorAll(".preset-row").forEach((row,index)=>{
     presetMobileControls(row,index,ordered.length);
+    if(expanded.has(row.dataset.presetName)){
+      row.classList.add("preset-expanded");
+      row.querySelector(".preset-toggle").setAttribute("aria-expanded","true");
+    }
+    const archive=row.querySelector("[data-archive]");
+    if(archive) archive.onclick=()=>togglePresetArchive(archive);
     row.ondragstart=e=>{
       if(_presetOrderSaving){ e.preventDefault(); return; }
       _presetDragName=row.dataset.presetName;
@@ -4718,6 +4750,19 @@ function evSvgChart(width,height,labels,series){
   });
   return s+"</svg>";
 }
+function delegationDetails(d){
+  if(!d) return "";
+  const seconds=v=>v==null?"—":v.toFixed(1)+"s";
+  const lines=d.swaps.map(s=>esc(s.preset)+" · "+s.attempts+" swap attempts · "+
+    s.load_failed+" load failures · "+s.probe_failed+" probe failures · "+
+    s.restore_failed+" restore failures · mean load "+seconds(s.load_s)+
+    " · mean restore "+seconds(s.restore_s));
+  for(const c of d.children) lines.push(esc(c.preset)+" · "+c.ok+"/"+c.runs+
+    " children completed · mean child time "+seconds(c.elapsed_s));
+  if(d.failures) lines.push("Parent attempted other tools after "+d.followups+
+    " of "+d.failures+" failed delegations.");
+  return lines.length?lines.join("<br>")+"<hr>":"";
+}
 function renderDelegations(d){
   const table=$("#evDelegationTable"), rows=$("#evDelegationRows");
   table.hidden=!d.routes.length;
@@ -4744,7 +4789,7 @@ function renderDelegations(d){
       ' ▾</button><small>'+r.runs+(r.runs===1?" run":" runs")+"</small></td><td>"+r.completed+"/"+r.calls+
       "</td><td>"+(100*r.pass_rate).toFixed(1)+"%</td><td>"+change(r.gain,r.matched," pp")+
       "</td><td>"+change(r.time_change,r.timed,"%")+'</td></tr><tr hidden id="evRoute'+i+
-      '"><td colspan="7" class="ev-routes">'+attempts+cases+"</td></tr>";
+      '"><td colspan="7" class="ev-routes">'+attempts+delegationDetails(r.diagnostics)+cases+"</td></tr>";
   }).join("");
   rows.querySelectorAll("button").forEach(btn=>btn.onclick=()=>{
     const row=document.getElementById(btn.getAttribute("aria-controls"));

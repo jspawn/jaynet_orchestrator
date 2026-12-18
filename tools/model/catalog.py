@@ -1358,7 +1358,9 @@ class ModelUse(Tool):
 
         async def _abort_after_eviction(result: dict) -> ToolResult:
             if evicted:
+                started = time.monotonic()
                 notes = await restore_evicted(ctx, evicted)
+                result["restore_s"] = time.monotonic() - started
                 result["restore"] = "; ".join(notes)
             return ToolResult(status="ok", tool_name=self.name, result=result)
         if mid is not None:
@@ -1455,7 +1457,9 @@ class ModelUse(Tool):
             # for the rest of the eval suite).
             result = dict(res.result or {})
             if evicted:
+                started = time.monotonic()
                 notes = await restore_evicted(ctx, evicted)
+                result["restore_s"] = time.monotonic() - started
                 result["evicted"] = evicted
                 result["restore"] = "; ".join(notes)
             return ToolResult(status="error", result=result, tool_name=self.name,

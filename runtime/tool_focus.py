@@ -25,10 +25,11 @@ def guidance(schemas, registry, guard):
     if "web.request" not in names and not any(
             isinstance(registry.get(name), RecordingStubTool) for name in names):
         return ""
-    return ("Preserve supplied names, locations, values and units unless the schema requires "
-            "conversion. Only call a function that supports the task. For API calls use a supplied "
-            "or documented endpoint and required parameters. Never invent a URL. If no function "
-            "applies, explain the gap. Avoid retrying a successful call with guessed alternatives.")
+    return ("Before the first call, check what the function and its parameters actually support. "
+            "A URL parameter for one service does not grant access to other APIs. "
+            "If no function applies, explain the gap without a trial call. Otherwise use a "
+            "supplied or documented endpoint. Preserve exact names, addresses, values and units "
+            "unless the schema requires conversion. Avoid retrying successful calls with guesses.")
 
 
 def public_schemas(schemas):
@@ -118,18 +119,22 @@ def emphasize_fields(schemas, config):
         if not isinstance(props, dict):
             out.append(schema)
             continue
+        notes = []
         scope = _api_scope(props)
         if scope:
-            note = ("Check API coverage before calling. The url parameter specifies the service. "
-                    "If the request falls outside its scope, skip this function and explain the gap. "
-                    + scope[:400])
-        elif _city_region(props):
-            note = ("When the user supplies a city and region together, copy the entire pair "
-                    "into location. Keep the given region and omit extra country suffixes. "
-                    "Follow any required codes or enumerated units.")
-        else:
+            notes.append("Service scope from the url field — " + scope[:400] +
+                         " Skip this function for other services, even if the HTTP method matches.")
+        if _city_region(props):
+            notes.append("When the user supplies a city and region together, copy the entire pair "
+                         "into location. Keep the given region and omit extra country suffixes. "
+                         "Follow any required codes or enumerated units.")
+        flags = [k for k, v in props.items() if isinstance(v, dict) and v.get("type") == "boolean"]
+        if flags:
+            notes.append("Use unquoted JSON true or false for " + ", ".join(flags) + ".")
+        if not notes:
             out.append(schema)
             continue
+        note = "\n".join(notes)
         out.append({**schema, "function": {**fn, "description": note + "\n" + (fn.get("description") or "")}})
     return out
 

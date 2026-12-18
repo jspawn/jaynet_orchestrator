@@ -103,3 +103,37 @@ def test_loop_keeps_every_attempt_and_stops_single_function_retry():
     assert all(r["status"] == "ok" for r in results)
     assert sum(ev["type"] == "guard_fired" and ev["data"]["name"] == "function_arguments"
                for ev in events) == 2
+
+
+def test_boolean_guidance_preserves_schema_and_grading_types():
+    tool = _api()
+    props = tool.parameters["properties"]
+    props["active"] = {"type": "boolean"}
+    props["label"] = {"type": "string"}
+    schema = tool.to_openai_schema()
+    original = json.dumps(schema)
+    shown, = tool_focus.emphasize_fields([schema], {})
+    description = shown["function"]["description"]
+    assert "unquoted JSON true or false for active." in description
+    assert "Rail departures API" in description and "other services" in description
+    assert json.dumps(schema) == original
+    assert tool_focus.emphasize_fields([schema], {"loop_guard": {"function_guidance": False}}) == [schema]
+    result = asyncio.run(tool.execute({"active": "True"}, None))
+    assert result.result["result"]["active"] == "True"
+
+
+def test_boolean_dispatch_refuses_truthy_string_and_keeps_raw_attempt():
+    tool = _api()
+    tool.parameters["properties"]["active"] = {"type": "boolean"}
+    rt, _ = _runtime(_Registry([], real={"lookup": tool}), [
+        _tc("lookup", '{"active":"false"}'), _tc("lookup", '{"active":false}'), _final("Done.")])
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    asyncio.run(rt.run("Disable it", tools=["lookup"], on_event=capture))
+    bad, good = [ev["data"] for ev in events if ev["type"] == "tool_result"]
+    assert bad["args"] == {"active": "false"} and bad["status"] == "error"
+    assert "unquoted JSON boolean" in bad["error"]
+    assert good["args"]["active"] is False and good["status"] == "ok"

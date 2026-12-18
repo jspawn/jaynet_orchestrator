@@ -141,3 +141,33 @@ def test_snapshot_resolves_served_id_to_preset_and_custom_trace_db(tmp_path):
     assert rep["routes"][0]["specialist"] == "Backup-32B"
     assert rep["routes"][0]["label"] is None
     store.close()
+
+
+def test_retry_timings_survive_retention_and_followup_excludes_same_turn(tmp_path):
+    trace = Trace(tmp_path / "trace.db")
+    store = EvalStore(tmp_path / "eval.db")
+    for turn in (1, 2):
+        rid = f"parent-{turn}"
+        trace.log(rid, "model_turn", 1, {"served_model": "main"})
+        trace.log(rid, "tool_result", 1, {
+            "tool": "specialist.delegate", "status": "error",
+            "routing": {"swaps": [
+                {"preset": "first", "outcome": "probe_failed", "load_s": 9,
+                 "restore_s": 4, "error": "private"},
+                {"preset": "second", "outcome": "ready", "load_s": 5}],
+                "children": [{"preset": "second", "ok": False, "elapsed_s": 17, "answer": "private"}]}})
+        trace.log(rid, "tool_result", turn, {"tool": "code.check", "status": "ok"})
+        trace.log(rid, "run_finish", 3, {})
+        evidence = _snapshot(trace, rid, "full")
+        assert "private" not in evidence
+        _record(store, rid, True, evidence=evidence)
+    trace.close()
+    route, = store.delegation_report(brain=["full"])["routes"]
+    assert route["completed"] == 0 and route["pass_rate"] == 1
+    diag = route["diagnostics"]
+    assert diag["followups"] == 1 and diag["failures"] == 2
+    first, second = diag["swaps"]
+    assert first["probe_failed"] == 2 and first["load_s"] == 9 and first["restore_s"] == 4
+    assert second["restore_s"] is None and second["load_s"] == 5
+    assert diag["children"] == [{"preset": "second", "runs": 2, "ok": 0, "elapsed_s": 17}]
+    store.close()

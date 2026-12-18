@@ -1080,6 +1080,21 @@ class ParseArgsGate(DispatchGate):
                 error="malformed args: tool arguments must be a JSON object")
             return True
         plan["args"] = args
+        # A quoted "false" is truthy in Python. Refuse before confirmation or
+        # execution, retaining the original attempt for tracing and grading.
+        tool = self.dctx.runtime.registry.get(name)
+        schema = getattr(tool, "parameters", None)
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(props, dict):
+            for key, value in args.items():
+                field = props.get(key)
+                if (isinstance(field, dict) and field.get("type") == "boolean"
+                        and not isinstance(value, bool)
+                        and not (value is None and field.get("nullable") is True)):
+                    plan["result"] = ToolResult(
+                        status="error", result=None, tool_name=name,
+                        error=f"Argument {key!r} requires an unquoted JSON boolean (true or false).")
+                    return True
         return False
 
 

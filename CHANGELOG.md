@@ -5,6 +5,18 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.71.3 — 2026-12-18
+
+- **Tool calls.** The harness highlights API scope and boolean fields before
+  generation. It rejects incorrectly typed top-level boolean arguments before
+  execution and preserves the original attempt for tracing and grading.
+- **Delegation effectiveness.** Expand a route in Admin to see failed loads
+  and probes, mean swap, child and restore times, and how often the parent
+  tried other tools after a failed delegation. Older runs may lack these details.
+- **Preset management.** Mobile cards are more compact and include a priority
+  picker. Archive and restore presets from the expanded card without changing
+  boot slots or losing the expanded view.
+
 ## 1.71.2 — 2026-12-17
 
 - **Saber Qwen4 FITQ / EXL3 support (TP=2 & 1-GPU TP=1).** `runtime/launch_argv.py`

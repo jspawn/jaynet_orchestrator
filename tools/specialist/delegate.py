@@ -564,6 +564,30 @@ class _DelegateRun:
     cutoff_hint: str | None = None
     authored_check: dict | None = None
     review: dict | None = None
+    swaps: list[dict] = field(default_factory=list)
+    children: list[dict] = field(default_factory=list)
+
+    def routing(self):
+        return {"requested_strength": self.args.get("strength"),
+                "resolved_strength": self.wanted if self.routed or self.swaps else self.args.get("strength"),
+                "selected_preset": self.route_preset or None,
+                "model": self.model,
+                "depth": getattr(self.ctx, "run_depth", 0) + 1,
+                "swaps": self.swaps, "children": self.children}
+
+    async def restore(self, previous=None):
+        from tools.model.catalog import restore_evicted
+        started = time.monotonic()
+        if previous is None:
+            notes = await restore_evicted(self.ctx, self.evicted)
+            elapsed = time.monotonic() - started
+        else:
+            notes = str(previous["restore"]).split("; ")
+            elapsed = previous.get("restore_s")
+        if self.swaps and (previous is not None or self.evicted):
+            self.swaps[-1].update(restore_s=elapsed, restore_failed=any(
+                n.startswith("FAILED") for n in notes))
+        return notes
 
 
 class SpecialistDelegate(Tool):
@@ -708,6 +732,7 @@ class SpecialistDelegate(Tool):
         if route_error is not None:
             if run.wt and not run.wt_reused:
                 await _worktree_report(run.wt)  # untouched worktrees clean themselves up
+            route_error.routing = run.routing()
             return route_error
         try:
             self._attach_auto_verify(run)
@@ -734,8 +759,7 @@ class SpecialistDelegate(Tool):
                     "swap_back", True)):
                 await _progress(run.ctx, "handing the hardware back — restoring "
                                          "the evicted models…")
-                from tools.model.catalog import restore_evicted
-                notes = await restore_evicted(run.ctx, run.evicted)
+                notes = await run.restore()
                 failed = [n for n in notes if n.startswith("FAILED")]
                 run.swap_back_note = "; ".join(notes)
                 if failed:
@@ -795,7 +819,6 @@ class SpecialistDelegate(Tool):
                 _live_routes,
                 live_slot,
                 live_strength_fallbacks,
-                restore_evicted,
             )
             plans = await self._route_plans(run)
             failures = []
@@ -843,6 +866,7 @@ class SpecialistDelegate(Tool):
                                          "moment)…")
                 # A specialist may need the brain's GPUs. Restore whatever this
                 # attempt evicted before trying the next candidate.
+                swap_started = time.monotonic()
                 run.ctx._allow_brain_evict = True
                 try:
                     res = await ModelUse().execute(
@@ -889,6 +913,11 @@ class SpecialistDelegate(Tool):
                     probe_error = await _generation_probe(
                         preset_cfg, served, max(0.0, probe_wait_s))
                     ok = probe_error is None
+                run.swaps.append({
+                    "preset": plan["preset"],
+                    "load_s": max(0.0, time.monotonic() - swap_started - launch.get("restore_s", 0)),
+                    "outcome": "ready" if ok else ("probe_failed" if probe_error else "load_failed"),
+                })
                 if ok and confirmed is not None:
                     model = plan.get("target") or confirmed["alias"]
                     run.routed = True
@@ -912,8 +941,7 @@ class SpecialistDelegate(Tool):
                 # ModelUse may already have rolled back a launch error. A failed
                 # restore is fatal: no fallback may touch unknown GPU state.
                 prior_restore = launch.get("restore")
-                notes = ([str(prior_restore)] if prior_restore is not None
-                         else await restore_evicted(run.ctx, run.evicted))
+                notes = await run.restore(launch if prior_restore is not None else None)
                 run.evicted = []
                 run.swap_back_note = "; ".join(notes)
                 failed = [n for n in notes if n.startswith("FAILED")]
@@ -1171,6 +1199,7 @@ class SpecialistDelegate(Tool):
             # No verified target survived the swap: never retry a dead port
             # or let an evicted brain answer through a static proxy chain.
             _rs["disable_fallbacks"] = True
+        started = time.monotonic()
         run.child = await run.ctx.spawn(
             run.task, tools=run.tools, model=run.model,
             name=_child_label(run), budget=run.budget, verify=run.verify,
@@ -1182,6 +1211,9 @@ class SpecialistDelegate(Tool):
                 "tool_ceiling": _expandable_tools_for(run.wanted)}
                if "tools.load" in run.tools else {}),
             **({"resume_id": resume_id} if resume_id else {}))
+        run.children.append({"preset": run.route_preset or None,
+                             "elapsed_s": time.monotonic() - started,
+                             "ok": run.child.get("status") == "ok"})
         if run.wt and isinstance(run.child, dict) and run.child.get("child_id"):
             upd = _spawn_session_fn(run.ctx, "update_session_meta")
             if upd is not None:
@@ -1405,9 +1437,5 @@ class SpecialistDelegate(Tool):
                     f"{_tp}")
         return ToolResult(status="ok" if ok else "error", result=result,
                           tool_name=self.name,
-                          routing={"requested_strength": run.args.get("strength"),
-                                   "resolved_strength": run.wanted if run.routed else run.args.get("strength"),
-                                   "selected_preset": run.route_preset or None,
-                                   "model": run.model,
-                                   "depth": getattr(run.ctx, "run_depth", 0) + 1},
+                          routing=run.routing(),
                           error=_err)

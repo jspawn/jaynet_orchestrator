@@ -456,6 +456,9 @@ def test_generation_probe_failure_restores_and_tries_next_route(monkeypatch):
         {"task": "write the exploit", "strength": "security"}, ctx))
     assert r.status == "ok", r.error
     assert "original backend failure" in r.result["swap"]
+    assert [a["outcome"] for a in r.routing["swaps"]] == ["probe_failed", "load_failed"]
+    assert all(a["restore_s"] >= 0 and a["load_s"] >= 0 for a in r.routing["swaps"])
+    assert r.routing["children"][0]["elapsed_s"] >= 0
     assert r.result["swap_back"] == "restored occamy-q8"
     assert restored == [[{"slot": "brain", "preset": "occamy-q8"}]] * 2
     assert ctx.spawn_calls[0]["model"] is None
@@ -546,6 +549,9 @@ def test_delegate_restore_failure_prevents_any_child(monkeypatch):
     assert result.status == "error"
     assert "restore failed" in result.error
     assert ctx.spawn_calls == []
+    assert result.routing["children"] == []
+    attempt, = result.routing["swaps"]
+    assert attempt["outcome"] == "load_failed" and attempt["restore_failed"]
 
 
 def test_delegate_failed_exact_load_tries_next_exact_preset(monkeypatch):

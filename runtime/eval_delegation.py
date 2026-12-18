@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
@@ -15,12 +16,44 @@ log = logging.getLogger(__name__)
 TOOLS = ("specialist.delegate", "code.delegate")
 
 
+def _timings(items, fields):
+    """Only retain structured attempt metadata, never error bodies."""
+    if not isinstance(items, list):
+        return []
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key in fields:
+            value = item.get(key)
+            if key.endswith("_s"):
+                if type(value) in (int, float) and 0 <= value < math.inf:
+                    row[key] = value
+            elif key == "preset" and isinstance(value, str):
+                row[key] = value[:200]
+            elif key == "outcome" and value in ("ready", "load_failed", "probe_failed"):
+                row[key] = value
+            elif key in ("ok", "restore_failed") and isinstance(value, bool):
+                row[key] = value
+        clean.append(row)
+    return clean
+
+
 def _route(raw):
     if isinstance(raw, str) and raw.startswith("{"):
         try:
             route = json.loads(raw)
-            return {key: route[key] for key in ("requested_strength", "trigger", "depth", "model", "selected_preset")
-                    if key in route and isinstance(route[key], (str, int, type(None)))}
+            if not isinstance(route, dict):
+                return {}
+            keys = ("requested_strength", "trigger", "depth", "model", "selected_preset")
+            result = {key: route[key] for key in keys
+                      if key in route and isinstance(route[key], (str, int, type(None)))}
+            if "swaps" in route or "children" in route:
+                result["swaps"] = _timings(route.get("swaps"), (
+                    "preset", "load_s", "outcome", "restore_s", "restore_failed"))
+                result["children"] = _timings(route.get("children"), ("preset", "elapsed_s", "ok"))
+            return result
         except ValueError:
             pass
     return {}
@@ -34,7 +67,7 @@ def _events(db, ids):
         batch = ids[start:start + 400]
         marks = ",".join("?" for _ in batch)
         rows = db.execute(f"""
-            SELECT run_id, kind,
+            SELECT run_id, kind, iteration,
                 json_extract(payload_json, '$.served_model'),
                 json_extract(payload_json, '$.tool'),
                 json_extract(payload_json, '$.status'),
@@ -45,10 +78,11 @@ def _events(db, ids):
             FROM events WHERE run_id IN ({marks}) AND json_valid(payload_json)
               AND kind IN ('run_finish','model_turn','subagent_finish','tool_result')
         """, batch)
-        for rid, kind, served, tool, status, strength, child, name, routing in rows:
+        for rid, kind, iteration, served, tool, status, strength, child, name, routing in rows:
             if kind == "tool_result" and tool not in TOOLS:
+                result[rid].append(("parent_tool", None, None, None, None, None, {}, iteration))
                 continue
-            result[rid].append((kind, served, status, strength, child, name, _route(routing)))
+            result[rid].append((kind, served, status, strength, child, name, _route(routing), iteration))
     return result
 
 
@@ -59,6 +93,7 @@ def _model(events):
 
 def _parent(events):
     calls = [e for e in events if e[0] == "tool_result"]
+    last_tool = max((e[7] or 0 for e in events if e[0] == "parent_tool"), default=-1)
     children = [e for e in events if e[0] == "subagent_finish"]
     # Older tool events have no child ID. Only infer an unambiguous single
     # delegation bearing the specialist tool's "preset [reason]" child label.
@@ -69,8 +104,9 @@ def _parent(events):
             "model": _model(events),
             "calls": [{"child": child or legacy,
                        "strength": str(strength or "Unspecified")[:100],
-                       **route, "ok": status == "ok"}
-                      for _, _, status, strength, child, _, route in calls]}
+                       **route, "ok": status == "ok",
+                       "followup": status != "ok" and last_tool > (turn or 0)}
+                      for _, _, status, strength, child, _, route, turn in calls]}
 
 
 def read_traces(ids, path):
@@ -196,6 +232,34 @@ def _delta(samples, controls):
                 fmean(t[0] for t in times) / fmean(t[1] for t in times) - 1 if times else None)}
 
 
+def _diagnostics(calls):
+    swaps = defaultdict(list)
+    children = defaultdict(list)
+    for call in calls:
+        for swap in call.get("swaps", []):
+            swaps[swap.get("preset") or "Unknown"].append(swap)
+        for child in call.get("children", []):
+            children[child.get("preset") or call.get("specialist") or "Unknown"].append(child)
+
+    def mean(rows, key):
+        values = [r[key] for r in rows if key in r]
+        return fmean(values) if values else None
+
+    failures = [c for c in calls if not c["ok"] and "followup" in c]
+    return {
+        "failures": len(failures),
+        "followups": sum(c["followup"] for c in failures),
+        "swaps": [{"preset": name, "attempts": len(rows),
+                   "load_failed": sum(r.get("outcome") == "load_failed" for r in rows),
+                   "probe_failed": sum(r.get("outcome") == "probe_failed" for r in rows),
+                   "restore_failed": sum(bool(r.get("restore_failed")) for r in rows),
+                   "load_s": mean(rows, "load_s"), "restore_s": mean(rows, "restore_s")}
+                  for name, rows in swaps.items()],
+        "children": [{"preset": name, "runs": len(rows), "ok": sum(bool(r.get("ok")) for r in rows),
+                      "elapsed_s": mean(rows, "elapsed_s")} for name, rows in children.items()],
+    }
+
+
 def _summary(route, entries, controls):
     brain, label, specialist, strength, trigger = route
     cases, samples = defaultdict(list), defaultdict(list)
@@ -216,7 +280,7 @@ def _summary(route, entries, controls):
             "calls": len(calls), "completed": sum(c["ok"] for c in calls),
             "cases": details, "runs": len(entries), "breakdown": breakdown,
             "pass_rate": fmean(fmean(v) for v in cases.values()),
-            **deltas}
+            "diagnostics": _diagnostics(calls), **deltas}
 
 
 def report(rows, trace_db=None):
