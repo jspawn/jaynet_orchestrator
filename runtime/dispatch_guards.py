@@ -289,10 +289,8 @@ class DispatchGateContext:
             # comment below admits as much for delegate_turn): verified
             #:true → later rungs say "answer now" (_STALL_WRAPUP)
             # instead of "produce something" to a run that already did.
-            # Set-only (once verified, stays verified), branch-free to
-            # keep run() under the complexity ceiling.
-            rs.delegate_verified |= (isinstance(result.result, dict)
-                                     and result.result.get("verified") is True)
+            rs.delegate_verified = (isinstance(result.result, dict)
+                                    and result.result.get("verified") is True)
             # Mirror the verify-arm post-tool guard (the harness-side call
             # bypasses it): implementation-shaped hand-overs still owe a
             # verification before the final answer.

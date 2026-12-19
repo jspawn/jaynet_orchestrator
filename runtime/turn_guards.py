@@ -366,15 +366,24 @@ class StallLadderGuard(PreTurnGuard):
         # Replace its penultimate generic prompt when evidence advice has
         # not yet reached the model, including after the snapshot cap.
         pivot = ""
-        if rs.stall_rung == len(_STALL_RUNGS) - 2 and not rs.delegate_verified:
+        if (rs.stall_rung == len(_STALL_RUNGS) - 2 and not rs.delegate_verified
+                and "failure" not in rs.verify_state):
             pivot = rs.task.ladder_advice()
-        if pivot:
+        if "failure" in rs.verify_state:
+            _rung_text = (
+                "The run verifier failed. Earlier delegate or tool successes do "
+                "not establish completion. Repair the reported failure or explain "
+                "the blocker. Do not claim success without a passing verifier.")
+        elif pivot:
             rs.task.strategy_sent = True
             _rung_text = "You still have not resolved the request. " + pivot
         elif rs.delegate_verified:
             # Work done and verified — the generic "produce something" rungs
             # are wrong advice here; close the run instead (_STALL_WRAPUP).
-            _rung_text = _STALL_WRAPUP
+            _rung_text = (
+                "The specialist passed its check. Submit your answer for the "
+                "pending run verification without claiming it has passed."
+                if rs.verify_state.get("active") else _STALL_WRAPUP)
         else:
             _del = (" Heavy implementation? Call `specialist.delegate` — "
                     "the specialist model does the heavy lifting."
@@ -726,6 +735,14 @@ class HostGiveUpGuard(PostToolGuard):
         return host_hint
 
 
+def _failed_check(result) -> bool:
+    """A tool may return successfully even though its command failed."""
+    data = getattr(result, "result", None)
+    return (getattr(result, "status", None) != "ok"
+            or (isinstance(data, dict) and (
+                data.get("ok") is False or data.get("exit_code") not in (None, 0))))
+
+
 class VerifyArmGuard(PostToolGuard):
     """Arming bookkeeping for the final-answer bounces (no hint text — its
     fire IS the state change, reported as an empty hint so telemetry sees
@@ -757,10 +774,10 @@ class VerifyArmGuard(PostToolGuard):
             # done AND checked, so later stall rungs say "answer now"
             # instead of "produce something" (_STALL_WRAPUP).
             _payload = getattr(result, "result", None)
-            if (getattr(result, "status", None) == "ok"
-                    and isinstance(_payload, dict)
-                    and _payload.get("verified") is True):
-                rs.delegate_verified = True
+            rs.delegate_verified = (
+                getattr(result, "status", None) == "ok"
+                and isinstance(_payload, dict)
+                and _payload.get("verified") is True)
             # Arm the verify bounce for implementation-shaped delegations
             # (coding default, multi-step) — research hand-offs verify
             # differently than code.check.
@@ -768,6 +785,8 @@ class VerifyArmGuard(PostToolGuard):
             if _st in ("coding", "multi-step"):
                 rs.delegate_turn = rs.budget.iterations
         elif name in _CHECK_TOOLS:
+            if _failed_check(result):
+                rs.delegate_verified = False
             rs.check_turn = rs.budget.iterations
             fired = True
         t = self.tctx

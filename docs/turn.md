@@ -57,7 +57,11 @@ Notes that don't fit the diagram:
   resets the counter (`rs.answer_bounces = 0` before the gates).
 - The **verifier** is deliberately not a guard: it is a bounded retry loop
   (`agent.verify.max_checks`, `stall_after`) with its own tamper comparison
-  and break semantics, so it stays inline.
+  and break semantics, so it stays inline. A failed run check overrides
+  earlier specialist successes until the run check passes. On exhaustion
+  the final answer contains the failure report without the rejected draft.
+  Runs with an active verifier stream progress and publish the answer in
+  `run_finish` to prevent a rejected draft reaching clients as live tokens.
 - The wrap-up endgame (tools OFF for the rest of the run) is announced by
   the pre-turn `wrap_up` guard; a model that still emits tool calls on the
   wrap-up turn is cut, not re-gated.

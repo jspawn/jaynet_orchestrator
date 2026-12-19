@@ -2701,3 +2701,23 @@ def test_eval_model_allowlist_aliases_routes_tools_and_fallbacks(monkeypatch):
     monkeypatch.setattr(catalog, "live_slot", fake_multi_slot)
     assert run(catalog.live_strength_fallbacks(fb_cfg, "coding", "local-specialist")) == [
         "local-preset-brain"]
+
+
+def test_checker_diagnoses_safe_path_without_loosening_isolation(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    (tmp_path / "local_tracker.py").write_text("amount = 12")
+    probe = "import local_tracker; assert local_tracker.amount == 12"
+    subprocess.run([sys.executable, "-c", probe], cwd=tmp_path, check=True)
+    checker = ("import subprocess, sys; assert sys.flags.isolated; "
+               f"sys.exit(subprocess.call([sys.executable, '-c', {probe!r}]))")
+    case = _case(expect={"checker": checker})
+    ok, report = run(eval_runner._make_verify_hook(case, tmp_path, None)("done"))
+    assert not ok and "ModuleNotFoundError" in report
+    assert "PYTHONSAFEPATH=1" in report
+    case.tags = ["tb-4.1"]
+    ok, report = run(eval_runner._make_verify_hook(case, tmp_path, None)("done"))
+    assert not ok and "local_tracker" not in report and "PYTHONSAFEPATH" not in report

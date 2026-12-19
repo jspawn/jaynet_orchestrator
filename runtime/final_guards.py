@@ -530,6 +530,32 @@ def _needs_verification(verify_spec, verify_state: dict,
     return bool(answer.strip()) or turn.get("finish_reason") != "length"
 
 
+def _mark_verifier_giveup(rs: RunState, command: str, stuck: bool) -> None:
+    rs.status = "unverified"
+    state = rs.verify_state
+    why = (f"stuck on the same failure {rs.verify_stall['count']}× (not converging)"
+           if stuck else f"did not pass after {state['attempts']} checks")
+    state["giveup"] = why
+    rs.error_msg = f"verifier {why}: {command}"
+    # The delegate tool forwards this error to the caller for repair.
+    if state.get("tampered"):
+        rs.error_msg += ("; protected test/check files changed undeclared: "
+                         + ", ".join(state["tampered"][:10]))
+
+
+def _enforce_verifier_veto(rs: RunState) -> None:
+    """Never publish a rejected candidate, including through budget synthesis
+    or context recovery. Preserve the exit reason and latest check evidence."""
+    state = rs.verify_state
+    if "failure" not in state or state.get("passed"):
+        return
+    if rs.status == "ok":
+        rs.status = "unverified"
+        rs.error_msg = "Verifier failed and no subsequent check passed"
+    reason = state.get("giveup") or rs.error_msg or "verification failed"
+    rs.final_answer = f"[NOT VERIFIED — {reason}]\n{state['failure']}"
+
+
 def _mark_empty_cap_unverified(rs: RunState, verify_spec,
                                answer: str, turn: dict) -> None:
     """Do not let an empty cap masquerade as a verified successful finish."""

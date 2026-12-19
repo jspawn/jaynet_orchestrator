@@ -1535,8 +1535,13 @@ def _make_verify_hook(case: EvalCase, work_root, container):
             return True, "case checker passed (ground-truth tests green)"
         if "tb-4.1" in case.tags:
             return False, "Acceptance check failed. Recheck deliverables against the task requirements."
-        return False, ("case checker FAILED (ground truth):\n"
-                       + "\n".join(failures)[:3000])
+        report = "\n".join(failures)[:3000]
+        if not container and "ModuleNotFoundError" in report:
+            report += (
+                "\nChecker Python subprocesses inherit PYTHONSAFEPATH=1. "
+                "Reproduce with that setting. If importing a local file, "
+                "load it by explicit path instead of relying on the working directory.")
+        return False, "case checker FAILED (ground truth):\n" + report
 
     return _hook
 

@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.71.5 — 2026-12-19
+
+- **Verification.** A failed run check overrides an earlier specialist success.
+  If no later check passes, the final answer reports the failure and omits
+  the rejected draft, even when the run exhausts its budget.
+- **Streaming.** Runs with an active verifier continue to send progress events
+  and publish the answer in `run_finish` after verification.
+- **Evaluation diagnostics.** When a host checker reports a missing Python
+  module, the retry guidance explains how to reproduce the error with
+  `PYTHONSAFEPATH=1`. Checker isolation and hidden grading stay in place.
+
 ## 1.71.4 — 2026-12-19
 
 - **Sandboxed tools.** On supported systemd hosts, default verifier, lint,

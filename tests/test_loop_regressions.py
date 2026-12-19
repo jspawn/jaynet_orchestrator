@@ -5580,3 +5580,86 @@ def test_vague_deletion_offers_clarification_then_restores_tools():
     asyncio.run(rt.run("Please delete the report.", tools=["ask.user", "fs.list"],
                        ask_provider=Provider()))
     assert offered[:2] == [{"ask.user"}, {"ask.user", "fs.list"}]
+
+
+def test_verifier_failure_overrides_green_delegate_and_stall_advice(tmp_path):
+    class Verified(_EscapeStub):
+        async def execute(self, args, ctx):
+            return ToolResult(status="ok", tool_name=self.name, result={"verified": True})
+
+    async def hook(answer):
+        return False, "one test failed in the checker"
+
+    tools = [Verified("specialist.delegate"), _StallReader(), _EscapeStub("code.check")]
+    script = [_tc("specialist.delegate", '{"task":"build"}'),
+              _tc("code.check", '{"command":"pytest"}'), _final("done"),
+              *_reads(2), _final("All checks are green.")]
+    rt, seen = _runtime(_Registry([], real={t.name: t for t in tools}), script)
+    rt.config["loop_guard"] = {"max_rejections": 6}
+    out = asyncio.run(rt.run("solve it", work_root=str(tmp_path),
+                             verify={"hook": hook, "max_checks": 2}))
+    assert out["status"] == "unverified" and out["verified"] is False
+    assert out["answer"].startswith("[NOT VERIFIED")
+    assert "one test failed" in out["answer"]
+    assert "checks are green" not in out["answer"]
+    system = [m["content"] for m in seen[-1] if m["role"] == "system"]
+    assert any("run verifier failed" in m for m in system)
+    assert not any("this task is DONE" in m for m in system)
+
+
+def test_streamed_verifier_rejects_draft_before_publication(tmp_path):
+    rt, _ = _runtime(_Registry([]), [])
+    events = []
+
+    async def stream(messages, tools, on_token, **kwargs):
+        await on_token("All tests passed.")
+        return {"message": _final("All tests passed."), "usage": {}}
+
+    async def capture(event):
+        events.append(event)
+
+    async def hook(answer):
+        return False, "missing artifact"
+
+    rt._model_turn_streaming = stream
+    out = asyncio.run(rt.run("solve it", work_root=str(tmp_path), stream=True,
+                             on_event=capture, verify={"hook": hook, "max_checks": 1}))
+    assert out["status"] == "unverified"
+    assert not any(e["type"] == "token" for e in events)
+    finish = next(e["data"] for e in events if e["type"] == "run_finish")
+    assert finish["answer"] == out["answer"]
+    assert "missing artifact" in finish["answer"]
+    assert "All tests passed" not in finish["answer"]
+
+
+def test_failed_parent_command_revokes_delegate_wrapup():
+    class Reply(_EscapeStub):
+        async def execute(self, args, ctx):
+            data = ({"verified": True} if self.name == "specialist.delegate"
+                    else {"exit_code": 1, "ok": False})
+            return ToolResult(status="ok", tool_name=self.name, result=data)
+
+    script = [_tc("specialist.delegate", '{"task":"build"}'),
+              _tc("code.check", '{"command":"pytest"}'), *_reads(2), _final("tests failed")]
+    out, _, events, _, seen = _stall_stop_rt(
+        script, [Reply("specialist.delegate"), Reply("code.check"), _StallReader()])
+    assert out["answer"] == "tests failed"
+    assert any(e["type"] == "stall_check" for e in events)
+    assert not any("checks are green" in (m.get("content") or "") for m in seen[-1])
+
+
+def test_budget_synthesis_cannot_override_failed_verifier(tmp_path):
+    async def hook(answer):
+        return False, "test suite failed"
+
+    async def synthesis(*args, **kwargs):
+        return "Everything is green"
+
+    rt, _ = _runtime(_Registry([]), [_final("done")])
+    rt.config["budgets"] = {**CFG["budgets"], "max_iterations": 1}
+    rt._final_synthesis = synthesis
+    out = asyncio.run(rt.run("solve it", work_root=str(tmp_path),
+                             verify={"hook": hook, "max_checks": 3}))
+    assert out["status"] == "budget_exceeded" and out["verified"] is False
+    assert "test suite failed" in out["answer"]
+    assert "Everything is green" not in out["answer"]

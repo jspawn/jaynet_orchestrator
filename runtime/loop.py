@@ -56,7 +56,9 @@ from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
 from .final_guards import (
     FINAL_ANSWER_GUARDS,
     GuardContext,
+    _enforce_verifier_veto,
     _mark_empty_cap_unverified,
+    _mark_verifier_giveup,
     _needs_verification,
     _reset_answer_guards,
     apply_final_guards,
@@ -1503,6 +1505,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Token emitter: forwards streamed deltas as `token` events. scope is
         # "brain" for the orchestrator model, or a tool name (e.g. "llm.call").
         async def emit_token(text: str, scope: str = "brain", model: str | None = None):
+            # Streaming clients cannot retract rejected drafts. Keep progress
+            # events live and publish checked runs through run_finish only.
+            if rs.verify_state.get("active"):
+                return
             if on_event is not None and text:
                 _seq["n"] += 1
                 _data = {"scope": scope, "model": model, "text": text}
@@ -1868,6 +1874,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         if ok:
                             rs.verify_state["passed"] = True
                             break
+                        # The run-level check supersedes any specialist verdict.
+                        rs.delegate_verified = False
+                        rs.verify_state["failure"] = report
                         # #1 no-progress breaker: the same failure recurring means
                         # the agent isn't converging — stop early rather than burn
                         # the remaining checks/budget spinning on it.
@@ -1878,28 +1887,15 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             rs.verify_stall["sig"], rs.verify_stall["count"] = sig, 1
                         stuck = rs.verify_stall["count"] >= verify_stall_after
                         if stuck or rs.verify_state["attempts"] >= verify_spec["max_checks"]:
-                            rs.status = "unverified"
-                            why = (f"stuck on the same failure {rs.verify_stall['count']}× "
-                                   "(not converging)" if stuck else
-                                   f"did not pass after {rs.verify_state['attempts']} checks")
-                            rs.error_msg = f"verifier {why}: {verify_spec['command']}"
-                            if rs.verify_state.get("tampered"):
-                                # Undeclared-edit case: the changed-file
-                                # list must reach the CALLER — the delegate
-                                # tool returns this string to the calling
-                                # brain — D012.
-                                rs.error_msg += (
-                                    "; protected test/check files changed "
-                                    "undeclared: " + ", ".join(
-                                        rs.verify_state["tampered"][:10]))
-                            rs.final_answer = ((rs.final_answer or "").rstrip()
-                                            + f"\n\n[NOT VERIFIED — {why}]\n{report}")
+                            _mark_verifier_giveup(rs, verify_spec["command"], stuck)
                             await emit("verify_giveup", rs.budget.iterations,
                                        {"stuck": stuck, "attempts": rs.verify_state["attempts"]})
                             break
                         rs.messages.append({"role": "user", "content":
-                            "The task is NOT complete — the verifier did not pass. Do NOT "
-                            "modify the tests or the check; fix the real cause, then finish."
+                            "The task is NOT complete. This verifier failure overrides "
+                            "earlier successful checks. Diagnose and repair the cause before "
+                            "finishing. Preserve the supplied tests and checker. If a test "
+                            "you wrote is broken, fix it without weakening its assertions."
                             "\n\n" + report})
                         continue
                     _mark_empty_cap_unverified(rs, verify_spec, answer, turn)
@@ -2261,6 +2257,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         """Terminal bookkeeping + the result dict — runs on EVERY exit path
         (ok / error / cancelled / budget), after the except clauses have set
         rs.status/final_answer."""
+        _enforce_verifier_veto(rs)
         if rs.status == "ok" and rs.task.validate:
             issue = rs.task.spec.violation(rs.final_answer or "")
             if issue:
