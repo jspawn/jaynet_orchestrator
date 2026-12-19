@@ -20,6 +20,7 @@ import shutil
 from pathlib import Path
 
 from runtime.proc import run as proc_run
+from runtime.sandbox_limits import limit_tasks
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, scrub_env, work_roots
 from tools.code.run import _cpu_limit, _home_blacklist, _private_home
 
@@ -95,9 +96,13 @@ async def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]
                                                "eslint", "tsc"}:
         sandbox.append("--rlimit-as=2147483648")
     sandbox += _home_blacklist(cwd, venv)
+    env = scrub_env(dict(os.environ))
+    if argv and Path(argv[0]).name == "ruff":
+        # On many-core hosts the default worker pool exhausts RLIMIT_AS.
+        env.setdefault("RAYON_NUM_THREADS", "4")
     try:
-        rc, out, err = await proc_run(sandbox + argv, cwd=str(cwd),
-                                      env=scrub_env(dict(os.environ)), timeout=timeout)
+        rc, out, err = await proc_run(limit_tasks(sandbox) + argv, cwd=str(cwd),
+                                      env=env, timeout=timeout)
     except TimeoutError:
         return 124, "", f"timed out after {timeout}s"
     return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")

@@ -31,6 +31,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from runtime.sandbox_limits import limit_tasks
 from runtime.tool_base import Tool, ToolContext, ToolResult, sandbox_missing, scrub_env
 from tools.job.runner import JobStart
 
@@ -229,6 +230,8 @@ class TestRun(Tool):
                             f"a sandbox. Install it (e.g. pacman -S {missing}) or set "
                             f"tools.test.sandbox_prefix to [] to silence this.")
             prefix = []
+        elif cfg.get("sandbox_prefix") is None:
+            prefix = limit_tasks(prefix)
         argv = prefix + ["bash", "-lc", command]
         t0 = time.monotonic()
         try:

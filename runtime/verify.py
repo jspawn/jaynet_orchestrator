@@ -19,6 +19,8 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
+from runtime.sandbox_limits import limit_tasks
+
 from .proc import run as proc_run
 from .tool_base import sandbox_missing, scrub_env
 
@@ -106,6 +108,8 @@ async def run_check(command, cwd, timeout, config):
                      "and running the check WITHOUT a sandbox is not allowed "
                      f"ungated. Install it (e.g. pacman -S {missing}) or set "
                      "tools.code.run.sandbox_prefix to [] to run checks bare.")
+    if cfg.get("sandbox_prefix") is None:
+        prefix = limit_tasks(prefix)
     # Scrub the orchestrator's secrets (same rule as code.run) — the check
     # command is model-influenced and its output goes back to the model.
     env = scrub_env(os.environ.copy())

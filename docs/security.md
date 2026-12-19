@@ -60,8 +60,14 @@ loopback/link-local/CGNAT targets and re-check every redirect hop;
 media allowlist, HTML/SVG get `Content-Security-Policy: sandbox`, and unknown
 markup-capable suffixes download as octet-stream attachments. Sandboxed Python
 and verifier checks (`runtime/verify.py`) use hardened Firejail whitelists
-(`--noprofile`, `--private-home`, `--read-only=/`, `--rlimit-nproc`, home
-blacklists) for only their work/artifact paths and configured venv.
+(`--noprofile`, `--private-home`, `--read-only=/`, home blacklists) for only
+their work/artifact paths and configured venv. On systemd user sessions with
+cgroup v2, default verifier, lint, quick test and host shell jobs check a
+per-job `TasksMax=256` scope before starting Firejail. A scope or limit
+check failure stops the job. Without a user bus or systemd-run, and for
+host shell calls with caller-supplied environment variables, the default
+uses Firejail's UID-wide `--rlimit-nproc=256` instead. Custom sandbox
+prefixes keep their configured limits.
 Opt-in scoped confirmation rules (`runtime/confirm_policy.py`:
 `confirmation.auto_approve_workspace_edits` for in-workspace `fs.write`/
 `fs.edit`/`code.patch`; `confirmation.allow_command_prefixes` strictly for

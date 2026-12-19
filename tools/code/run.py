@@ -54,6 +54,7 @@ import textwrap
 import uuid
 from pathlib import Path
 
+from runtime.sandbox_limits import limit_tasks
 from runtime.tool_base import Tool, ToolContext, ToolResult, sandbox_missing, scrub_env, work_roots
 
 _log = logging.getLogger(__name__)
@@ -662,6 +663,8 @@ class CodeRun(Tool):
             prefix = []
             sandbox_active = False
 
+        elif cfg.get("sandbox_prefix") is None and not args.get("env"):
+            prefix = limit_tasks(prefix)
         # Scrub FIRST, then layer config/caller vars on top of the clean base.
         env = scrub_env(os.environ.copy())
         env.update({k: str(v) for k, v in (cfg.get("default_env") or {}).items()})

@@ -120,6 +120,7 @@ def _run_test_tool(ctx, monkeypatch, tmp_path, test_cfg, which):
 
 
 def test_default_prefix_is_firejail_and_keeps_network(ctx, monkeypatch, tmp_path):
+    monkeypatch.setattr("runtime.sandbox_limits._user_scopes", lambda: False)
     res, argv = _run_test_tool(ctx, monkeypatch, tmp_path, {},
                                lambda name: f"/usr/bin/{name}")
     assert res.status == "ok"

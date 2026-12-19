@@ -373,6 +373,7 @@ def test_unprotect_waiver_leaves_a_visible_record():
 
 @pytest.mark.asyncio
 async def test_verifier_default_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime.sandbox_limits._user_scopes", lambda: False)
     from runtime import verify
     seen = []
 
@@ -510,3 +511,32 @@ def test_loop_verify_unprotect_declared_undeclared_and_narrow(tmp_path):
                                                           "unprotect": ["test_other.py"]})
     assert out_other["status"] == "unverified" and "VERIFIER TAMPERING" in out_other["answer"]
     assert out_other["verify_tampered"] == ["test_service.py"]
+
+
+@pytest.mark.asyncio
+async def test_verifier_scoped_limit_preserves_sandbox(tmp_path, monkeypatch):
+    from runtime import verify
+    calls = []
+
+    async def record(argv, **kwargs):
+        calls.append(argv)
+        return 0, b"", b""
+
+    monkeypatch.setattr("runtime.sandbox_limits._user_scopes", lambda: True)
+    monkeypatch.setattr(verify, "proc_run", record)
+    monkeypatch.setattr(verify, "sandbox_missing", lambda prefix: prefix[0])
+    command = 'echo "$HOME"'
+    assert (await verify.run_check(command, tmp_path, 10, {}))[0] == 126
+    assert not calls
+    monkeypatch.setattr(verify, "sandbox_missing", lambda prefix: None)
+    await verify.run_check(command, tmp_path, 10, {})
+    argv = calls.pop()
+    assert argv[0] == "/usr/bin/systemd-run"
+    assert {"--scope", "--property=TasksMax=256", "--expand-environment=no"} <= set(argv)
+    assert "--rlimit-nproc=256" not in argv
+    assert {"--net=none", "--read-only=/"} <= set(argv[argv.index("firejail"):])
+    assert argv[-3:] == ["bash", "-c", command]
+    for prefix in ([], ["custom"]):
+        config = {"tools": {"code": {"run": {"sandbox_prefix": prefix}}}}
+        await verify.run_check(command, tmp_path, 10, config)
+        assert calls.pop() == prefix + ["bash", "-c", command]

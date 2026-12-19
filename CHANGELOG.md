@@ -5,6 +5,15 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.71.4 — 2026-12-19
+
+- **Sandboxed tools.** On supported systemd hosts, default verifier, lint,
+  quick test and host shell jobs get a separate 256-task limit. Model server
+  threads no longer consume that allowance. Host shell calls with custom
+  environment variables retain the user-wide limit.
+- **Lint.** Ruff defaults to four workers to stay within the sandbox memory
+  limit on many-core machines.
+
 ## 1.71.3 — 2026-12-18
 
 - **Tool calls.** The harness highlights API scope and boolean fields before

@@ -666,7 +666,8 @@ def test_devbox_gate_decided_by_fallback_backend(monkeypatch, exec_ctx):
     assert tool.needs_confirmation({"command": "ls"}, exec_ctx) is True
 
 
-def test_default_prefixes_hide_home_secrets(monkeypatch, exec_ctx, tmp_path):
+@pytest.mark.parametrize("scoped", [False, True])
+def test_default_prefixes_hide_home_secrets(monkeypatch, exec_ctx, tmp_path, scoped):
     """Readiness audit AI-2 (P1): neither default sandbox prefix hid $HOME —
     a steered snippet could read ~/.config/jaynet.env (admin token, session
     secret, cloud keys) and exfiltrate it via the run's own tool results.
@@ -676,11 +677,18 @@ def test_default_prefixes_hide_home_secrets(monkeypatch, exec_ctx, tmp_path):
     (home / ".ssh").mkdir()
     monkeypatch.setattr(EX.Path, "home", lambda: home)
     monkeypatch.setattr(EX.shutil, "which", lambda name: "/usr/bin/firejail")
+    monkeypatch.setattr("runtime.sandbox_limits._user_scopes", lambda: scoped)
     # bash path
     calls = _patch_exec(monkeypatch, _Proc(out=b"ok\n"))
     r = asyncio.run(CodeRun().execute({"command": "ls"}, exec_ctx))
     assert r.status == "ok"
     cmd = calls[0]["cmd"]
+    if scoped:
+        assert cmd[0] == "/usr/bin/systemd-run"
+        assert "--property=TasksMax=256" in cmd
+        cmd = cmd[cmd.index("firejail"):]
+    else:
+        assert "--rlimit-nproc=256" in cmd
     assert cmd[0] == "firejail"
     assert f"--blacklist={home / '.config'}" in cmd
     assert f"--blacklist={home / '.ssh'}" in cmd

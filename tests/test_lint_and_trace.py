@@ -3,6 +3,7 @@ import json
 import sqlite3
 import time
 
+import pytest
 from conftest import run
 
 from tools.lint.run import LintRun
@@ -265,3 +266,24 @@ def test_trace_retention_zero_keeps_everything(tmp_path):
     ids = [r[0] for r in tr._conn.execute("SELECT id FROM runs")]
     tr.close()
     assert "ancient" in ids
+
+
+@pytest.mark.asyncio
+async def test_ruff_workers_fit_sandbox(monkeypatch, tmp_path):
+    from tools.lint import run
+
+    monkeypatch.setattr(run.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("runtime.sandbox_limits._user_scopes", lambda: True)
+    monkeypatch.delenv("RAYON_NUM_THREADS", raising=False)
+    monkeypatch.setenv("PRIVATE_TOKEN", "dummy")
+
+    async def record(argv, *, cwd, env, timeout):
+        assert "--rlimit-as=2147483648" in argv
+        assert "--property=TasksMax=256" in argv
+        assert "--net=none" in argv
+        assert env["RAYON_NUM_THREADS"] == "4"
+        assert "PRIVATE_TOKEN" not in env
+        return 0, b"", b""
+
+    monkeypatch.setattr(run, "proc_run", record)
+    assert await run._run(["ruff", "check", "."], tmp_path, 10) == (0, "", "")
