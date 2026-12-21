@@ -2,8 +2,14 @@
 
 **JayNet is a private, self-hosted multi-model AI assistant that flexes cleanly from 100% local-only to hybrid and full cloud integration — in one Python service and web console.**
 
+**Quality first.** Choose the best model your hardware can run for each job.
+JayNet can give the brain and a specialist the same GPU or group of GPUs in
+turn. Your [strength tags and priority order](docs/models.md#routing-priority-and-fallback)
+decide which specialist to try first. [Placement and swapping](docs/architecture.md#quality-first-routing)
+make that choice work on the available hardware.
+
 Most self-hosted AI stacks split chat UI, GPU model swapping, agent orchestration, privacy controls, and evals across five separate tools. JayNet unifies them around one guard-enforced agent loop:
-- **Local-only by default:** every chat starts in **Local only** (zero cloud calls; adopted LAN servers count as local), where a fast resident "brain" model swaps local specialist models (coding, security, research, vision, imagegen, TTS) in and out of your GPUs by measured VRAM fit.
+- **Local-only by default:** every chat starts in **Local only** (zero cloud calls; adopted LAN servers count as local), where the selected "brain" delegates work while JayNet swaps local specialist models (coding, security, research, vision, imagegen, TTS) in and out of your GPUs by measured VRAM fit.
 - **Seamless hybrid or full cloud:** flip the header switch to **All models** (`Alt+M`) to rank strength-tagged cloud models in the same drag/drop priority list alongside local presets, call them via `llm.call`, or switch the brain itself to a cloud model via `/imp` or the sidebar selector — keeping the exact same tools, sandboxes, and memory.
 - **Enforced privacy & self-improvement:** taint tracking and per-call approval gates protect private data across turns, sub-agents, plugins, and API runs, while a built-in eval harness (including Terminal-Bench 4.1, BrowseComp, and BFCL v4) measures regressions and versions reversible brain overlays.
 
@@ -11,7 +17,7 @@ Most self-hosted AI stacks split chat UI, GPU model swapping, agent orchestratio
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.71.5** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.72.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)

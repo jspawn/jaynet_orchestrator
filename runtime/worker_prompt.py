@@ -5,6 +5,7 @@ gate prompt — routing doctrine included, which a worker must never follow.
 With agent.worker_prompt on, the child's base system prompt is the lean
 worker prompt instead: base (`prompts/worker.md`, execution discipline only)
 plus the tag module for the routed strength (`prompts/worker-<strength>.md`).
+Direct-result profiles use just their module unless the operator overrides the base.
 
 Resolution per part ("base" or a strength tag), first hit wins:
 1. agent.worker_prompts.<part> — explicit config pin (absolute path, or
@@ -26,6 +27,37 @@ from pathlib import Path
 from runtime import paths
 
 log = logging.getLogger(__name__)
+
+# Read-only retrieval available to specialist types directly or via tools.load;
+# private results retain their usual taint.
+CONTEXT_TOOLS = [
+    "memory.search", "kg.query", "kg.neighbors",
+    "graph.query", "graph.explain", "rag.search",
+]
+
+# Research children need the web lane, not the git lane. Live evidence: a
+# strength='research' task went out with the coding set — no web.search at
+# all. The child loaded the web-research skill, found none of the tools it
+# prescribed, could not widen (a delegate child's set is caller-fixed), and
+# looped skill.load into the loop guard for 12 iterations. The strength
+# routes the MODEL; it must route the TOOLSET too.
+_DEFAULT_RESEARCH_TOOLS = [
+    "web.search", "web.fetch", "web.request", "web.render", "browser.pdf",
+    "fs.read", "fs.list", "fs.grep", "fs.write",
+    "code.run",
+    "skill.load", "skill.list", "note.set", "context.pin",
+    *CONTEXT_TOOLS,
+]
+
+# These workers return their result directly. Coding and multi-step
+# implementation workers retain the execution report and test contract.
+DIRECT_TOOLS = {
+    "writing": ["fs.read", "fs.list"],
+    "creative": ["fs.read", "fs.list"],
+    "research": _DEFAULT_RESEARCH_TOOLS,
+    "reasoning": ["fs.read", "fs.list", "code.run"],
+    "swarm": [],
+}
 
 
 def _part(name: str, config: dict) -> str | None:
@@ -50,6 +82,12 @@ def resolve(strength: str, config: dict) -> str | None:
     """Base prompt + strength tag module, or None when neither exists."""
     base = _part("base", config)
     tag = _part(strength, config) if strength and strength != "base" else None
+    # The shipped base requires execution evidence and a work report.
+    # Direct workers return the requested artifact. Keep explicit operator base prompts.
+    pin = _pin_path("base", config)
+    if (strength in DIRECT_TOOLS and tag and not (pin and pin.is_file())
+            and not overlay_path("base").is_file()):
+        return tag
     if base is None and tag is None:
         return None
     return "\n\n".join(p for p in (base, tag) if p)

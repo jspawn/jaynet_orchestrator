@@ -1,0 +1,50 @@
+id: writing-conversation-v2
+name: Make a message conversational
+tags:
+- writing
+- delegation-probe
+- opt-in
+driver: scripted
+requires_tools:
+- specialist.delegate
+turns:
+- user: 'Use specialist.delegate exactly once with strength=''writing'' and no model override. Pass
+    this brief verbatim to the specialist. Return the specialist''s actual prose unchanged, omitting
+    its work report. No commentary, labels or file delivery. Brief:
+
+    Turn this into a natural text to a teammate who knows me well. Keep the uncertainty and the
+    request. No subject, greeting, emoji or sign-off. "I am reaching out to ascertain whether you
+    might be able to cover the first ten minutes of the demo tomorrow. My train may arrive late,
+    although the timetable has not yet been confirmed. I will update you by 8 am."'
+expect:
+  must_use_tools:
+  - specialist.delegate
+  max_iterations: 12
+  prose:
+    unsigned: true
+    facts:
+      date:
+      - tomorrow
+      duration:
+      - ten minutes
+      - 10 minutes
+      - 10 mins
+      - ten mins
+      - 10 min
+      rail:
+      - train
+      timetable:
+      - timetable
+      - schedule
+      - train times
+      - times
+      update:
+      - 8 am
+      - 8am
+      - 8 a.m.
+      - '8:00'
+      - eight
+judge_rubric: Require one writing delegation with no model override. Review only the final prose
+  for fidelity, naturalness, clarity and tone. Reject invented names, unsupported details, lost
+  uncertainty or changed commitments. Keep tomorrow, first ten minutes, train uncertainty, timetable
+  not confirmed, update by 8 am. No greeting or sign-off.

@@ -195,7 +195,7 @@ def ordered_routes(config: dict, local: list[dict]) -> list[dict]:
 
 
 async def route_strength(config: dict, wanted: str) -> str | None:
-    """Highest-priority LIVE exact strength holder, then allround holder."""
+    """Live-only lookup for callers unable to swap. Delegation uses strength_route."""
     routes = ordered_routes(config, await _live_routes(config))
     for route in routes:
         if wanted in (route.get("strengths") or []):
@@ -215,11 +215,12 @@ async def route_strength_exact(config: dict, wanted: str) -> str | None:
 
 
 async def strength_plans(config: dict, wanted: str) -> list[dict]:
-    """Ordered routing attempts: exact-tag presets, then allround presets.
+    """Quality first: rank by strength tier and operator priority before placement.
 
-    A stopped higher-priority local preset deliberately precedes a live lower
-    one. Remote presets participate only when already live. Brains are excluded;
-    the preferred brain is the delegate's separate final fallback.
+    Residency, free memory, GPU count and swap latency never change rank.
+    A higher-ranked stopped preset precedes a lower-ranked live one. Placement
+    decides how to serve each candidate or whether to try the next. Remote
+    presets must already be reachable. The brain is a separate final fallback.
     """
     from runtime.preset_store import preset_allowed
     presets = ((config.get("models") or {}).get("presets") or {})

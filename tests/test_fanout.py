@@ -380,3 +380,55 @@ def test_swarm_fanout_defaults_to_tool_free_workers(monkeypatch):
         {"tasks": ["q1"], "strength": "swarm", "tools": ["fs.read"]}, ctx))
     assert r2.status == "ok"
     assert seen_tools == [["fs.read"]]
+
+
+def test_fanout_tries_higher_ranked_cold_worker_before_live_peer(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from runtime.tool_base import ToolResult
+    from tools.agent.fanout import _resolve_strength_targets
+    from tools.model import catalog
+
+    cold = {"alias": "local-best", "strengths": ["research"]}
+    live = {"alias": "local-other", "strengths": ["research"]}
+    ctx = ToolContext(request_id="r", budget=None, is_admin=True,
+                      config={"models": {"presets": {"best": cold, "other": live}}})
+    monkeypatch.setattr(catalog, "_live_routes", AsyncMock(return_value=[dict(live, preset="other")]))
+    fit = AsyncMock(return_value=[])
+    monkeypatch.setattr(catalog, "plan_eviction", fit)
+    boot = AsyncMock(return_value=ToolResult(status="ok", result={}))
+    monkeypatch.setattr(catalog.ModelUse, "execute", boot)
+    result = asyncio.run(_resolve_strength_targets(ctx, "research"))
+    assert result == ([("local-best", "best")], ["best"], None)
+    fit.assert_awaited_once_with(ctx, cold, include_brain=True)
+    boot.assert_awaited_once_with({"preset": "best", "swap": False}, ctx)
+    fit.return_value = [{"slot": "brain"}]
+    result = asyncio.run(_resolve_strength_targets(ctx, "research"))
+    assert result == ([("local-other", "other")], [], None)
+    assert boot.await_count == 1
+
+
+def test_swarm_scales_preferred_preset_before_reusing_lower_ranked_model(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tools.agent.fanout import _resolve_strength_targets
+    from tools.model import catalog
+
+    cfg = {"models": {"presets": {name: {"alias": "local-swarm", "strengths": ["swarm"]}
+                                  for name in ("best", "old")}}}
+    ctx = ToolContext(request_id="r", budget=None, is_admin=True, config=cfg)
+    old = {"preset": "old", "alias": "local-swarm", "strengths": ["swarm"]}
+    monkeypatch.setattr(catalog, "_live_routes", AsyncMock(return_value=[old]))
+
+    async def replicas(config, name):
+        return [{"idx": 0, "target": "old-worker"}] if name == "old" else []
+
+    monkeypatch.setattr(catalog, "live_swarm_replicas", replicas)
+    plan = AsyncMock(return_value=[{"preset": "best"}])
+    monkeypatch.setattr(catalog, "plan_swarm_placements", plan)
+    launch = AsyncMock(return_value={"preset": "best", "target": "best-worker", "port": 8103})
+    monkeypatch.setattr(catalog, "launch_swarm_replica", launch)
+    targets, started, err = asyncio.run(_resolve_strength_targets(ctx, "swarm", 3))
+    assert targets == [("best-worker", "best")] and started and not err
+    plan.return_value = []
+    assert asyncio.run(_resolve_strength_targets(ctx, "swarm", 3)) == ([("old-worker", "old")], [], None)

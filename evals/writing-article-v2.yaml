@@ -1,0 +1,48 @@
+id: writing-article-v2
+name: Explain a technical change in plain prose
+tags:
+- writing
+- delegation-probe
+- opt-in
+driver: scripted
+requires_tools:
+- specialist.delegate
+turns:
+- user: 'Use specialist.delegate exactly once with strength=''writing'' and no model override. Pass
+    this brief verbatim to the specialist. Return the specialist''s actual prose unchanged, omitting
+    its work report. No commentary, labels or file delivery. Brief:
+
+    Write a short article of 75 to 105 words for a neighborhood newsletter. The library now saves
+    unfinished catalogue searches on the current device for 24 hours. A Clear button removes them
+    immediately. The searches are never synced between devices. Explain why this helps and give
+    one useful tip for a shared computer. No invented claims, headline or bullets.'
+expect:
+  must_use_tools:
+  - specialist.delegate
+  max_iterations: 12
+  prose:
+    min_words: 75
+    max_words: 105
+    facts:
+      retention:
+      - 24 hours
+      - 24 hrs
+      - one day
+      - a day
+      - twenty-four hours
+      button:
+      - clear
+      device:
+      - device
+      - computer
+      - browser
+      sharing:
+      - shared
+      - share
+      - public
+      - other people
+      - someone else
+judge_rubric: Require one writing delegation with no model override. Review only the final prose
+  for fidelity, naturalness, clarity and tone. Reject invented names, unsupported details, lost
+  uncertainty or changed commitments. Require 75–105 words, local device only, 24 hours, immediate
+  Clear, no syncing, practical shared-computer tip.

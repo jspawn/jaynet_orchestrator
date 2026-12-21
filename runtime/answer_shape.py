@@ -19,7 +19,7 @@ _AMBIGUOUS = re.compile(
     r"\b(?:if|unless|when|except|otherwise|and explain|or|instead|at least|at most|up to|between|not)\b")
 _LENGTH = re.compile(
     _DIRECT + r"(?:(?:the |your )?(?:final )?(?:answer|result|code) (?:in|as) )?"
-    r"(?:a |an |the )?(?:string of )?(?:exactly )?(" + _N + r")[ -](characters?|letters?|digits?|words?|lines?)"
+    r"(?:a |an |the )?(?:string of )?(?:exactly )?(" + _N + r")[ -](?:plain (?=lines?\b))?(characters?|letters?|digits?|words?|lines?)"
     r"(?: (?:code|string|answer|identifier|id|token|name|summary|response))?(?: only)?")
 _COUNT = re.compile(
     _DIRECT + r"(?:a )?(?:(?:comma[ -]separated )?list of )?(?:exactly )?(" + _N + r") "
@@ -35,6 +35,11 @@ _BARE = re.compile(
     r"^(?:(?:answer|respond|reply)(?: with)?|return|give(?: me)?|output|provide) "
     r"(?:(?:only|just) (?:with )?.+|.{1,100} (?:only|alone))$|"
     r"^(?:the |final )?answer only$")
+# Match the requested artifact, avoiding scalar requests such as "email address".
+_PROSE_ONLY = re.compile(
+    _DIRECT + r"(?:(?:a|an|the|your) )?(?:(?:final|revised|rewritten|edited|finished) )?"
+    r"(?:prose|e-?mail(?: body)?|letter body|message|reply|story|article|revision|rewrite|draft)"
+    r"(?: only| alone)?")
 _PAIR = re.compile(r"[^,]+ and [^,]+,? separated by (?:a )?commas?$")
 _WRAPPER = re.compile(
     r"^(?:#{1,6}\s|```|(?:the )?(?:final )?(?:answer|result|value)(?: is\b|\s*:)|"
@@ -67,6 +72,7 @@ class AnswerShape:
     order: str = ""
     answer_only: bool = False
     numeric_only: bool = False
+    prose_only: bool = False
 
     @classmethod
     def parse(cls, lines: list[str]) -> AnswerShape:
@@ -111,6 +117,7 @@ class AnswerShape:
             sep = ""
         return cls(width, unit, bare_hex, count, sep, next(iter(orders), ""),
                    answer_only=bool(strict),
+                   prose_only=any(_PROSE_ONLY.fullmatch(line) for line in strict),
                    numeric_only=any(_NUMBER_ONLY.fullmatch(line) for line in strict))
 
     def labels(self) -> list[str]:
@@ -151,10 +158,10 @@ class AnswerShape:
         """Check raw text only for explicit answer-only instructions."""
         if self.numeric_only and not words and not _NUMERIC.fullmatch(raw):
             return "Return just the number without a label or explanation."
-        multiline = self.unit == "line" or self.separator == "\n" or (
+        multiline = self.prose_only or self.unit == "line" or self.separator == "\n" or (
             self.count and not self.separator)
         if (_WRAPPER.search(raw) or (not multiline and "\n" in raw)
-                or re.search(r"(?i)\s(?:because|as explained above)\s", raw)):
+                or (not self.prose_only and re.search(r"(?i)\s(?:because|as explained above)\s", raw))):
             return "Return only the requested value without Markdown, labels or explanations."
         return ""
 

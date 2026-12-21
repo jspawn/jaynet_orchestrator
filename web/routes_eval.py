@@ -395,11 +395,12 @@ def register(app, s):
         store = _store()
         try:
             latest = store.latest_by_test()
-            disabled = store.disabled_cases()
+            catalog = load_cases()
+            disabled = store.disabled_cases({c.id for c in catalog if "opt-in" in c.tags})
         finally:
             store.close()
         out = []
-        for c in load_cases():
+        for c in catalog:
             row = {"id": c.id, "name": c.name, "tags": c.tags,
                    "driver": c.driver, "origin": c.origin,
                    "enabled": c.id not in disabled}
@@ -820,16 +821,17 @@ def register(app, s):
             return cases
         store = _store()
         try:
-            disabled = store.disabled_cases()
+            catalog = load_cases()
+            disabled = store.disabled_cases({c.id for c in catalog if "opt-in" in c.tags})
         finally:
             store.close()
         if all_:
-            cases = [c for c in load_cases() if c.id not in disabled]
+            cases = [c for c in catalog if c.id not in disabled]
             if not cases:
                 raise HTTPException(status_code=404,
                                     detail="no enabled eval cases to run")
             return cases
-        cases = [c for c in load_cases()
+        cases = [c for c in catalog
                  if tag in c.tags and c.id not in disabled]
         if not cases:
             raise HTTPException(status_code=404,

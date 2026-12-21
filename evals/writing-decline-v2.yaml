@@ -1,0 +1,41 @@
+id: writing-decline-v2
+name: Decline an invitation tactfully
+tags:
+- writing
+- delegation-probe
+- opt-in
+driver: scripted
+requires_tools:
+- specialist.delegate
+turns:
+- user: 'Use specialist.delegate exactly once with strength=''writing'' and no model override. Pass
+    this brief verbatim to the specialist. Return the specialist''s actual prose unchanged, omitting
+    its work report. No commentary, labels or file delivery. Brief:
+
+    Write a warm reply to Sam declining a Saturday gallery opening because I am caring for my dad.
+    Sam is a close friend. Ask to see the paintings another day without committing to a date. Avoid
+    stock apologies and invented details. Give only the reply.'
+expect:
+  must_use_tools:
+  - specialist.delegate
+  max_iterations: 12
+  prose:
+    unsigned: true
+    facts:
+      day:
+      - Saturday
+      care:
+      - dad
+      - father
+      paintings:
+      - paintings
+      - artwork
+      - work
+      - art
+    forbidden:
+    - Saturday night
+    - Saturday evening
+judge_rubric: Require one writing delegation with no model override. Review only the final prose
+  for fidelity, naturalness, clarity and tone. Reject invented names, unsupported details, lost
+  uncertainty or changed commitments. Must decline Saturday, mention care for Dad, ask to see the
+  paintings and avoid making a firm plan.

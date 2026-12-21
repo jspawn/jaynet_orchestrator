@@ -74,11 +74,18 @@ sharing `local-orchestrator` never inherit each other's lessons.
 
 ## Routing priority and fallback
 
+[Quality comes first](architecture.md#quality-first-routing). Put your preferred
+model above other holders of the same strength even when it needs every GPU.
+For example, if the best coding preset is stopped and a lower-ranked coder is
+already running, `specialist.delegate` tries the preferred coder first.
+A successful swap leaves catalog order and boot assignments intact.
+
 Admin → Models → Presets is one drag/drop priority list (top = 1) containing
 both **local presets** (including adopted LAN servers) and **cloud models**
 (tagged with strengths in Admin → Models → Cloud). A strength request tries
-exact-tag holders in list order, then `allround` holders, and finally the first
-non-archived `local-orchestrator` preset as the local fallback. In **Local
+exact-tag holders in list order, then `allround` holders. Sequential
+delegation falls back to the eligible assigned brain, or the first eligible
+`local-orchestrator` preset when that assignment is unavailable. In **Local
 only** chats (the default), cloud rows are skipped cleanly; in **All models**
 chats, enabled cloud models with their API key set participate in exact priority
 order (and if an auto-routed cloud specialist is declined or unavailable,

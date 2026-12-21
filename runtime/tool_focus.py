@@ -28,7 +28,8 @@ def guidance(schemas, registry, guard):
     return ("Before the first call, check what the function and its parameters actually support. "
             "A URL parameter for one service does not grant access to other APIs. "
             "If no function applies, explain the gap without a trial call. Otherwise use a "
-            "supplied or documented endpoint. Preserve exact names, addresses, values and units "
+            "supplied or documented endpoint. Copy each explicit field literally. Do not expand "
+            "an address with inferred city or country details. Preserve names, codes and units "
             "unless the schema requires conversion. Avoid retrying successful calls with guesses.")
 
 
@@ -131,6 +132,14 @@ def emphasize_fields(schemas, config):
         flags = [k for k, v in props.items() if isinstance(v, dict) and v.get("type") == "boolean"]
         if flags:
             notes.append("Use unquoted JSON true or false for " + ", ".join(flags) + ".")
+        literal = [k for k in props if k.lower() in {"loc", "location", "address", "destination",
+                                                     "pickup_address", "origin"}]
+        if literal and not _city_region(props):
+            notes.append("Copy " + ", ".join(literal) + " exactly as supplied, including "
+                         "abbreviations. Only convert when required by this schema.")
+        if any(isinstance(v, dict) and v.get("properties") for v in props.values()):
+            notes.append("Check required nested fields. Keep structured values in their own "
+                         "fields even when also mentioned in a free-text note.")
         if not notes:
             out.append(schema)
             continue

@@ -126,10 +126,17 @@ class TodoList:
                 _rollback()
                 return err
         action = str(payload.get("action") or "").strip().lower()
-        if not action:
+        if (action == "update" and not self.items and self.requirements
+                and set(payload) == {"action", "note"} and str(payload["note"] or "").strip()):
+            return {"status": "ok", "items": [], "requirements": list(self.requirements),
+                    "note": "Progress noted. Requirements remain open. Use verify with "
+                            "requirement=<text> to verify one."}
+        if not action or action == "requirements":
             if "requirements" in payload:    # requirements-only update
                 return {"status": "ok", "items": self.snapshot(),
                         "requirements": list(self.requirements)}
+            if action:
+                return _err("Pass requirements as a list of strings.")
             return _err("unknown action '' — use set, update, add, "
                         "remove, clear or verify")
         due: list[dict] = []

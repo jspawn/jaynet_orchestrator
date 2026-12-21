@@ -347,3 +347,90 @@ async def test_worker_prompt_pinned_part_is_read_only(web_app, web_client,
         r = await c.put("/api/admin/worker-prompts/coding",
                         json={"content": "nope"})
         assert r.status_code == 409
+
+
+def test_writer_delivers_prose_without_coding_contract(monkeypatch, tmp_path):
+    _patch_slots(monkeypatch)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "AGENTS.md").write_text("Repo-only instructions")
+    cfg = {**CFG, "agent": {"worker_prompt": True,
+                            "verify_delegate_authored_check": True,
+                            "verify_delegate_review": False}}
+    seen = {}
+
+    async def writer(task, **kwargs):
+        seen.update(kwargs, task=task)
+        return {"status": "ok", "answer": "Dear Sam,", "run_id": "s", "budget": {}}
+
+    ctx = _delegate_ctx(writer, cfg)
+    ctx.work_root = str(tmp_path)
+    task = "Rewrite this email about the test plan."
+    r = run(SpecialistDelegate().execute({"task": task, "strength": "writing"}, ctx))
+    assert r.status == "ok"
+    assert seen["task"] == task
+    assert seen["tools"] == ["fs.read", "fs.list"]
+    assert seen["verify"] is None
+    assert "Writing specialist" in seen["base_system"]
+    assert "Final report" not in seen["base_system"]
+    assert not r.result.get("verify_hint")
+    assert r.result["verified"] is None
+    assert r.result["answer"] == "Dear Sam,"
+    assert not seen.get("sampling", {}).get("temperature")
+
+
+def test_writer_respects_pinned_base_and_explicit_verify(monkeypatch, tmp_path):
+    _patch_slots(monkeypatch)
+    custom = tmp_path / "base.md"
+    custom.write_text("Custom house style")
+    cfg = {**CFG, "agent": {"worker_prompt": True,
+                            "worker_prompts": {"base": str(custom)},
+                            "verify_delegate_review": False}}
+    seen = {}
+    r = run(SpecialistDelegate().execute(
+        {"task": "Polish the brief.", "strength": "writing", "verify": "check-copy"},
+        _delegate_ctx(_recording_spawn(seen), cfg)))
+    assert r.status == "ok" and seen["verify"] == "check-copy"
+    assert "Writing specialist" in seen["base_system"]
+    assert "Custom house style" in seen["base_system"]
+
+
+def test_writing_family_prior_and_tool_ceiling():
+    from tools.model.priors import suggest_strengths
+    from tools.specialist.delegate import _expandable_tools_for
+
+    assert suggest_strengths("bartowski/HemmingwayAI_Hemmingway-1.5-GGUF") == ["writing"]
+    assert set(_expandable_tools_for("writing")) == {"fs.read", "fs.list"}
+
+
+@pytest.mark.parametrize("strength", ["creative", "research", "reasoning", "swarm"])
+def test_direct_workers_do_not_get_implementation_checks(monkeypatch, tmp_path, strength):
+    from tools.specialist.delegate import _expandable_tools_for
+
+    _patch_slots(monkeypatch)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    cfg = {**CFG, "agent": {"worker_prompt": True,
+                            "verify_delegate_authored_check": True,
+                            "verify_delegate_review": False}}
+    seen = {}
+    ctx = _delegate_ctx(_recording_spawn(seen), cfg)
+    ctx.work_root = str(tmp_path)
+    result = run(SpecialistDelegate().execute({"task": "Review the test plan.", "strength": strength}, ctx))
+    assert result.status == "ok", result.error
+    assert seen["tools"] == _expandable_tools_for(strength) == worker_prompt.DIRECT_TOOLS[strength]
+    assert strength in seen["base_system"].lower()
+    assert "Final report" not in seen["base_system"]
+    assert not seen["verify"] and not result.result.get("verify_hint")
+    assert "web.fetch" in worker_prompt.DIRECT_TOOLS["research"]
+    assert not worker_prompt.DIRECT_TOOLS["swarm"]
+
+
+def test_spawn_preserves_explicit_tools_for_direct_workers():
+    from tools.agent.spawn import AgentSpawn
+
+    for extra, expected in [({}, []), ({"tools": ["fs.read"]}, ["fs.read"])]:
+        seen = {}
+        ctx = _delegate_ctx(_recording_spawn(seen), {**CFG, "agent": {"worker_prompt": True}})
+        result = run(AgentSpawn().execute({"model": "local-orchestrator", "task": "Extract an ID",
+                                           "strength": "swarm", **extra}, ctx))
+        assert result.status == "ok", result.error
+        assert seen["tools"] == expected and "Swarm worker" in seen["base_system"]

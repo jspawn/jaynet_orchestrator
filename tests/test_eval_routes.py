@@ -1819,3 +1819,21 @@ async def test_public_research_launch_auto_and_verified(evalapp, web_client, mon
         path.write_text(yaml.safe_dump({**data, "name": "modified"}))
         r = await c.post("/api/admin/evals/run", json={"id": "bc-0001", "public_research": True})
         assert r.status_code == 400 and len(started) == 8
+
+
+@pytest.mark.asyncio
+async def test_opt_in_cases_wait_for_explicit_selection(evalapp, web_client):
+    app, _, builtin = evalapp
+    (builtin / "smoke-case.yaml").write_text(CASE_YAML.replace("[smoke]", "[smoke, opt-in]"))
+    async with web_client(app) as client:
+        async def enabled():
+            data = (await client.get("/api/admin/evals")).json()
+            return next(c["enabled"] for c in data["cases"] if c["id"] == "smoke-case")
+
+        assert not await enabled()
+        result = await client.post("/api/admin/evals/run", json={"tag": "smoke"})
+        assert result.status_code == 404
+        for flag in (True, False):
+            response = await client.put("/api/admin/evals/smoke-case/enabled", json={"enabled": flag})
+            assert response.status_code == 200
+            assert await enabled() is flag

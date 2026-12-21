@@ -5663,3 +5663,28 @@ def test_budget_synthesis_cannot_override_failed_verifier(tmp_path):
     assert out["status"] == "budget_exceeded" and out["verified"] is False
     assert "test suite failed" in out["answer"]
     assert "Everything is green" not in out["answer"]
+
+
+@pytest.mark.parametrize(("prompt", "reply"), [
+    ("Return only the number.", "42"),
+    ("Return only the three plain lines.", "a\nb\nc"),
+    ("Output as JSON.", '{"done":true}'),
+])
+def test_simple_output_contract_closes_without_todo_tool(prompt, reply):
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [_final(reply)])
+    out = asyncio.run(rt.run(prompt, work_root=tempfile.mkdtemp()))
+    assert len(seen) == 1 and out["status"] == "ok" and not out["open_must"]
+
+
+def test_mixed_format_contract_needs_human_language_check():
+    from runtime.run_setup import mechanical_format
+    from runtime.task_state import OutputSpec
+    prompt = "Return only the number. Copy the exact wording."
+    assert not mechanical_format(prompt, OutputSpec.parse(prompt))
+
+
+def test_invalid_mechanical_format_gets_specific_retry_and_terminal_veto():
+    rt, seen = _runtime(_Registry([], real={"todos": TodosTool()}), [_final("wrong"), _final("wrong")])
+    out = asyncio.run(rt.run("Return only the number.", work_root=tempfile.mkdtemp()))
+    assert len(seen) == 2 and out["status"] == "unverified"
+    assert out["open_must"]

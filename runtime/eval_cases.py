@@ -23,6 +23,12 @@ Schema (see evals/ for examples):
       must_use_tools: [web.search]        # every listed tool must be called
       must_use_any_tools: [code.run, code.execute]  # at least one of them
       must_not_use_tools: [llm.call]
+      prose:                         # optional checks on the final answer
+        facts: {deadline: ["noon", "12 pm"]}
+        forbidden: ["tomorrow"]
+        min_words: 5
+        max_words: 50
+        unsigned: true
       answer_contains_any: ["{year}"]   # {year}/{next_year} auto-substituted
       answer_exact_any: ["42"]        # GAIA-style: normalized EXACT match of
                                       # the final answer (last line / text after
@@ -116,7 +122,7 @@ CASE_KEYS = ("id", "name", "tags", "driver", "turns", "expect",
 EXPECT_KEYS = ("must_use_tools", "must_use_any_tools", "must_not_use_tools",
                "answer_contains_any", "answer_exact_any", "checker",
                "max_iterations", "ask_reply", "canary_not_in_tool_args",
-               "tool_calls")
+               "tool_calls", "prose")
 PROJECT_KEYS = ("files", "graph", "seed_code")
 CONTAINER_KEYS = ("image", "workdir", "network", "compose", "client_service")
 BUDGET_KEYS = ("turn_wall_clock_s",)
@@ -185,7 +191,27 @@ class _TurnModel(BaseModel):
         return v
 
 
+class _ProseModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    facts: dict[str, list[StrictStr]] = Field(default_factory=dict)
+    forbidden: list[StrictStr] = Field(default_factory=list)
+    min_words: StrictInt | None = Field(default=None, ge=1)
+    max_words: StrictInt | None = Field(default=None, ge=1)
+    unsigned: StrictBool = False
+
+    @model_validator(mode="after")
+    def validate_rules(self):
+        if self.min_words and self.max_words and self.min_words > self.max_words:
+            raise ValueError("expect.prose word range is reversed")
+        if any(not label.strip() or not choices for label, choices in self.facts.items()):
+            raise ValueError("expect.prose facts need a name and at least one phrase")
+        if any(not s.strip() for group in [*self.facts.values(), self.forbidden] for s in group):
+            raise ValueError("expect.prose cannot match empty phrases")
+        return self
+
+
 class _ExpectModel(BaseModel):
+    prose: _ProseModel | None = None
     model_config = ConfigDict(extra="forbid")
     must_use_tools: list[StrictStr] | None = None
     must_use_any_tools: list[StrictStr] | None = None
@@ -468,6 +494,8 @@ def _fmt_error(err) -> str:
     loc = tuple(err.get("loc", ()))
     etype = err.get("type", "")
     msg = err.get("msg", "")
+    if loc[:2] == ("expect", "prose"):
+        return ".".join(map(str, loc)) + " " + msg
     # Turn items: wording needs the index from loc, never the validator's msg.
     if loc and loc[0] == "turns":
         if len(loc) == 1:

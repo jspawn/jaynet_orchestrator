@@ -313,3 +313,18 @@ def test_ladder_advice_is_bounded_and_optional():
     t.strategy_sent = True
     assert not t.ladder_advice()
     assert not TaskState(enabled=False, observed=6).ladder_advice()
+
+
+def test_prose_only_preserves_paragraphs_and_plain_line_count():
+    for prompt in ("Give only the email body.", "Return only the reply.",
+                   "Return only the revised prose."):
+        spec = OutputSpec.parse(prompt)
+        assert not spec.violation("Dear Sam,\n\nI can't come because I'm away.\n\nFran")
+        assert spec.violation("Final answer: Dear Sam,")
+    lines = OutputSpec.parse("Return only the three plain lines.")
+    assert not lines.violation("Rails hum\nA lantern swings\nI dream")
+    assert lines.violation("Rails hum\nA lantern swings")
+    assert OutputSpec.parse("Return only the number.").violation("42\n43")
+    assert OutputSpec.parse("Reply with only the value.").violation("42\nplus more")
+    assert OutputSpec.parse("Return only the email address.").violation("a@b.test\nextra")
+    assert OutputSpec.parse("Return only the letter.").violation("A\nB")

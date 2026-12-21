@@ -1555,6 +1555,9 @@ def check_expectations(case: EvalCase, turns: list[dict],
     a rubric can never be satisfied by a tool the run never exposed."""
     failures: list[str] = []
     exp = case.expect or {}
+    if exp.get("prose") is not None:
+        from runtime.eval_prose import prose_failures
+        failures.extend(prose_failures(exp["prose"], (turns[-1].get("answer") if turns else "") or ""))
     called = _called_tools(turns)
     for name in exp.get("must_use_tools") or []:
         if name not in called:
@@ -1678,7 +1681,11 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
     harness exclusions as prompt problems)."""
     lines = [f"SCENARIO: {case.name} (id {case.id}, driver {case.driver})",
              f"RUBRIC: {case.judge_rubric}"]
-    if check_failures:
+    if (case.expect or {}).get("prose") is not None:
+        lines.append("Assess voice, readability and tone separately from fidelity. Compare "
+                     "names, dates, uncertainty, requests and commitments against the brief. "
+                     "Identify any invented details. A fluent answer can still be unfaithful.")
+    elif check_failures:
         lines.append("DETERMINISTIC CHECK FAILURES:\n- " + "\n- ".join(check_failures))
     else:
         lines.append("DETERMINISTIC CHECKS: all passed")
@@ -2729,6 +2736,9 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     if ctx.integrity.exposed or infra_error:
         status, passed = "invalid", False
         judged["score"] = None
+    if (case.expect or {}).get("prose") is not None:
+        checks = "; ".join(check_failures)[:600] or "passed"
+        judged["notes"] = f"Checks: {checks} | Judge: {judged['notes'] or ''}"
     judged["notes"] = ctx.integrity.summary() + str(judged["notes"] or "")
     experiment = (variant or {}).get("experiment_overlay") or {}
     prov = _provenance(runtime.config or {}, experiment=experiment,

@@ -5,6 +5,26 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.72.0 — 2026-12-21
+
+- **Quality-first routing.** Coding gates and routing hints recognize stopped
+  specialists. Catalog priority takes precedence over residency within each
+  strength tier. Sequential delegation can temporarily use the brain's hardware.
+  Fan-out tries the best feasible worker without evicting the brain and scales
+  replicas of the selected swarm preset.
+- **Worker profiles.** Use `writing` for finished prose and `creative` for
+  brainstorming. Writing, creative, research, reasoning and swarm workers
+  have focused prompts and tools. Explicit verification remains available.
+  Review existing writing presets and assign the new tag where appropriate.
+- **Tool calls and requirements.** Validate nested arguments before dispatch,
+  preserve supplied values and accept requirements-only todo updates. The
+  harness can close simple format requirements after final validation.
+- **Writing evaluations.** Five opt-in cases combine final-answer checks with
+  independent judging. Use `scripts/eval_writing.py` for blind paired review
+  of saved results. See [Admin](docs/admin.md#comparing-writing-workers).
+- **Reference presets.** Added Voltron 1.4 Mini and Qwen3-Reranker-4B Q8_0
+  configurations. Existing installations retain their catalog and boot slots.
+
 ## 1.71.5 — 2026-12-19
 
 - **Verification.** A failed run check overrides an earlier specialist success.

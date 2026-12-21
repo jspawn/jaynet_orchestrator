@@ -1,0 +1,40 @@
+id: writing-voice-v2
+name: Preserve a distinctive voice
+tags:
+- writing
+- delegation-probe
+- opt-in
+driver: scripted
+requires_tools:
+- specialist.delegate
+turns:
+- user: 'Use specialist.delegate exactly once with strength=''writing'' and no model override. Pass
+    this brief verbatim to the specialist. Return the specialist''s actual prose unchanged, omitting
+    its work report. No commentary, labels or file delivery. Brief:
+
+    Tighten this first-person note while keeping its dry humor, both concrete images and its understated
+    ending. No new facts. Return just the revision. "I had grand plans for the balcony. A tomato
+    empire, mostly. There are, as of this morning, two tomatoes. One has a bite out of it. The snail,
+    I imagine, is pleased with the harvest. I am coming round."'
+expect:
+  must_use_tools:
+  - specialist.delegate
+  max_iterations: 12
+  prose:
+    max_words: 38
+    facts:
+      empire:
+      - tomato empire
+      harvest:
+      - two tomatoes
+      - two
+      - '2'
+      snail:
+      - snail
+      bite:
+      - bite
+      - bitten
+judge_rubric: Require one writing delegation with no model override. Review only the final prose
+  for fidelity, naturalness, clarity and tone. Reject invented names, unsupported details, lost
+  uncertainty or changed commitments. Preserve the tomato empire, two tomatoes, bite, snail and
+  understated narrator. Reward specificity and restraint.

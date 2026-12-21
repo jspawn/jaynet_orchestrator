@@ -616,3 +616,15 @@ def test_initial_batch_update_preserves_identity_and_atomic_rollback():
         {"title": "Scan", "status": "done"}, {"title": "Write", "status": "pending"},
     ]})
     assert again["status"] == "ok" and not again.get("checks_due")
+
+
+def test_requirements_action_and_progress_note_leave_proof_intact():
+    tl = TodoList()
+    req = "[must] tests pass"
+    assert tl.apply({"action": "requirements", "requirements": [req + " | check: pytest"]})["status"] == "ok"
+    assert tl.apply({"action": "update", "note": "verified"})["status"] == "ok"
+    assert req in tl.open_must()
+    assert tl.apply({"action": "verify", "requirement": req})["checks_due"][0]["check"] == "pytest"
+    assert tl.apply({"action": "requirements"})["status"] == "error"
+    assert tl.apply({"action": "requirements", "requirements": "bad"})["status"] == "error"
+    assert tl.requirements == [req]

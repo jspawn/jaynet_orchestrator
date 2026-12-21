@@ -1,0 +1,53 @@
+id: writing-email-v2
+name: Rewrite an internal email
+tags:
+- writing
+- delegation-probe
+- opt-in
+driver: scripted
+requires_tools:
+- specialist.delegate
+turns:
+- user: 'Use specialist.delegate exactly once with strength=''writing'' and no model override. Pass
+    this brief verbatim to the specialist. Return the specialist''s actual prose unchanged, omitting
+    its work report. No commentary, labels or file delivery. Brief:
+
+    Rewrite this corporate announcement as a short, friendly email from a colleague. Keep every
+    logistical detail and invent nothing. Give only the email body. "Please be advised that on Thursday
+    the lifts will be out of service from 09:00 to 11:00. Should you require step-free access, please
+    contact Noor by Wednesday at noon to arrange entry via the courtyard."'
+expect:
+  must_use_tools:
+  - specialist.delegate
+  max_iterations: 12
+  prose:
+    unsigned: true
+    facts:
+      recipient:
+      - Noor
+      day:
+      - Thursday
+      deadline:
+      - Wednesday
+      deadline time:
+      - noon
+      - 12 pm
+      - '12:00'
+      - midday
+      entry:
+      - courtyard
+      start:
+      - 09:00
+      - '9:00'
+      - 9 am
+      - 9am
+      - '9'
+      end:
+      - '11:00'
+      - 11 am
+      - 11am
+      - '11'
+judge_rubric: Require one writing delegation with no model override. Review only the final prose
+  for fidelity, naturalness, clarity and tone. Reject invented names, unsupported details, lost
+  uncertainty or changed commitments. Keep Thursday 09:00–11:00, Noor, Wednesday noon and the courtyard
+  arrangement. Avoid corporate filler.

@@ -49,105 +49,57 @@ def _slots_per_replica(config: dict, preset_name: str) -> int:
 
 
 async def _resolve_swarm_targets(
-    ctx: ToolContext, plans: list[dict], n_tasks: int,
+    ctx: ToolContext, plan: dict, n_tasks: int,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Dynamically size and place swarm replicas for `n_tasks` based on live
-    free VRAM/RAM — never evicting the brain or any running model.
-
-    Works seamlessly with ONE multi-GPU swarm preset (spawning 1, 2, ... N
-    replicas dynamically on whichever GPUs have room) or multiple distinct
-    swarm presets.
-    """
+    """Scale replicas of one ranked preset without displacing the brain."""
     from tools.model.catalog import (
         launch_swarm_replica,
         live_swarm_replicas,
         plan_swarm_placements,
     )
-    presets = ((ctx.config.get("models") or {}).get("presets") or {})
-    exact_names: list[str] = []
-    for p in plans:
-        if p.get("mode") == "cloud" or p.get("allround") or p.get("brain"):
-            continue
-        pname = str(p.get("preset") or "")
-        if pname and pname not in exact_names:
-            exact_names.append(pname)
-    if not exact_names:
+    name = plan["preset"]
+    pcfg = ((ctx.config.get("models") or {}).get("presets") or {}).get(name) or {}
+    if (pcfg.get("remote_host") or "").strip():
         return [], []
-
-    # 1. Discover already-running replicas across all swarm presets.
-    live_by_preset: dict[str, list[dict]] = {}
-    probe_results = await asyncio.gather(
-        *(live_swarm_replicas(ctx.config, n) for n in exact_names))
-    live_targets: list[tuple[str, str]] = []
-    for pname, reps in zip(exact_names, probe_results, strict=True):
-        live_by_preset[pname] = reps
-        for r in reps:
-            live_targets.append((str(r["target"]), pname))
-
-    # 2. Compute how many replicas `n_tasks` actually needs.
-    slots = _slots_per_replica(ctx.config, exact_names[0])
+    reps = await live_swarm_replicas(ctx.config, name)
+    targets = [(str(r["target"]), name) for r in reps]
+    slots = _slots_per_replica(ctx.config, name)
     needed = max(1, math.ceil(n_tasks / max(1, slots)))
-    if len(live_targets) >= needed or not getattr(ctx, "is_admin", False):
-        return live_targets, []
-
-    # 3. Dynamically place and boot ONLY the deficit that fits in live VRAM/RAM.
-    deficit = needed - len(live_targets)
-    planned: list[tuple[dict, dict]] = []
-    for pname in exact_names:
-        if deficit <= 0:
-            break
-        pcfg = presets.get(pname) or {}
-        if not pcfg or (pcfg.get("remote_host") or "").strip():
-            continue
-        live_idx = {int(r["idx"]) for r in live_by_preset.get(pname, [])}
-        batch = await plan_swarm_placements(
-            ctx, pname, pcfg,
-            needed_replicas=len(live_idx) + deficit,
-            live_indices=live_idx)
-        for pl in batch:
-            planned.append((pl, pcfg))
-            deficit -= 1
-            if deficit <= 0:
-                break
-
-    if not planned:
-        return live_targets, []
-
+    if len(targets) >= needed or not pcfg or not getattr(ctx, "is_admin", False):
+        return targets, []
+    placements = await plan_swarm_placements(
+        ctx, name, pcfg, needed_replicas=needed,
+        live_indices={int(r["idx"]) for r in reps})
+    started = []
     booted = await asyncio.gather(
-        *(launch_swarm_replica(ctx, pl, pcfg) for pl, pcfg in planned))
-    started: list[str] = []
+        *(launch_swarm_replica(ctx, pl, pcfg) for pl in placements))
     for item in booted:
         if not item:
             continue
-        live_targets.append((str(item["target"]), str(item["preset"])))
+        targets.append((str(item["target"]), name))
         gpu_s = f"gpu{item['gpu']}" if item.get("gpu") else "cpu"
-        started.append(f"{item['preset']}@{gpu_s}:{item['port']}")
-    return live_targets, started
+        started.append(f"{name}@{gpu_s}:{item['port']}")
+    return targets, started
 
 
 async def _co_resident_boot_strength(
-    ctx: ToolContext, plans: list[dict],
+    ctx: ToolContext, plan: dict,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Auto-boot one stopped non-swarm preset ONLY when it fits alongside
-    running models (zero evictions — never touches the brain)."""
+    """Try one ranked candidate. Fan-out has no eviction/restore lifecycle."""
     if not getattr(ctx, "is_admin", False):
         return [], []
     from tools.model.catalog import ModelUse, plan_eviction
     presets = ((ctx.config.get("models") or {}).get("presets") or {})
-    for plan in plans:
-        if plan.get("mode") != "swap" or plan.get("allround") or plan.get("brain"):
-            continue
-        pname = str(plan.get("preset") or "")
-        pcfg = presets.get(pname) or {}
-        if not pcfg or (pcfg.get("remote_host") or "").strip():
-            continue
-        if await plan_eviction(ctx, pcfg, include_brain=False):
-            continue
-        res = await ModelUse().execute({"preset": pname, "swap": False}, ctx)
-        if res.status == "ok":
-            tgt = str(plan.get("target") or plan.get("alias") or "")
-            if tgt:
-                return [(tgt, pname)], [pname]
+    name = plan["preset"]
+    pcfg = presets.get(name) or {}
+    if not pcfg or (pcfg.get("remote_host") or "").strip():
+        return [], []
+    # Include the brain in the conflict *check* and refuse any eviction.
+    if await plan_eviction(ctx, pcfg, include_brain=True):
+        return [], []
+    res = await ModelUse().execute({"preset": name, "swap": False}, ctx)
+    if res.status == "ok":
+        return [(plan["target"], name)], [name]
     return [], []
 
 
@@ -168,34 +120,26 @@ async def _resolve_strength_targets(
         strength_plans,
     )
     plans = await strength_plans(ctx.config, strength)
-    # A top-ranked cloud worker can take the whole batch. Keep it out of
-    # local replica placement and GPU probes.
-    if plans and plans[0].get("mode") == "cloud":
-        first = plans[0]
-        return [(first["target"], first["preset"])], [], None
-    if strength == _SWARM_STRENGTH:
-        swarm_targets, started = await _resolve_swarm_targets(
-            ctx, plans, n_tasks)
-        if swarm_targets:
-            return swarm_targets, started, None
+    # Placement is a feasibility check within the quality order. Neither
+    # spare capacity nor an already-running lower tier buys priority.
+    for plan in plans:
+        mode = plan["mode"]
+        if strength == _SWARM_STRENGTH and mode in ("swap", "live") and not plan.get("allround"):
+            targets, started = await _resolve_swarm_targets(ctx, plan, n_tasks)
+            if targets:
+                return targets, started, None
+        if mode != "swap":
+            return [(plan["target"], plan["preset"])], [], None
+        if strength != _SWARM_STRENGTH and not plan.get("allround"):
+            targets, started = await _co_resident_boot_strength(ctx, plan)
+            if targets:
+                return targets, started, None
 
-    live_exact = [
-        p for p in plans
-        if p.get("mode") == "live" and not p.get("allround") and not p.get("brain")
-    ]
-    if not live_exact and strength != _SWARM_STRENGTH:
-        booted, started = await _co_resident_boot_strength(ctx, plans)
-        if booted:
-            return booted, started, None
-
-    model = await route_strength(ctx.config, strength)
-    plan = next((p for p in plans
-                 if p.get("mode") != "swap"
-                 and p.get("alias") == model), None)
-    if plan:
-        return [(str(plan["target"]), str(plan.get("preset") or ""))], [], None
-    if model:
-        return [(model, "")], [], None
+    if not plans:
+        # Legacy live-only routing extensions have no catalog identity.
+        model = await route_strength(ctx.config, strength)
+        if model:
+            return [(model, "")], [], None
     brain = preferred_brain(ctx.config)
     live = await live_slot(ctx.config, slot="brain")
     if (brain and live and live.get("preset") == brain["preset"]
@@ -268,7 +212,7 @@ class AgentFanout(Tool):
                                    "omit for fast tool-free reasoning/map workers "
                                    "(defaults to []); pass specific tools only "
                                    "when workers must read files or call APIs. "
-                                   "For non-swarm fan-outs, omit to inherit your "
+                                   "Other strengths use their defaults or inherit your "
                                    "tools.",
                 },
                 "model": {
@@ -285,8 +229,8 @@ class AgentFanout(Tool):
                     "type": "string",
                     "description": "Route all children by capability tag "
                                    "('coding', …) instead of an explicit "
-                                   "model — the harness picks the live "
-                                   "specialist carrying the tag. Ignored "
+                                   "model. Pick the first feasible preset in catalog "
+                                   "priority order without displacing the brain. Ignored "
                                    "when `model` is set.",
                 },
                 "budget": {
@@ -355,19 +299,15 @@ class AgentFanout(Tool):
 
         # Lean worker prompt when agent.worker_prompt is on and strength routing
         # targets specialized/swarm workers (keeps 1.7B swarm workers focused).
+        from runtime import worker_prompt
         worker_base = None
-        if strength and bool((ctx.config.get("agent") or {}).get(
-                "worker_prompt", False)):
-            from runtime import worker_prompt as _worker_prompt
-            worker_base = _worker_prompt.resolve(strength, ctx.config)
+        if strength and (ctx.config.get("agent") or {}).get("worker_prompt", False):
+            worker_base = worker_prompt.resolve(strength, ctx.config)
 
         base = (args.get("name") or "fanout").strip() or "fanout"
         child_tools = args.get("tools")
-        if child_tools is None and strength == _SWARM_STRENGTH:
-            # Small swarm workers (e.g. 1.7B sharing ctx across parallel slots)
-            # do fast map-reduce reasoning/extraction — omit the 122-tool
-            # schema dump (~32k tokens) unless the caller passes `tools=[...]`.
-            child_tools = []
+        if child_tools is None and strength in worker_prompt.DIRECT_TOOLS:
+            child_tools = list(worker_prompt.DIRECT_TOOLS[strength])
 
         per_budget = _fanout_per_child_budget(
             args.get("budget"), getattr(ctx, "budget", None), max(1, len(tasks)))

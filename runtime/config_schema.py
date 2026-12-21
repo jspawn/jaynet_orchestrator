@@ -98,6 +98,9 @@ class RoutingNudgeConfig(_Section):
         "unit test",
     ]
     strength_keywords: dict[str, list[str]] = {
+        "writing": ["draft an email", "draft a friendly email", "write an email",
+                    "rewrite this email", "write a letter", "rewrite in my voice",
+                    "write a story", "write a poem", "write a haiku"],
         "security": ["vulnerability", "vuln", "exploit", "pentest",
                      "pen test", "cve", "sql injection", "xss",
                      "privilege escalation", "malware", "forensic",
@@ -428,9 +431,8 @@ class ModelsConfig(_Section):
         "bugtrace": "bug tracing and root-cause analysis — stack traces, "
                     "error/log forensics, crash triage, regression hunts",
         "coding": "code synthesis, debugging, refactors, test fixing",
-        "creative": "creative and everyday writing — stories, poems, "
-                    "emails, letters, messages, speeches, tone-sensitive "
-                    "rewrites",
+        "creative": "brainstorming, imaginative concepts, story premises and alternative ideas",
+        "writing": "natural prose in the author’s voice, emails, letters, dialogue, stories, poems and tone-sensitive rewrites",
         "dom-analysis": "DOM and raw-HTML analysis — page structure, "
                         "selectors, markup-level evidence",
         "multi-step": "multi-step reasoning chains, puzzles, long "

@@ -78,11 +78,11 @@ bring in whichever specialist a task needs.
 - **`redcell-26b-osint`** — Gemma-4 26B-A4B MoE OSINT/CTI (+ BF16 mmproj).
   Strength: `osint`
 - **`helcyon-solara-2-14b`** — companion chat/roleplay (Q8_0).
-  Strength: `chatting`
+  Manual `local-chat` slot, no specialist tags.
 - **`orca-27b`** — security/pentest (OrcaSAQ-2-Cyber-27B).
   Strengths: `security`, `uncensored`
-- **`hemmingway-1-q6k`** — creative/everyday writing (:8093; CC BY-NC).
-  Strength: `creative`
+- **`hemmingway-1-q6k`** — Hemmingway 1.5 for everyday writing (CC BY-NC).
+  Strength: `writing`
 - **`gemma-4-31b-vision`** — GPU vision alternative for the vision slot
   (:8098, 32k ctx) when the CPU helper is too weak
 
@@ -95,7 +95,8 @@ refactors, test fixing), **research**, **reasoning**, **security**,
 **screenshot-vision** (UI screenshots, app windows, diagrams),
 **ocr-vision** / **ocr** (dense document/table/receipt OCR),
 **photo-vision** (photographs and real-world scenes), **swarm** (parallel
-fan-out subtasks via `agent.fanout`), **multi-step**, **creative**, **osint**
+fan-out subtasks via `agent.fanout`), **multi-step**, **writing** (finished prose and rewrites),
+**creative** (brainstorming and ideas), **osint**
 (source grading, attribution, geolocation, passive recon), **bugtrace**
 (stack traces, log forensics, crash triage), **visual-web** (UI/layout
 inspection), and **dom-analysis** (HTML/DOM structure inspection). `allround`

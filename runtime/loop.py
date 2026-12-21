@@ -2252,6 +2252,17 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             _anchor = _state_anchor
         return _anchor, _anchor_mode
 
+    @staticmethod
+    async def _close_format_requirement(rs, emit):
+        """Only the actual validated final answer can retire the generated seed."""
+        seed = rs.task.format_requirement
+        todos = rs.todo_list
+        if seed in todos.requirements and seed not in todos.req_checks and (rs.final_answer or "").strip():
+            todos.requirements.remove(seed)
+            await emit("todos", rs.budget.iterations, {
+                "items": todos.snapshot(), "requirements": list(todos.requirements),
+                "req_checks": {t: dict(c) for t, c in todos.req_checks.items()}})
+
     async def _finish_run(self, rs, *, run_id, emit, verify_spec,
                           ctx_tokens, run_tmp_obj, owner=None) -> dict:
         """Terminal bookkeeping + the result dict — runs on EVERY exit path
@@ -2265,6 +2276,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 rs.error_msg = issue
                 await emit("output_validation", rs.budget.iterations,
                            {"issue": issue, "retry": False})
+            elif rs.task.format_requirement:
+                await self._close_format_requirement(rs, emit)
         summary = rs.budget.summary()
         traj_str = _format_trajectory(rs.trajectory)
         # Open [must] items at the finish (requirements list + todos) — the
@@ -2336,7 +2349,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
         rs.delegate_ok: available means permitted by this run's allowlist,
         actually registered, AND routing somewhere stronger than the
-        default brain (configured coder alias or a live coding-strength
+        default brain (configured coder alias or a live or swappable coding-strength
         specialist — the rule specialist.delegate itself applies) — without
         a real route the gate stays silent, so single-model installs are
         never forced into pointless same-model child spawns.
@@ -2352,9 +2365,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 rs.delegate_ok = True
             else:
                 try:
-                    from tools.model.catalog import route_strength
-                    rs.delegate_ok = bool(await route_strength(config,
-                                                            "coding"))
+                    # Match specialist.delegate even when every GPU is occupied
+                    # by the brain. A cold specialist is still a valid route.
+                    from tools.model.catalog import strength_route
+                    rs.delegate_ok = bool(await strength_route(config, "coding"))
                 except Exception:
                     rs.delegate_ok = False
         delegate_available = ((rs.allowed is None
@@ -2491,6 +2505,11 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             if st.output_spec_gate:
                 spec_req = format_output_spec_requirement(user_message)
                 if spec_req:
+                    from .run_setup import mechanical_format
+                    if mechanical_format(user_message, rs.task.spec):
+                        spec_req = "[must] Output format (automatic validation): " + ", ".join(
+                            rs.task.spec.labels())
+                        rs.task.format_requirement = spec_req
                     # Concrete domain-neutral OK/NOT examples stay inline on
                     # the Turn-0 [must] requirement (length < MAX_REQ = 400).
                     rs.todo_list.ensure_requirement(spec_req)
@@ -3022,32 +3041,20 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         return missing
 
     async def _strength_route_note(self, tag: str, config: dict | None = None) -> str | None:
-        """Routing sentence for one strength tag: delegate live when a
-        specialist holding the tag is up, else a swap-in hint when a tagged
-        preset exists but isn't live. None when neither applies."""
-        config = config or self.config
+        """Recommend the same eligible route the swap-capable delegate will try."""
+        from tools.model.catalog import strength_route
         try:
-            from tools.model.catalog import route_strength, tagged_presets
+            plan = await strength_route(config or self.config, tag)
         except Exception:
             return None
-        try:
-            live = await route_strength(config, tag)
-        except Exception:
-            live = None
-        if live:
-            return (f"This smells like {tag} work — delegate with "
-                    f"strength=\"{tag}\" (`{live}` holds that tag live).")
-        try:
-            holders = [h for h in tagged_presets(config, tag)
-                       if tag in (h.get("strengths") or [])]
-        except Exception:
-            holders = []
-        if holders:
-            names = ", ".join(h["preset"] for h in holders[:3])
-            return (f"This smells like {tag} work — no model with that tag "
-                    f"is live; bring one in first with `model.use` "
-                    f"(swap=true): {names}.")
-        return None
+        if not plan:
+            return None
+        note = f'Use `specialist.delegate` with strength="{tag}".'
+        if tag == "writing":
+            note += " Pass the brief and source text."
+        if plan.get("mode") == "swap":
+            note += f" Delegation loads `{plan['preset']}` automatically and restores displaced models."
+        return note
 
     async def _routing_nudge(self, user_message: str,
                              config: dict | None = None) -> tuple[str | None, dict]:

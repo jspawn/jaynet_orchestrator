@@ -896,10 +896,12 @@ class EvalStore:
     # explicitly by id — deactivation is "stop running this in suites", not
     # "this case is broken".
 
-    def disabled_cases(self) -> set[str]:
+    def disabled_cases(self, opt_in: set[str] | None = None) -> set[str]:
+        """Explicit admin choices always override the opt-in tag."""
         with self._lock:
-            return {r["test_id"] for r in self._conn.execute(
-                "SELECT test_id FROM case_state WHERE enabled=0").fetchall()}
+            states = {r["test_id"]: r["enabled"] for r in self._conn.execute(
+                "SELECT test_id,enabled FROM case_state").fetchall()}
+        return {k for k, v in states.items() if not v} | ((opt_in or set()) - states.keys())
 
     def set_case_enabled(self, test_id: str, enabled: bool) -> None:
         with self._lock, self._conn:

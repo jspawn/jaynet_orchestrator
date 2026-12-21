@@ -123,7 +123,7 @@ def test_boolean_guidance_preserves_schema_and_grading_types():
 
 
 def test_boolean_dispatch_refuses_truthy_string_and_keeps_raw_attempt():
-    tool = _api()
+    tool = _stub("active", "Enable the service")
     tool.parameters["properties"]["active"] = {"type": "boolean"}
     rt, _ = _runtime(_Registry([], real={"lookup": tool}), [
         _tc("lookup", '{"active":"false"}'), _tc("lookup", '{"active":false}'), _final("Done.")])
@@ -137,3 +137,28 @@ def test_boolean_dispatch_refuses_truthy_string_and_keeps_raw_attempt():
     assert bad["args"] == {"active": "false"} and bad["status"] == "error"
     assert "unquoted JSON boolean" in bad["error"]
     assert good["args"]["active"] is False and good["status"] == "ok"
+
+
+def test_nested_argument_diagnostics_are_precise_and_preserve_input():
+    from runtime.argument_check import argument_issue
+    spec = {"type": "object", "properties": {
+        "rows": {"type": "array", "items": {"type": "object", "required": ["flag"],
+                 "properties": {"flag": {"type": "boolean"}, "count": {"type": "integer"},
+                                "unit": {"type": "string", "enum": ["cm", "mm"]}}}}}}
+    for row, key in [({}, "flag"), ({"flag": "false"}, "flag"),
+                     ({"flag": False, "count": True}, "count"),
+                     ({"flag": True, "unit": "m"}, "unit")]:
+        args = {"rows": [row]}
+        before = json.dumps(args)
+        assert "rows[0]." + key in argument_issue(spec, args)
+        assert json.dumps(args) == before
+    assert not argument_issue(spec, {"rows": [{"flag": False, "count": 0, "unit": "mm"}]})
+    assert not argument_issue({"properties": {"model": {"enum": ["a"]}}}, {"model": "live"})
+    assert not argument_issue({"type": "integer", "nullable": True}, None)
+
+
+def test_address_guidance_keeps_the_schema_unchanged():
+    schema = _stub("loc", "Pickup address").to_openai_schema()
+    shown, = tool_focus.emphasize_fields([schema], {})
+    assert "Copy loc exactly" in shown["function"]["description"]
+    assert "Copy loc" not in schema["function"]["description"]

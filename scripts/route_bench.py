@@ -62,11 +62,13 @@ STRENGTHS = {
     "security": "security research, exploit analysis, pentesting",
     "vision": "image understanding",
     "multi-step": "multi-step reasoning chains, puzzles, long sequential computations",
-    "creative": "creative and everyday writing — stories, poems, emails, letters, messages, speeches, tone-sensitive rewrites",
+    "creative": "brainstorming, imaginative concepts, story premises and alternative ideas",
+    "writing": "natural prose in the author’s voice, emails, letters, dialogue, stories, poems and tone-sensitive rewrites",
 }
 
 # Keyword side: tool_selection.routing_nudge.strength_keywords as shipped.
 KEYWORDS = {
+    "writing": ["draft an email", "draft a friendly email", "write an email", "rewrite this email", "write a letter", "rewrite in my voice", "write a story", "write a poem", "write a haiku"],
     "security": ["vulnerability", "vuln", "exploit", "pentest", "pen test",
                  "cve", "sql injection", "xss", "privilege escalation",
                  "malware", "forensic", "security audit", "rce",
@@ -101,9 +103,10 @@ HAND_LABELED = [
     ("Translate 'the quick brown fox' into German.", GENERAL),
     ("What is the future value of 21 CHF per month at 6% over 13 years?",
      "reasoning"),
-    ("Write a haiku about autumn rain.", "creative"),
+    ("Write a haiku about autumn rain.", "writing"),
+    ("Brainstorm three premises for a comedy set on a ferry.", "creative"),
     ("Draft a friendly email to my landlord about the broken heater.",
-     "creative"),
+     "writing"),
     ("A bat and a ball cost $1.10 in total. The bat costs $1.00 more than "
      "the ball. How much does the ball cost? Explain.", "reasoning"),
     ("Summarize this week's news about AI chip export rules.", "research"),

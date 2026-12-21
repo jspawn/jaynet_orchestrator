@@ -58,20 +58,22 @@ class TodosTool(Tool):
         "properties": {
             "action": {"type": "string",
                        "enum": ["set", "update", "add", "remove", "clear",
-                                "verify"],
+                                "verify", "requirements"],
                        "description": "set = replace the list with your plan; "
                                       "update = change one item; add = append; "
                                       "remove = drop one; clear = drop all; "
                                       "verify = re-run an entry's declared "
-                                      "check. Omit when only updating "
+                                      "check or confirm one prose requirement. Omit action or use requirements for "
                                       "requirements."},
             "items": {"type": "array",
                       "items": {"type": "object",
                                 "properties": {
                                     "title": {"type": "string"},
+                                    "id": {"type": "integer"},
+                                    "status": {"type": "string"},
+                                    "note": {"type": "string"},
                                     "desc": {"type": "string"},
-                                    "check": {"type": "string"}},
-                                "required": ["title"]},
+                                    "check": {"type": "string"}}},
                       "description": "For set: the full plan, ordered — "
                                      "[{\"title\": …, \"desc\": …, "
                                      "\"check\": \"pytest -q\"}, …]."},

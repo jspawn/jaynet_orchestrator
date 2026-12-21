@@ -31,6 +31,44 @@ namespaces by keyword (`tool_selection` in runtime.yaml); the set is frozen
 per run. State-changing and cloud calls pause for human approval. Every step
 is traced to `trace.db` and streamed to the UI over SSE.
 
+## Quality-first routing
+
+**Select the best eligible model for the task first. Then decide how to run it.**
+JayNet treats model swapping as a normal part of inference. A user can devote
+all available hardware to one model at a time.
+
+1. **Selection.** The user chooses the brain through the boot slot, selector or
+   `/imp`. For automatic specialist selection, strength tags describe suitability
+   and catalog order expresses the operator's quality preference within each
+   tier. Local-only scope, privacy, permissions, preset restrictions and
+   payload compatibility still apply. JayNet does not infer quality from model
+   size, current residency, idle VRAM or measured speed.
+2. **Placement.** Reuse the selected model if its identity is verified. Load
+   it alongside existing models when it fits. For sequential work,
+   `specialist.delegate` can temporarily stop conflicting models, including
+   the brain, verify the specialist can generate, run the child and restore
+   displaced models before the parent continues. A failed load or probe
+   triggers restoration and fallback handling. Restoration failures must
+   remain visible.
+3. **Parallel work.** `agent.spawn` uses available models. `agent.fanout`
+   may also start workers when they fit alongside the parent. It tries
+   candidates in quality order and spreads a swarm batch across replicas
+   of the first feasible preset. Parallel work never evicts the brain.
+   Choose sequential delegation when the preferred specialist needs the
+   same resources as the parent.
+
+On one GPU, a TP1 brain and a TP1 specialist can take turns using that card.
+On two GPUs, a TP2 Qwen4 brain can yield both cards to a TP2 FlashNext
+specialist and resume afterward. Neither installation requires a smaller
+brain to keep a specialist resident. On CPU-only hosts, RAM determines
+whether the models can coexist.
+
+The ranking policy lives in `tools/model/catalog.py` (`strength_plans`).
+The coding gate and routing hints consult the same swap-capable plan.
+Use [routing priority and fallback](models.md#routing-priority-and-fallback)
+to configure it. Evaluate quality on matched cases and report load,
+generation and restoration time separately when diagnosing performance.
+
 ## Layout
 
 Mechanism → file(s), with entry points: [code-map.md](code-map.md).

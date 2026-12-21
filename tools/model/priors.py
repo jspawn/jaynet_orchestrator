@@ -16,6 +16,7 @@ the table ordered from most specific to most general.
 # (substring, strengths, note) — note names the evidence family, not a
 # number: benchmark placements drift, the family-level claim does not.
 _PRIORS: list[tuple[str, list[str], str]] = [
+    ("hemmingway", ["writing"], "Hemmingway prose and voice-preserving rewrites"),
     # --- coding specialists ---
     ("qwen2.5-coder", ["coding"],
      "SWE-bench/LiveCodeBench coder line"),

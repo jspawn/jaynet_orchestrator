@@ -1,28 +1,16 @@
 """specialist.delegate — hand a self-contained task to a specialist sub-agent.
 
-Why this exists: the orchestrator brain is a small-active-param MoE tuned for fast
-tool-routing, not heavy domain work, and everything it reads stays in ITS
-context for the rest of the run. Offloading the actual work to a sub-agent that
-runs on a dedicated specialist model (served on its own GPU slot and registered
-as a LiteLLM alias) wins twice: a model strong at the task does it, and the
-bulky working transcript — file reads, diffs, test logs, search dumps — stays
-in the CHILD's context, never the parent's.
+The brain selects a strength and gives the worker a self-contained task.
+File reads, diffs, tests and search results stay in the child's context.
+The child inherits the parent's tool ceiling, approval policy and budget.
 
-This is a thin, opinionated front door over agent.spawn: it picks the
-specialist model (configured alias → live specialist slot whose preset carries
-the requested strength → a stopped tagged LOCAL preset swapped onto its slot →
-default brain) and the working tool-set by default, so the brain delegates
-with one call instead of having to remember to pass model= and the right
-tools= to agent.spawn. It inherits all of spawn's guarantees (child tools ⊆
-parent tools, child's write/commit still prompts the human, spend counts
-against the parent).
-
-Routing: coding is the default route — the tool predates the strength system
-and was coding-only, which the historical config path below still reflects.
-The `strength` parameter routes by the admin catalog's priority: exact tag
-holders first, then the 'allround' catch-all, with the preferred brain last.
-Load/probe failures advance down that chain; request failover uses only
-verified-live, allowlisted presets.
+Quality first. An explicit model or configured pin overrides automatic
+selection. Otherwise use catalog priority within each tier (exact strength,
+then allround, then preferred brain). Coding is the default strength.
+A preferred specialist may use all the brain's hardware. Reuse a verified
+instance when possible, otherwise load it and restore displaced models
+before the parent resumes. Failed loads or probes advance down the same
+chain. Request failover uses verified-live, compatible, allowed targets.
 
 WHEN to use it: a self-contained, multi-step task (implement X, refactor Y,
 fix a failing test, audit Z, research W). NOT for a single edit or lookup you
@@ -69,6 +57,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.worker_prompt import CONTEXT_TOOLS as _CONTEXT_TOOLS
+from runtime.worker_prompt import DIRECT_TOOLS as _DIRECT_TOOLS
 from tools.git.status import _git
 
 log = logging.getLogger(__name__)
@@ -144,13 +134,6 @@ async def _generation_probe(preset: dict, served_model: str,
         await asyncio.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
 
-# Read-only retrieval available to specialist types directly or via tools.load;
-# private results retain their usual taint.
-_CONTEXT_TOOLS = [
-    "memory.search", "kg.query", "kg.neighbors",
-    "graph.query", "graph.explain", "rag.search",
-]
-
 # Focused coding default: navigate, edit, verify, and keep notes. Rare Git
 # mutations, code.patch, test.run, and knowledge retrieval stay reachable through
 # tools.load; llm.call remains for the image/vision skill's prescribed lane.
@@ -161,20 +144,6 @@ _DEFAULT_CODING_TOOLS = [
     "skill.load", "note.set", "context.pin", "llm.call",
 ]
 
-# Research children need the web lane, not the git lane. Live evidence: a
-# strength='research' task went out with the coding set — no web.search at
-# all. The child loaded the web-research skill, found none of the tools it
-# prescribed, could not widen (a delegate child's set is caller-fixed), and
-# looped skill.load into the loop guard for 12 iterations. The strength
-# routes the MODEL; it must route the TOOLSET too.
-_DEFAULT_RESEARCH_TOOLS = [
-    "web.search", "web.fetch", "web.request", "web.render", "browser.pdf",
-    "fs.read", "fs.list", "fs.grep", "fs.write",
-    "code.run",
-    "skill.load", "skill.list", "note.set", "context.pin",
-    *_CONTEXT_TOOLS,
-]
-
 # Security and multi-step work are coding-first but routinely need a lookup
 # lane (CVE/PoC references, external specs) — coding set plus web basics.
 _DEFAULT_SECURITY_TOOLS = [
@@ -182,7 +151,7 @@ _DEFAULT_SECURITY_TOOLS = [
     "web.search", "web.fetch", "web.request"]
 
 _STRENGTH_TOOLS = {
-    "research": _DEFAULT_RESEARCH_TOOLS,
+    **_DIRECT_TOOLS,
     "security": _DEFAULT_SECURITY_TOOLS,
     "multi-step": _DEFAULT_SECURITY_TOOLS,
     "allround": _DEFAULT_SECURITY_TOOLS,
@@ -196,6 +165,8 @@ def _default_tools_for(strength: str) -> list[str]:
 
 def _expandable_tools_for(strength: str) -> list[str]:
     """Per-strength tools.load ceiling; never an all-registry escape hatch."""
+    if strength in _DIRECT_TOOLS:
+        return list(_DIRECT_TOOLS[strength])
     coding = [
         *_DEFAULT_CODING_TOOLS, "code.patch", "code.deps", "test.run",
         "git.log", "git.show", "git.add", "git.commit", "git.branch",
@@ -597,11 +568,13 @@ class SpecialistDelegate(Tool):
         "Delegate a self-contained task to a specialist sub-agent (keeps the "
         "heavy working transcript — file reads, diffs, test logs — out of your "
         "context and puts the work on the model strong at it). Coding is the "
-        "default route; pass strength='<tag>' (e.g. 'security', 'research', "
+        "default route. For natural prose, use strength='writing' and pass the "
+        "brief and source text. The writer returns the draft directly. For other "
+        "tasks pass strength='<tag>' (e.g. 'security', 'research', "
         "'multi-step', 'allround') to route to the specialist carrying that "
         "preset tag instead. Give a COMPLETE, standalone task — the child sees "
         "none of this conversation, so include the context/paths, what to do, "
-        "and the done-check. Prefer passing verify='<test command>' — when you "
+        "and the done-check. For code, prefer passing verify='<test command>' — when you "
         "don't and the workspace advertises a standard test setup, it is "
         "attached automatically (auto_verify). Use for multi-step work; do a "
         "one-line edit yourself. Returns only the child's final summary."
@@ -629,19 +602,15 @@ class SpecialistDelegate(Tool):
             },
             "model": {
                 "type": "string",
-                "description": "Override the specialist model alias (default: the "
-                               "configured delegate model → the live specialist "
-                               "whose preset carries the requested strength → "
-                               "the default brain).",
+                "description": "Pin a model alias. Omit for the configured pin or automatic "
+                               "strength routing, which handles loading and restoration.",
             },
             "strength": {
                 "type": "string",
-                "description": "Route to the specialist carrying this preset strength "
-                               "tag (e.g. 'security') instead of the default coding "
-                               "route. A tagged LOCAL preset that isn't live is "
-                               "swapped onto its slot automatically (the occupant is "
-                               "stopped) — no manual model.use needed. With no tagged "
-                               "preset at all, the allround specialist takes it.",
+                "description": "Choose a capability (default coding). JayNet tries exact matches "
+                               "in catalog order, then allround, then the preferred brain. A "
+                               "higher-ranked stopped model takes priority over a running peer. "
+                               "Let delegation manage the swap.",
             },
             "budget": {
                 "type": "object",
@@ -983,7 +952,7 @@ class SpecialistDelegate(Tool):
         run.tools = (run.args.get("tools") or run.cfg.get("tools")
                      or _default_tools_for(run.wanted))
         listed = set(map(str, run.tools))
-        if not (listed & _MUTATION_TOOLS) \
+        if not (run.wanted == "swarm" and not listed) and not (listed & _MUTATION_TOOLS) \
                 and not (listed and listed <= _READ_ONLY_TOOLS):
             return ToolResult(
                 status="error", result=None, tool_name=self.name,
@@ -1012,7 +981,7 @@ class SpecialistDelegate(Tool):
         # first iterations rediscovering the layout (runtime/context_pack.py).
         # Skipped on fresh=True: a de-anchored retry must see ONLY the task —
         # the pack carries the framing of the approach that already failed.
-        if not run.args.get("fresh"):
+        if run.wanted not in _DIRECT_TOOLS and not run.args.get("fresh"):
             from runtime.context_pack import coding_context
             pack = coding_context(getattr(run.ctx, "work_root", None),
                                   run.ctx.config)
@@ -1092,7 +1061,7 @@ class SpecialistDelegate(Tool):
         # ground-truth done-check instead of the child's self-report. In
         # isolated mode the worktree has no untracked .venv, so detection
         # skips the local-venv command variant.
-        if run.verify is None and bool(run.cfg.get("auto_verify", True)):
+        if run.wanted not in _DIRECT_TOOLS and run.verify is None and bool(run.cfg.get("auto_verify", True)):
             run.auto_verify = _detect_verify_command(
                 getattr(run.ctx, "work_root", None), local_venv=not run.wt)
             if run.auto_verify:
@@ -1149,7 +1118,7 @@ class SpecialistDelegate(Tool):
         # Needs a workspace — the contract is "write the check INTO the
         # workspace" and the re-run is confined to it.
         run.want_authored_check = (
-            run.verify is None
+            run.wanted not in _DIRECT_TOOLS and run.verify is None
             and bool(getattr(run.ctx, "work_root", None))
             and _authored_check_enabled(run.ctx.config))
         if run.want_authored_check:
@@ -1348,7 +1317,7 @@ class SpecialistDelegate(Tool):
                 f"no verify given — auto-attached the workspace's standard "
                 f"check `{run.auto_verify}` (tools.code.delegate.auto_verify)")
         elif (run.authored_check is None and run.verify is None
-              and run.task_smells_testable
+              and run.wanted not in _DIRECT_TOOLS and run.task_smells_testable
               and bool(run.cfg.get("verify_nudge", True))):
             if run.want_authored_check:
                 result["verify_hint"] = (

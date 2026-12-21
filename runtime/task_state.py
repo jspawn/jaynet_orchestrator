@@ -229,6 +229,7 @@ class TaskState:
     """Track evidence across batches, independent of the editable plan."""
     enabled: bool = False
     validate: bool = False
+    format_requirement: str = ""
     compacted: bool = False
     last_snapshot: int = 0
     spec: OutputSpec = field(default_factory=OutputSpec)

@@ -145,6 +145,18 @@ def detect_output_spec(user_message: str) -> str | None:
     return "; ".join(p for p, _ in hits) if hits else None
 
 
+def mechanical_format(request: str, spec) -> bool:
+    """Only discharge seeds fully covered by the deterministic validator."""
+    phrases = {p.lower() for p, _ in _match_output_specs(request)}
+    if not (spec.json_only or spec.shape.numeric_only or spec.shape.unit == "line"):
+        return False
+    allowed = {"return only", "output only", "reply only", "reply with only"}
+    if spec.json_only:
+        allowed.update(f"{verb} {prep} {kind}json" for verb in ("return", "output", "reply")
+                       for prep in ("as", "in", "with") for kind in ("", "valid "))
+    return bool(phrases) and phrases <= allowed
+
+
 def format_output_spec_requirement(user_message: str) -> str | None:
     """Build the Turn-0 [must] output-format requirement with concrete
     domain-neutral synthetic OK/NOT examples for each matched pattern."""

@@ -51,8 +51,7 @@ async def test_plain_question_gets_no_nudge(tmp_path):
 
 @pytest.mark.asyncio
 async def test_security_tag_with_preset_not_live(tmp_path):
-    """A tagged preset exists but nothing is live → the note names the
-    preset to bring in via model.use, rather than pretending a route exists."""
+    """The delegate owns the swap and restoration of the previous model."""
     rt = _rt(tmp_path, {
         "models": {
             "presets": {
@@ -67,7 +66,7 @@ async def test_security_tag_with_preset_not_live(tmp_path):
     note, _meta = await rt._routing_nudge("check this app for sql injection vulnerabilities")
     assert note is not None
     assert "security" in note
-    assert "model.use" in note
+    assert "specialist.delegate" in note and "model.use" not in note
     assert "dolphin" in note
 
 
@@ -277,3 +276,51 @@ async def test_meta_hook_str_still_accepted(tmp_path, _hook_cleanup):
     note, meta = await rt._routing_nudge("check this for exploits")
     assert note is not None and "security" in note
     assert meta["tag"] == "security" and "confidence" not in meta
+
+
+@pytest.mark.asyncio
+async def test_writing_uses_automatic_swap(tmp_path):
+    rt = _rt(tmp_path, {"models": {"presets": {"writer": {
+        "alias": "local-writer", "port": 1, "strengths": ["writing"],
+    }}}})
+    note, _ = await rt._routing_nudge("Please draft an email to Sam.")
+    assert 'strength="writing"' in note and "specialist.delegate" in note
+    assert "model.use" not in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gpu", ["0", "0,1", ""])
+async def test_cold_coder_arms_delegate_gate_on_any_topology(tmp_path, monkeypatch, gpu):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tools.model import catalog
+
+    rt = _rt(tmp_path)
+    monkeypatch.setattr(catalog, "_live_routes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(rt.registry, "get", lambda name: object())
+    config = {"models": {"presets": {
+        "brain": {"alias": "local-orchestrator", "gpu": gpu},
+        "best": {"alias": "local-specialist", "gpu": gpu, "strengths": ["coding"]},
+    }, "slots": {"brain": "brain"}}}
+    state = SimpleNamespace(allowed={"specialist.delegate"}, delegate_ok=False)
+    await rt._arm_delegate_gates(state, user_message="implement this", depth=0,
+                                 emit=AsyncMock(), config=config)
+    assert state.delegate_ok
+    assert config["models"]["slots"] == {"brain": "brain"}
+
+
+@pytest.mark.asyncio
+async def test_note_prefers_stopped_writer_to_live_generalist(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tools.model import catalog
+
+    rt = _rt(tmp_path)
+    live = {"alias": "local-general", "strengths": ["allround"]}
+    config = {"models": {"presets": {
+        "general": live, "preferred": {"alias": "local-specialist", "strengths": ["writing"]}}}}
+    monkeypatch.setattr(catalog, "_live_routes", AsyncMock(return_value=[dict(live, preset="general")]))
+    note = await rt._strength_route_note("writing", config)
+    assert "preferred" in note and "specialist.delegate" in note
+    assert "local-general" not in note and "model.use" not in note

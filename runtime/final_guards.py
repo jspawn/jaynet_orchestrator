@@ -345,15 +345,23 @@ class RequirementsGuard(FinalAnswerGuard):
     name = "requirements"
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
+        seed = rs.task.format_requirement
+        automatic = (seed and rs.task.validate and seed in rs.todo_list.requirements
+                     and seed not in rs.todo_list.req_checks)
         open_must = rs.todo_list.open_must(
             checks_enabled=bool(self.gctx.cfg.get("ledger_checks", True)))
+        if automatic and seed in open_must:
+            # Leave an invalid seed on the ledger. OutputValidationGuard
+            # provides the exact correction and terminal validation still runs.
+            open_must.remove(seed)
         if not open_must:
             return None
         return Nudge("requirements_gate", {"open": open_must}, (
             "Requirements check: these [must] requirements "
             "are still open:\n- " + "\n- ".join(open_must) +
             "\nVerify each against your answer — satisfy "
-            "it, then drop it from the requirements list "
+            "it, then use todos(action='verify', requirement='<matching text>') "
+            "or drop it from the requirements list "
             "(call todos(requirements=[]) when all are satisfied, "
             "or todos(requirements=[...]) omitting satisfied entries) — "
             "then give your final answer. An entry marked "

@@ -263,10 +263,14 @@ since the data dir isn't git-managed).
 Reasoning/`<think>` handling is automatic. This is the single most leveraged
 knob in the system — small prompt changes beat big ones.
 
-**Worker prompts** (`agent.worker_prompt`, shipped on): with the flag on, a
-`specialist.delegate` child runs on the lean `prompts/worker.md` plus the tag
-module `prompts/worker-<strength>.md` instead of the full gate prompt — the
-routing doctrine is the brain's job, never the worker's. The **Worker
+**Worker prompts** (`agent.worker_prompt`, enabled by default) give coding workers
+the shared `prompts/worker.md` and the strength module. Writing, creative,
+research, reasoning and swarm workers use their own module directly. A custom
+base or pin is still honored. These five profiles skip automatic project tests
+and worker-authored check scripts. Explicit verification commands still run.
+Swarm workers default to no tools. Writing and creative workers can read source
+files. Reasoning workers can also compute, and research workers can fetch sources.
+The **Worker
 prompts** section below edits them with the same overlay layering: per-part
 pins via `agent.worker_prompts`, or a `worker[-<tag>].md` overlay in the
 custom dir (the **new tag module…** button stages a module for a tag that has
@@ -353,6 +357,37 @@ service restart). Details and the plugin-writing guide:
 ![Admin → Studio → Plugins: discovered plugins with state, provided tools/skills/hooks and enable toggles](../screenshots/admin-studio-plugins.png)
 
 ## Eval
+
+### Comparing writing workers
+
+The five `writing-*-v2` cases use the original synthetic briefs. The `opt-in`
+tag excludes them from bulk and tag runs until enabled in Admin. Explicit IDs
+work immediately. In Benchmark select all five and run one repetition per
+variant with distinct labels. Hold the parent brain fixed and restrict allowed
+presets separately for each worker. Check the served identities in delegation
+results before attributing a difference to the worker.
+
+The optional `prose` section under `expect` checks the last answer. Each named fact
+needs one of its literal alternatives, ignoring case and repeated whitespace.
+Forbidden phrases, minimum and maximum whitespace-separated words and common
+named sign-offs (`unsigned`) are separate checks. These checks cannot prove
+semantic fidelity. The judge reviews the brief independently. A failed check
+still blocks a pass. Judge notes list both results.
+
+Run the human review from the checkout using the two benchmark labels.
+
+```sh
+JAYNET_DATA=/srv/data JAYNET_HOME=/srv/jaynet-orchestrator \
+  .venv/bin/python scripts/eval_writing.py LABEL_ONE LABEL_TWO --report review.json
+```
+
+Each pair gets a random left/right assignment. Choose A, B, tie or neither.
+The summary reveals labels, result IDs and checks after all votes. The optional
+report excludes raw answers. Use `--checks-only` to skip voting or `--version v1`
+to replay the new rules on the original prompts. Invalid results and fallback
+rows are excluded. Missing pairs, repeated valid rows or changed prompts stop
+the comparison. No judge calls or result edits occur during review.
+
 
 Measurement: behavioural test cases, their results and model shootouts.
 

@@ -94,7 +94,7 @@ class AgentSpawn(Tool):
             "tools": {
                 "type": "array", "items": {"type": "string"},
                 "description": "Restrict the child to these tool names (a subset of "
-                               "your own). Omit to let it use everything you can.",
+                               "your own). Omit for the strength default or inherited tools.",
             },
             "model": {
                 "type": "string",
@@ -228,9 +228,18 @@ class AgentSpawn(Tool):
         if model and fallbacks:
             _rs["fallbacks"] = [{model: fallbacks}]
         resume_id = (args.get("resume_id") or "").strip() or None
+        from runtime import worker_prompt
+        worker_base = None
+        tools = args.get("tools")
+        if strength in worker_prompt.DIRECT_TOOLS and not resume_id:
+            if (ctx.config.get("agent") or {}).get("worker_prompt", False):
+                worker_base = worker_prompt.resolve(strength, ctx.config)
+            if tools is None:
+                tools = list(worker_prompt.DIRECT_TOOLS[strength])
         child = await ctx.spawn(
             task,
-            tools=args.get("tools"),
+            tools=tools,
+            **({"base_system": worker_base} if worker_base else {}),
             model=model,
             name=args.get("name"),
             budget=args.get("budget"),

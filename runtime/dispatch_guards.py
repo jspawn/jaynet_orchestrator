@@ -50,6 +50,9 @@ def _strength_kw_hit(kw: str, msg: str) -> bool:
 # match on word boundaries via _strength_kw_hit ("rce" must not fire inside
 # "source"), longer keywords stay substring so stems work.
 _DEFAULT_STRENGTH_KEYWORDS = {
+    "writing": ["draft an email", "draft a friendly email", "write an email",
+                "rewrite this email", "write a letter", "rewrite in my voice",
+                "write a story", "write a poem", "write a haiku"],
     "security": ["vulnerability", "vuln", "exploit", "pentest", "pen test",
                  "cve", "sql injection", "xss", "privilege escalation",
                  "malware", "forensic", "security audit", "rce",
@@ -1078,21 +1081,12 @@ class ParseArgsGate(DispatchGate):
                 error="malformed args: tool arguments must be a JSON object")
             return True
         plan["args"] = args
-        # A quoted "false" is truthy in Python. Refuse before confirmation or
-        # execution, retaining the original attempt for tracing and grading.
+        # Preserve the original proposal for telemetry and first-call scoring.
+        from runtime.argument_check import argument_issue
         tool = self.dctx.runtime.registry.get(name)
-        schema = getattr(tool, "parameters", None)
-        props = schema.get("properties") if isinstance(schema, dict) else None
-        if isinstance(props, dict):
-            for key, value in args.items():
-                field = props.get(key)
-                if (isinstance(field, dict) and field.get("type") == "boolean"
-                        and not isinstance(value, bool)
-                        and not (value is None and field.get("nullable") is True)):
-                    plan["result"] = ToolResult(
-                        status="error", result=None, tool_name=name,
-                        error=f"Argument {key!r} requires an unquoted JSON boolean (true or false).")
-                    return True
+        if issue := argument_issue(getattr(tool, "parameters", None), args):
+            plan["result"] = ToolResult(status="error", result=None, tool_name=name, error=issue)
+            return True
         return False
 
 
