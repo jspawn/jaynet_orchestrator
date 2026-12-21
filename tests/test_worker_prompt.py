@@ -378,6 +378,30 @@ def test_writer_delivers_prose_without_coding_contract(monkeypatch, tmp_path):
     assert not seen.get("sampling", {}).get("temperature")
 
 
+def test_writer_preserves_brief_and_finished_copy(monkeypatch, tmp_path):
+    _patch_slots(monkeypatch)
+    monkeypatch.setattr(paths, "CUSTOM_DIR", tmp_path)
+    cfg = {**CFG, "agent": {"worker_prompt": True, "verify_delegate_review": False}}
+    task = ('Tighten this email body to 10–15 words. Keep the uncertainty.\n'
+            '"I think we may have to move the meeting to Friday. I will confirm tomorrow."')
+    copy = "We may need to meet on Friday.\n\nI’ll confirm tomorrow."
+    seen = {}
+
+    async def writer(brief, **kwargs):
+        seen.update(kwargs, brief=brief)
+        return {"status": "ok", "answer": copy, "run_id": "s", "budget": {}}
+
+    result = run(SpecialistDelegate().execute(
+        {"task": task, "strength": "writing"}, _delegate_ctx(writer, cfg)))
+    assert seen["brief"] == task
+    assert result.result["answer"] == copy
+    prompt = seen["base_system"]
+    for instruction in ("uncertainty", "signature", "every requested point",
+                        "word range", "shorter than the source"):
+        assert instruction in prompt
+    assert prompt not in worker_prompt.resolve("creative", cfg)
+
+
 def test_writer_respects_pinned_base_and_explicit_verify(monkeypatch, tmp_path):
     _patch_slots(monkeypatch)
     custom = tmp_path / "base.md"

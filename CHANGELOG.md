@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.72.2 — 2026-12-21
+
+- **Writing specialist.** The shipped prompt asks writers to preserve facts,
+  uncertainty and commitments, avoid invented signatures, and cover each
+  requested point. It also asks writers to check word limits and shorten
+  the source when tightening prose. These are prompt instructions only.
+  Custom writing prompts and preset assignments remain unchanged.
+
 ## 1.72.1 — 2026-12-21
 
 - **Explicit tool requests.** A leading instruction such as
