@@ -69,11 +69,31 @@ def public_schemas(schemas):
     return result
 
 
+_EXPLICIT = re.compile(
+    r"\s*(?:please\s+)?(?:use|call|invoke)\s+(`?)([\w-]+(?:\.[\w-]+)+)\1\s+"
+    r"(exactly once|first)\b", re.I)
+_CONDITIONAL = re.compile(r"\b(?:if|unless|when|after|before|or|optional(?:ly)?|instead)\b", re.I)
+
+
+def requested_tool(request):
+    """Only a leading directive with explicit order or count can narrow turn one."""
+    match = _EXPLICIT.match(request) if isinstance(request, str) else None
+    if not match or _CONDITIONAL.search(re.split(r"[.!?]\s|\n", request[match.end():], maxsplit=1)[0]):
+        return None, False
+    return match[2], match[3].lower() == "exactly once"
+
+
 def prepare(schemas, registry, config, request, provider, history, depth, extra):
     guard = config.get("loop_guard") or {}
     focus = clarification(schemas, request, provider, history, guard) if not depth else []
     advice = ("First use ask.user to identify the exact target before searching or deleting."
               if focus else guidance(schemas, registry, guard))
+    if not depth and not focus:
+        name, once = requested_tool(request)
+        focus = [s for s in schemas if s["function"]["name"] == name]
+        if focus and once:
+            advice = (advice + " Use the requested tool once. After success, use its result "
+                      "without repeating the call or substituting another tool.").strip()
     if advice:
         extra = ((extra or "") + "\n" + advice).strip()
     return focus, extra

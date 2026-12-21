@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.72.1 — 2026-12-21
+
+- **Explicit tool requests.** A leading instruction such as
+  `Use specialist.delegate exactly once` or `Call web.fetch first` focuses
+  the first turn on that tool when available. Normal permission checks apply.
+- **Repeat delegation.** JayNet skips identical requests after a specialist
+  delivers an answer, even across checklist notes or within one batch.
+  Failed reviews and verification checks allow retries. After a successful
+  single delegation requested with `exactly once`, JayNet removes both
+  delegate aliases for the rest of the run.
+
 ## 1.72.0 — 2026-12-21
 
 - **Quality-first routing.** Coding gates and routing hints recognize stopped

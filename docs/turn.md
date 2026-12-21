@@ -37,6 +37,17 @@ flowchart TB
 
 Notes that don't fit the diagram:
 
+- A leading request such as `Use specialist.delegate exactly once` or
+  `Call web.fetch first` narrows the root model’s first turn to the named
+  tool if it is already available. All normal dispatch checks still apply.
+- The `duplicate` guard checks specialist calls again at execution time so it
+  can see a successful sibling in the same batch. It remembers the last
+  answer-only delegation across checklist notes and read-only queries.
+  A revised brief, a failed review, a workspace change, or a checklist that
+  runs verification permits another attempt. Explicit requests for multiple
+  samples can repeat. With an explicit single delegation, success removes
+  both delegate aliases for the rest of the run.
+
 - **Registry order is load-bearing** in all four registries — it is
   the historical order of the inline blocks, kept so traces, hint
   concatenation and the UI are unchanged. Append new guards; never reorder

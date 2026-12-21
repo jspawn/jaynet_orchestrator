@@ -46,6 +46,7 @@ from .context_compaction import compact_messages as _compact_messages_detailed
 from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
     _DEFAULT_STRENGTH_KEYWORDS,
     DISPATCH_GATES,
+    DelegateRepeat,
     DispatchGateContext,
     _code_file_target,
     _jspace_ledger_target,
@@ -1030,6 +1031,30 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             sk_cfg.get("dir", str(orch_root / "skills")), CUSTOM_SKILLS_DIR)
         self.skill_catalog = render_catalog(self.skills)
 
+    async def _execute_approved(self, plans, eff_parallel, ctx, repeats):
+        # Execute approved calls — concurrently if enabled and >1 pending,
+        # except when any call mutates live GPU/model-server state.
+        pending = [p for p in plans if p["result"] is None]
+        parallel = _can_run_parallel(eff_parallel, pending, self.registry)
+        if parallel:
+            gathered = await asyncio.gather(
+                *[self._execute_tool(p["name"], p["args"], ctx) for p in pending],
+                return_exceptions=True)
+            for p, r in zip(pending, gathered):
+                if isinstance(r, asyncio.CancelledError):
+                    raise r
+                p["result"] = (
+                    ToolResult(status="error", result=None, tool_name=p["name"],
+                               error=f"{type(r).__name__}: {r}")
+                    if isinstance(r, BaseException) else r)
+                repeats.observe(p, self)
+        else:
+            for p in pending:
+                if repeats.refuse(p, self):
+                    continue
+                p["result"] = await self._execute_tool(p["name"], p["args"], ctx)
+                repeats.observe(p, self)
+
     async def _record_tool_results(self, plans: list[dict], rs: RunState,
                                    emit, emit_cost, post_tool_guards,
                                    work_root=None) -> int:
@@ -1742,6 +1767,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Guard ablation (audit 2026-09-23): eval benchmark variants pass
         # guards_off to drop named rails; default None = every guard active.
         _guards_off = set(guards_off or ())
+        repeats = DelegateRepeat.for_request(user_message, focus, _guards_off)
         # Guard registries + dispatch-gate pipeline (incl. ablation):
         # _build_guards; order within each registry is load-bearing.
         gctx, fa_guards, dispatch_gates, pre_turn_guards, post_tool_guards = \
@@ -1808,6 +1834,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         "Use only existing evidence and state any uncertainty.")})
                 _turn_tools = [] if rs.wrap_up else (focus or rs.tools_schema)
                 focus = []
+                _turn_tools = repeats.schemas(_turn_tools)
                 _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
@@ -1938,24 +1965,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                             break
                     plans.append(plan)
 
-                # Execute approved calls — concurrently if enabled and >1 pending,
-                # except when any call mutates live GPU/model-server state.
-                pending = [p for p in plans if p["result"] is None]
-                parallel = _can_run_parallel(eff_parallel, pending, self.registry)
-                if parallel:
-                    gathered = await asyncio.gather(
-                        *[self._execute_tool(p["name"], p["args"], ctx) for p in pending],
-                        return_exceptions=True)
-                    for p, r in zip(pending, gathered):
-                        if isinstance(r, asyncio.CancelledError):
-                            raise r
-                        p["result"] = (
-                            ToolResult(status="error", result=None, tool_name=p["name"],
-                                       error=f"{type(r).__name__}: {r}")
-                            if isinstance(r, BaseException) else r)
-                else:
-                    for p in pending:
-                        p["result"] = await self._execute_tool(p["name"], p["args"], ctx)
+                await self._execute_approved(plans, eff_parallel, ctx, repeats)
 
                 # Emit + record + append — original tool-call order preserved
                 # (runtime/loop.py AgentRuntime._record_tool_results, audit #1

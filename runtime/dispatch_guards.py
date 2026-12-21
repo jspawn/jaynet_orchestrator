@@ -1156,6 +1156,74 @@ class StrengthAssistGate(DispatchGate):
         return False
 
 
+def _delivered(result):
+    data = result.result
+    if result.status != "ok" or result.error or not isinstance(data, dict):
+        return False
+    review = data.get("review")
+    return (data.get("status") == "ok" and data.get("verified") is not False
+            and isinstance(data.get("answer"), str) and bool(data["answer"].strip())
+            and not any(data.get(k) for k in (
+                "error", "hint", "verify_hint", "review_warning", "tamper_hint", "fallback"))
+            and (not review or isinstance(review, dict) and review.get("verdict") == "pass"))
+
+
+@dataclass
+class DelegateRepeat:
+    """Run-local companion to DuplicateGate. GPU-exclusive calls execute serially,
+    so a sibling's result is available here even within one batch of approved calls.
+    Remember only the signature, never a potentially private answer.
+    """
+    once: bool
+    allow_samples: bool
+    completed: str | None = None
+
+    @classmethod
+    def for_request(cls, request, focus, guards_off):
+        if "duplicate" in guards_off:
+            return cls(False, True)
+        from .tool_focus import requested_tool
+        name, once = requested_tool(request)
+        samples = re.search(
+            r"\b(?:twice|thrice|again|repeat|multiple|independent|(?:\d+|two|three) "
+            r"(?:times|drafts|samples|versions|attempts))\b",
+            request if isinstance(request, str) else "", re.I)
+        return cls(bool(focus and name in _DELEGATE_TOOLS and once), bool(samples))
+
+    def schemas(self, schemas):
+        if self.once and self.completed:
+            return [s for s in schemas if s["function"]["name"] not in _DELEGATE_TOOLS]
+        return schemas
+
+    def refuse(self, plan, runtime):
+        if not self.completed or plan["name"] not in _DELEGATE_TOOLS:
+            return False
+        if not self.once and self.completed != runtime._call_signature("specialist.delegate", plan["args"]):
+            return False
+        reason = ("The requested single delegation already succeeded." if self.once else
+                  "This exact delegation already succeeded. For corrections, send a revised task.")
+        plan.update(blocked=True, guard_refused=True, result=ToolResult(
+            status="error", result=None, tool_name=plan["name"],
+            error=reason + " Use the earlier result."))
+        return True
+
+    def observe(self, plan, runtime):
+        name, result = plan["name"], plan["result"]
+        if name in _DELEGATE_TOOLS:
+            self.completed = None
+            if _delivered(result) and (self.once or not (
+                    self.allow_samples or result.result.get("files_changed")
+                    or plan["args"].get("fresh") or plan["args"].get("resume_id"))):
+                self.completed = runtime._call_signature("specialist.delegate", plan["args"])
+        elif self.completed and not self.once:
+            from .turn_guards import _failed_check
+            data = result.result if isinstance(result.result, dict) else {}
+            if (_failed_check(result) or name == "ask.user" or
+                    (name == "todos" and data.get("checks_run")) or
+                    (name != "todos" and not getattr(runtime.registry.get(name), "read_only", False))):
+                self.completed = None
+
+
 class DuplicateGate(DispatchGate):
     """Duplicate guard (loop guard) — exempt poll-safe tools
     (job.status/logs/wait): repeatedly checking the same job while it runs
