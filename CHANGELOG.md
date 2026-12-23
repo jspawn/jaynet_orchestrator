@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.72.3 — 2026-12-23
+
+- **Saber FITQ launchers.** Added native Saber dispatch for
+  NemoChonk-Nano-95B-A7B-Preview (`SABER_MODEL=nemochonk`, EP=2/TP=2 native
+  `.fitq` container) and target-only 27B dense `.fitq` checkpoints (`TP=1` or
+  `TP=2`, optional D-Flash 2 drafter) in `runtime/launch_argv.py` and
+  `scripts/saber-serve.sh`.
+- **Reference presets.** Added `brain-nemochonk-nano-95b-fitq-saber-tp2` and
+  `brain-hemmingway-15-fitq-saber-tp2` (Hemmingway-1.5 Qwen3.5-27B FITQ 5.0
+  bpw). Existing installations retain their catalog and boot slots.
+
 ## 1.72.2 — 2026-12-21
 
 - **Writing specialist.** The shipped prompt asks writers to preserve facts,

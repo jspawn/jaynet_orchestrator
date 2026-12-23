@@ -466,10 +466,90 @@ def _saber_qwen4_env(conf: dict[str, str], cards: list[str], *, host: str,
     return env
 
 
+def _saber_nemochonk_env(conf: dict[str, str], cards: list[str], *, host: str,
+                         port: str, alias: str) -> dict[str, str]:
+    """Validate a native FITQ NemoChonk (Mistral 5) TP=2/EP=2 directory and render its env."""
+    if len(cards) != 2:
+        raise ValueError("saber NemoChonk needs two GPUs (TP=2)")
+    model = (conf.get("MODEL_PATH") or "").strip()
+    repo = (conf.get("SABER_REPO") or "").strip()
+    binary = (conf.get("SABER_BIN") or "").strip()
+    if repo and not os.path.isdir(repo):
+        raise ValueError(f"saber NemoChonk repository not found: {repo}")
+    if binary and not os.path.isfile(binary):
+        raise ValueError(f"saber NemoChonk binary not found: {binary}")
+    if not os.path.isdir(model):
+        raise ValueError(f"saber NemoChonk model directory not found: {model}")
+    for relative in ("model.fitq", "tekken.json"):
+        if not os.path.isfile(os.path.join(model, relative)):
+            raise ValueError(f"saber NemoChonk model file not found: {model}/{relative}")
+    if not (os.path.isfile(os.path.join(model, "params.json"))
+            or os.path.isfile(os.path.join(model, "config.json"))):
+        raise ValueError(f"saber NemoChonk model missing params.json/config.json: {model}")
+    if (conf.get("MAX_NUM_SEQS") or "1") != "1":
+        raise ValueError("saber NemoChonk currently serves one request at a time")
+    env = {
+        "PORT": str(port), "HOST": host, "SABER_MODEL": "nemochonk",
+        "NEMOCHONK_MODEL": model, "MODEL": alias or "NemoChonk-Nano-95B-A7B-Preview",
+        "CNAME": f"saber-jaynet-{port}", "HIP_DEVICES": ",".join(cards),
+    }
+    if repo:
+        env["SABER_REPO"] = repo
+    if binary:
+        env["NEMOCHONK_BIN"] = binary
+    if conf.get("CTX_SIZE"):
+        env["MAX_CTX"] = conf["CTX_SIZE"]
+    if conf.get("MAX_CHUNK"):
+        env["MAX_CHUNK"] = conf["MAX_CHUNK"]
+    return env
+
+
+def _saber_27b_fitq_env(conf: dict[str, str], cards: list[str], *, host: str,
+                        port: str, alias: str) -> dict[str, str]:
+    """Validate a native 27B dense .fitq target (+ optional DFlash2 drafter) for TP=1/TP=2."""
+    model = (conf.get("MODEL_PATH") or "").strip()
+    draft = (conf.get("MTP_MODEL") or "").strip()
+    repo = (conf.get("SABER_REPO") or "").strip()
+    binary = (conf.get("SABER_BIN") or "").strip()
+    if repo and not os.path.isdir(repo):
+        raise ValueError(f"saber repository not found: {repo}")
+    if binary and not os.path.isfile(binary):
+        raise ValueError(f"saber binary not found: {binary}")
+    if os.path.isdir(model):
+        for relative in ("tokenizer.json", "chat_template.jinja"):
+            if not os.path.isfile(os.path.join(model, relative)):
+                raise ValueError(
+                    f"saber 27B FITQ file not found: {model}/{relative}")
+    if draft and not (_is_fitq_src(draft)
+                      or (os.path.isdir(draft)
+                          and os.path.isfile(os.path.join(draft, "rank0.pack")))):
+        raise ValueError(f"saber 27B DFlash2 drafter not found or invalid: {draft}")
+    env = {
+        "PORT": str(port), "HOST": host,
+        "PACK": model, "DRAFT": draft,
+        "MODEL": alias or "Qwen3.8", "CNAME": f"saber-jaynet-{port}",
+    }
+    if repo:
+        env["SABER_REPO"] = repo
+    if binary:
+        env["SABER_BIN"] = binary
+    if conf.get("CTX_SIZE"):
+        env["MAX_CTX"] = conf["CTX_SIZE"]
+    if conf.get("MAX_NUM_SEQS"):
+        env["MAX_SEQS"] = conf["MAX_NUM_SEQS"]
+    if len(cards) == 1:
+        env["DEVICE"] = cards[0]
+    else:
+        env["HIP_DEVICES"] = ",".join(cards)
+    return env
+
+
 def _saber_env(conf: dict[str, str], cards: list[str], *, host: str,
                port: str, alias: str) -> dict[str, str]:
     """Validate a managed Saber pack and render its native launcher's env."""
     model = (conf.get("MODEL_PATH") or "").strip()
+    if conf.get("SABER_MODEL") == "nemochonk":
+        return _saber_nemochonk_env(conf, cards, host=host, port=port, alias=alias)
     if conf.get("SABER_MODEL") == "occamy":
         return _saber_occamy_env(conf, cards, host=host, port=port, alias=alias)
     if conf.get("SABER_MODEL") == "qwen4":
@@ -487,6 +567,8 @@ def _saber_env(conf: dict[str, str], cards: list[str], *, host: str,
 
     if len(cards) not in (1, 2):
         raise ValueError("saber 27B needs one GPU (TP=1) or two GPUs (TP=2)")
+    if _is_fitq_src(model):
+        return _saber_27b_fitq_env(conf, cards, host=host, port=port, alias=alias)
     draft = (conf.get("MTP_MODEL") or "").strip()
     if not model or not draft:
         raise ValueError("saber needs MODEL_PATH (target pack directory) and "

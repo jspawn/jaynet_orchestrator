@@ -211,6 +211,39 @@ def test_saber_rejects_wrong_tp_or_missing_draft(tmp_path):
         build_argv("saber", conf, **_kwargs(gpu="0,1,2"))
 
 
+def test_saber_27b_fitq_target_only_maps_tp2_and_tp1(tmp_path):
+    model = tmp_path / "Hemmingway-1.5-FITQ-5bpw"
+    model.mkdir()
+    for rel in ("model.fitq", "tokenizer.json", "chat_template.jinja"):
+        (model / rel).write_text("{}")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    binary = repo / "saber"
+    binary.write_text("")
+    conf = {
+        "MODEL_PATH": str(model),
+        "SABER_REPO": str(repo),
+        "SABER_BIN": str(binary),
+        "CTX_SIZE": "262144",
+        "MAX_NUM_SEQS": "8",
+    }
+    argv, env, warns = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="hemmingway-1.5-fitq-saber-tp2"))
+    assert argv == ["/bin/x"]
+    assert env["PACK"] == str(model)
+    assert env["DRAFT"] == ""
+    assert env["HIP_DEVICES"] == "0,1" and "DEVICE" not in env
+    assert env["MODEL"] == "hemmingway-1.5-fitq-saber-tp2"
+    assert env["MAX_CTX"] == "262144" and env["MAX_SEQS"] == "8"
+    assert warns == []
+    _, env_tp1, _ = build_argv(
+        "saber", conf, **_kwargs(gpu="0", alias="hemmingway-1.5-fitq-saber-tp1"))
+    assert env_tp1["DEVICE"] == "0" and "HIP_DEVICES" not in env_tp1
+    (model / "chat_template.jinja").unlink()
+    with pytest.raises(ValueError, match="chat_template.jinja"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+
 def _flashnext_conf(tmp_path):
     pack = tmp_path / "nvme" / "saber-packs" / "qwen38-flashnext-quark-trunk8"
     for rank in ("rank0", "rank1"):
@@ -665,3 +698,43 @@ def test_saber_daisyrose_and_kolibri_accept_self_contained_packs(tmp_path):
         assert env[pack_key] == str(pack)
         assert env[ckpt_key] == str(pack)
         assert warns == []
+
+
+def test_saber_nemochonk_maps_fitq_tp2_and_validates(tmp_path):
+    model = tmp_path / "nemochonk-nano-95b-fitq"
+    model.mkdir()
+    for rel in ("model.fitq", "tekken.json", "params.json"):
+        (model / rel).write_text("{}")
+    repo = tmp_path / "saber-repo"
+    repo.mkdir()
+    binary = repo / "nemochonk-serve"
+    binary.write_text("")
+    conf = {
+        "SABER_MODEL": "nemochonk",
+        "MODEL_PATH": str(model),
+        "SABER_REPO": str(repo),
+        "SABER_BIN": str(binary),
+        "CTX_SIZE": "131072",
+        "MAX_NUM_SEQS": "1",
+    }
+    argv, env, warns = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="nemochonk-nano-95b-fitq-saber-tp2"))
+    assert argv == ["/bin/x"]
+    assert env["SABER_MODEL"] == "nemochonk"
+    assert env["NEMOCHONK_MODEL"] == str(model)
+    assert env["SABER_REPO"] == str(repo)
+    assert env["NEMOCHONK_BIN"] == str(binary)
+    assert env["HIP_DEVICES"] == "0,1" and "DEVICE" not in env
+    assert env["MAX_CTX"] == "131072"
+    assert env["MODEL"] == "nemochonk-nano-95b-fitq-saber-tp2"
+    assert warns == []
+
+    with pytest.raises(ValueError, match="two GPUs"):
+        build_argv("saber", conf, **_kwargs(gpu="0"))
+    conf["MAX_NUM_SEQS"] = "2"
+    with pytest.raises(ValueError, match="one request"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+    conf["MAX_NUM_SEQS"] = "1"
+    (model / "model.fitq").unlink()
+    with pytest.raises(ValueError, match="model.fitq"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
