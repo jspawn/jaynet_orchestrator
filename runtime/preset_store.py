@@ -630,6 +630,20 @@ def portable_conf(conf: str, *, local_backend: bool = False) -> str:
                    not in forbidden)
 
 
+def _saber_served_id(row: sqlite3.Row, conf: str) -> str:
+    """Match file-mode's last literal ALIAS when a local Saber ID was omitted."""
+    explicit = (row["served_id"] or "").strip()
+    if explicit:
+        return explicit
+    alias = ""
+    for line in conf.splitlines():
+        if line.startswith("ALIAS="):
+            alias = line[6:].partition("#")[0].strip()
+            if len(alias) >= 2 and alias[0] in ("'", '"') and alias[-1] == alias[0]:
+                alias = alias[1:-1]
+    return alias if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", alias) else row["name"]
+
+
 class PresetStore:
     def __init__(self, db_path: str, cache_dir: str | None = None):
         self.db_path = str(db_path)
@@ -820,13 +834,19 @@ class PresetStore:
 
     def _row_to_cfg(self, r: sqlite3.Row, binaries: dict | None = None) -> dict:
         conf = r["conf"] or ""
+        if binaries is None:
+            binaries = self.get_binaries()
+        binary = binaries.get((r["binary"] or "").strip()) or {}
+        saber = binary.get("type") == "saber" and not r["remote_host"]
         if conf.strip():
             conf = self._with_slot_keys(r, conf, binaries=binaries)
         return {
             "preset": (str(self._materialize(r["name"], conf)) if conf.strip()
                        else (r["source_path"] or "")),
             "role": r["role"], "alias": r["alias"], "port": r["port"],
-            "gpu": r["gpu"], "served_id": r["served_id"],
+            "gpu": r["gpu"],
+            "served_id": _saber_served_id(r, conf) if saber else r["served_id"],
+            **({"exact_served_id": True} if saber else {}),
             "vram_gib": r["vram_gib"],
             "strengths": json.loads(r["strengths"] or "[]"),
             "binary": r["binary"] or "",

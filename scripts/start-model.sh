@@ -156,6 +156,11 @@ if [[ "$MODE" == "file" ]]; then
     _GPU="${_CLI_GPU:-$_F_VISIBLE_DEVICES}"
     _ALIAS="${_F_ALIAS:-$(basename "${MODEL_PATH:-model}" .gguf)}"
     PRESET_NAME="$(basename "$_PRESET_FILE" .conf)"
+    # Saber name-mode and proxy fallback both use the preset name, even
+    # when several checkpoint directories share a basename like model.fitq.
+    if [[ "${_F_SERVER:-}" == saber && -z "$_F_ALIAS" ]]; then
+        _ALIAS="$PRESET_NAME"
+    fi
 else
     [[ -n "$_CLI_PORT" ]] && PORT="$_CLI_PORT"
     [[ -n "$_CLI_GPU" ]] && _GPU="$_CLI_GPU"

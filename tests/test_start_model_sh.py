@@ -287,3 +287,9 @@ EXTRA_ARGS=--enable-prefix-caching on
     assert "DEVICE=1" in r.stdout and "HIP_VISIBLE_DEVICES" not in r.stdout
     assert "MAX_CTX=65536" in r.stdout and "MAX_SEQS=4" in r.stdout
     assert r.stdout.splitlines()[-1] == "/bin/true --enable-prefix-caching on"
+    assert "MODEL=qwen-saber" in r.stdout
+    path = Path(conf)
+    path.write_text(path.read_text().replace("ALIAS=qwen-saber", "ALIAS="))
+    _, r = _run(["--preset", conf, "--dry-run"], {}, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "MODEL=saber" in r.stdout.splitlines()

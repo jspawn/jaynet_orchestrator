@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.72.4 — 2026-12-23
+
+- **Saber model identity.** Local Saber probes require a matching served ID
+  so a different model on the same port cannot pass the readiness check.
+  If the catalog ID is blank, JayNet uses the last literal `ALIAS` in the
+  preset file or falls back to the preset name. File-mode Saber launches
+  also use the preset name when the alias is missing.
+- **Upgrade.** Keep each served ID unique and aligned with the preset's
+  `ALIAS`. Existing catalog rows, model priorities and boot slots are unchanged.
+
 ## 1.72.3 — 2026-12-23
 
 - **Saber FITQ launchers.** Added native Saber dispatch for

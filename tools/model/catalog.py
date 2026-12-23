@@ -392,6 +392,10 @@ def _served_matches(mid: str | None, p: dict) -> bool:
     reports the full GGUF filename.
     """
     sid = (p.get("served_id") or "").lower().strip()
+    # Managed Saber servers return the configured ID verbatim. Fuzzy token
+    # matches can confuse two quantizations or versions sharing the same port.
+    if p.get("exact_served_id"):
+        return bool(sid) and sid == (mid or "").lower().strip()
     if not sid:
         return True                       # no id to compare — trust the static mapping
     m = (mid or "").lower().strip()

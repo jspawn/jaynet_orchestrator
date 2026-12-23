@@ -927,3 +927,25 @@ def test_portable_preset_and_replica():
     assert ps.portable_conf(conf) == "CTX_SIZE=1024\n"
     cfg = {"models": {"presets": {"demo": {"caps": {"vision": True}}}}}
     assert ps.vision_for_alias(cfg, "local-preset-demo-r1")
+
+
+def test_saber_identity_follows_literal_alias_across_launch_and_probe(tmp_path):
+    from tools.model.catalog import _served_matches
+
+    store = _store(tmp_path)
+    store.set_binaries({"native": {"type": "saber", "path": "/bin/saber"}})
+    store.upsert("writer", {"binary": "native", "alias": "local-orchestrator",
+                            "port": 8090, "gpu": "0,1"},
+                 conf='ALIAS=old\nALIAS="writer-15-fitq-saber-tp2" # current\n', create=True)
+    store.set_slot("brain", "writer")
+    active = store.resolve("brain")
+    assert active["served_id"] == "writer-15-fitq-saber-tp2"
+    assert store.load()[0]["writer"]["served_id"] == active["served_id"]
+    assert _served_matches(active["served_id"], active)
+    assert not _served_matches("writer-15-fitq-saber-tp2-old", active)
+    assert not _served_matches("qwen4-35b-a3b-fitq-saber-tp2", active)
+    store.upsert("writer", {}, conf="ALIAS=\n")
+    assert store.resolve("brain")["served_id"] == "writer"
+    store.upsert("writer", {"served_id": "pinned"})
+    assert store.resolve("brain")["served_id"] == "pinned"
+    assert "exact_served_id" not in store.get("tess")

@@ -87,6 +87,12 @@ assignment or a cloud model re-renders **and reloads** the proxy config,
 so alias routing applies immediately — the repo's `litellm.yaml` stays
 the pristine seed.
 
+For local Saber presets, give each model a unique served ID and use the
+same value for `ALIAS` in the preset file. When the catalog ID is blank,
+JayNet uses the last literal `ALIAS`, then the preset name if omitted.
+Saber probes require a matching ID so a different model on the same port
+cannot satisfy the readiness check.
+
 **Priority** is one drag/drop list, top = 1, containing both local presets and
 strength-tagged cloud models. Strength work tries exact-tag holders in that
 order, then `allround` holders; the first non-archived `local-orchestrator`
