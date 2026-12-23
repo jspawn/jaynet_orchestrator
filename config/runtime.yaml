@@ -341,7 +341,7 @@ eval:
   # grades state that later turns are meant to produce.
   verify_gate: true
   verify_max_checks: 3        # veto checks per case before "unverified"
-  # A LiteLLM fallback serving a case's turns means the case measured the
+  # A proxy fallback or specialist substitution means the case measured the
   # WRONG model. On: the row is kept (loudly tagged) but excluded from the
   # pass/fail tally (status "invalid", never counted). Off: tag-only
   # (the fallback column still records it).
@@ -488,7 +488,7 @@ agent:
   # the FULL orchestrator gate prompt — routing doctrine included, which a
   # worker must never follow. With worker_prompt on, the child's base system
   # prompt is the lean prompts/worker.md plus the tag module
-  # prompts/worker-<strength>.md (writing, creative, research, reasoning and swarm
+  # prompts/worker-<strength>.md (writing, creative, research, OSINT, reasoning and swarm
   # use standalone prompts unless a custom base is set). Brain routing
   # info is dropped. Override per part via worker_prompts (absolute path, or
   # relative to the install root) or a worker[-<tag>].md overlay in
@@ -1452,6 +1452,7 @@ tools:
     port_base: 8091                        # first port tried; auto-increments
     reserved_ports: [8090, 4000]           # brain + LiteLLM
     health_timeout_s: 90                   # wait for /health before reporting ready
+    dense_fitq_health_timeout_s: 720       # CPU conversion during dense Saber 27B FITQ swaps
     min_free_vram_gib: 1.0                 # refuse to launch onto a near-full card
     litellm_admin_base: http://127.0.0.1:4000
 

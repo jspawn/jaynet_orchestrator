@@ -426,7 +426,7 @@ def test_writing_family_prior_and_tool_ceiling():
     assert set(_expandable_tools_for("writing")) == {"fs.read", "fs.list"}
 
 
-@pytest.mark.parametrize("strength", ["creative", "research", "reasoning", "swarm"])
+@pytest.mark.parametrize("strength", ["creative", "research", "osint", "reasoning", "swarm"])
 def test_direct_workers_do_not_get_implementation_checks(monkeypatch, tmp_path, strength):
     from tools.specialist.delegate import _expandable_tools_for
 
@@ -458,3 +458,44 @@ def test_spawn_preserves_explicit_tools_for_direct_workers():
                                            "strength": "swarm", **extra}, ctx))
         assert result.status == "ok", result.error
         assert seen["tools"] == expected and "Swarm worker" in seen["base_system"]
+
+
+def test_registered_and_catalog_strengths_have_distinct_modules(monkeypatch, tmp_path):
+    import yaml
+
+    monkeypatch.setattr(paths, "CUSTOM_DIR", tmp_path)
+    cfg = yaml.safe_load((paths.HOME / "config/runtime.yaml").read_text())
+    tags = set(catalog.strength_registry(cfg)) | {"allround", "uncensored", "stt", "orchestration"}
+    for preset in cfg["models"]["presets"].values():
+        tags.update(preset.get("strengths", []))
+    modules = set()
+    for tag in tags:
+        module = worker_prompt.describe(tag, cfg)
+        assert module["layer"] == "shipped", tag
+        text = module["content"].strip()
+        assert text and text in worker_prompt.resolve(tag, cfg), tag
+        assert text not in modules, tag
+        modules.add(text)
+
+
+def test_spawn_uses_strength_module_for_execution_workers(monkeypatch, tmp_path):
+    from tools.agent.spawn import AgentSpawn
+
+    monkeypatch.setattr(paths, "CUSTOM_DIR", tmp_path)
+    cfg = {**CFG, "agent": {"worker_prompt": True}}
+    worker_prompt.save_overlay("coding", "Check local conventions.")
+    for resume in (False, True):
+        seen = {}
+        args = {"task": "Review the change.", "model": "local-orchestrator", "strength": "coding"}
+        if resume:
+            args["resume_id"] = "previous"
+        result = run(AgentSpawn().execute(args, _delegate_ctx(_recording_spawn(seen), cfg)))
+        assert result.status == "ok", result.error
+        assert ("Check local conventions." in seen.get("base_system", "")) is not resume
+
+
+def test_osint_worker_has_only_source_tools():
+    from tools.specialist.delegate import _default_tools_for, _expandable_tools_for
+
+    assert _default_tools_for("osint") == _expandable_tools_for("osint")
+    assert set(_default_tools_for("osint")) == {"web.search", "web.fetch", "fs.read", "fs.list"}

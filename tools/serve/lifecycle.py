@@ -22,6 +22,20 @@ def _cfg(ctx: ToolContext) -> dict:
     return (ctx.config.get("tools", {}) or {}).get("serve", {}) or {}
 
 
+def _health_timeout(ctx: ToolContext, args: dict) -> float:
+    """Allow CPU weight conversion during managed swaps, while monitoring the PID."""
+    from runtime.launch_argv import dense_saber_fitq
+    cfg = _cfg(ctx)
+    timeout = float(cfg.get("health_timeout_s", 90))
+    path = args.get("preset")
+    if args.get("command") or not path or not getattr(ctx, "_allow_brain_evict", False):
+        return timeout
+    presets = (ctx.config.get("models") or {}).get("presets") or {}
+    if any(p.get("preset") == path for p in presets.values() if isinstance(p, dict)) and dense_saber_fitq(path):
+        return max(timeout, float(cfg.get("dense_fitq_health_timeout_s", 720)))
+    return timeout
+
+
 def _state_dir(ctx: ToolContext) -> str:
     from runtime.paths import SERVE_DIR
     return _cfg(ctx).get("state_dir", str(SERVE_DIR))
@@ -193,6 +207,7 @@ class ServeStart(Tool):
 
         base_url = f"http://{host}:{port}"
         from runtime.paths import WORK_DIR
+        timeout = await asyncio.to_thread(_health_timeout, ctx, args)
         launch = S.launch_server(
             state_dir, name, command,
             cwd=cfg.get("default_cwd", str(WORK_DIR)),
@@ -211,7 +226,6 @@ class ServeStart(Tool):
         S.write_server(state_dir, entry)
 
         # wait for readiness
-        timeout = float(cfg.get("health_timeout_s", 90))
         healthy = await S.wait_healthy(base_url, timeout, pid=launch["pid"])
         if not healthy:
             if not S.pid_alive(launch["pid"]):

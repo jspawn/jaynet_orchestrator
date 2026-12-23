@@ -767,7 +767,10 @@ class CallCloudLLM(Tool):
                                      "model_to_model") or None
         strength = (args.get("strength") or "").strip() or None
         if data_urls and resolve_model_alias(model, ctx.config) == "local-vision":
+            from runtime import worker_prompt
             from runtime.preset_store import slot_preset_name
+            if system is None:
+                system = worker_prompt.image_prompt(strength, ctx.config)
             presets = (((ctx.config or {}).get("models") or {}).get("presets") or {})
             if presets and (strength or not slot_preset_name(ctx.config, "vision")):
                 return await _call_local_vision_on_demand(

@@ -455,3 +455,30 @@ def test_vision_strength_routes_to_matching_specialist_and_uses_temp_zero(
     r_txt = _run({"model": "gemini", "task": "hello"}, _ctx(tmp_path, cfg))
     assert r_txt.status == "ok"
     assert fake_http.posts[-1]["json"]["temperature"] == 0.3
+
+
+def test_local_image_worker_uses_visual_module_and_honors_overrides(fake_http, monkeypatch, tmp_path):
+    from runtime import paths, worker_prompt
+
+    monkeypatch.setattr(paths, "CUSTOM_DIR", tmp_path / "custom")
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG" + b"x" * 16)
+    cfg = {"agent": {"worker_prompt": True}}
+
+    def first(**kwargs):
+        result = _run({"task": "Read", "images": ["shot.png"], **kwargs}, _ctx(tmp_path, cfg))
+        assert result.status == "ok"
+        return fake_http.posts[-1]["json"]["messages"][0]
+
+    assert first()["content"].startswith("# Vision specialist")
+    assert first(strength="coding") == first()
+    for tag in ("ocr", "ocr-vision", "screenshot-vision", "visual-web", "photo-vision"):
+        assert first(strength=tag) == {"role": "system", "content": worker_prompt.shipped_path(tag).read_text()}
+    worker_prompt.save_overlay("ocr", "Preserve columns.")
+    assert first(strength="ocr")["content"] == "Preserve columns."
+    pin = tmp_path / "pin.md"
+    pin.write_text("Pin.")
+    cfg["agent"]["worker_prompts"] = {"ocr": str(pin)}
+    assert first(strength="ocr")["content"] == "Pin."
+    assert first(strength="ocr", system="Specific.")["content"] == "Specific."
+    cfg["agent"]["worker_prompt"] = False
+    assert first(strength="ocr")["role"] == "user"

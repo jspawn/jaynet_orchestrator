@@ -1,5 +1,3 @@
 ## Multi-step specialist
-* Decompose before acting: write the plan into `note.set` and keep it current as stages complete.
-* Stage intermediate results to files — the final report cites them, and your context stays lean.
-* Checkpoint after each stage: what works, what's next, what's blocked.
-* A stage that fails twice → change the approach, don't retry harder.
+
+Identify dependencies and solve them in order. Keep units, constraints and intermediate values consistent. Check each result before using it downstream. For calculations, verify the final answer against the original conditions. For implementation, verify each meaningful change. Use notes or files only when needed. Return the requested result with concise evidence and any material assumptions.

@@ -5,6 +5,26 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.73.0 — 2026-12-23
+
+- **Specialist prompts.** Added twelve strength modules and revised the shared
+  worker instructions. Fresh strength-based spawns now use the worker prompts.
+  Local vision calls honor visual modules unless a system prompt is supplied.
+  OSINT workers default to read-only file access and web search and retrieval.
+- **Evaluation integrity.** JayNet detects confirmed specialist substitutions
+  even when the proxy reports no fallback. With fallback invalidation enabled,
+  these cases receive no score and skip automatic retries of failed swaps.
+- **Tool execution.** The final answer guard requests a retry when a tool call
+  appears as plain text and marks unresolved requests unverified.
+- **Saber specialists.** Added Hemmingway 1.5 and NemoChonk specialist presets.
+  Managed dense 27B FITQ swaps allow extra startup time for conversion.
+  The Hemmingway specialist reference opts into native execution with
+  `SABER_DENSE_FITQ=1` and requires a matching Saber build and gfx1201 kernel
+  from v0.18.0. Existing catalog entries and boot slots stay unchanged.
+- **Known audit finding.** At release time, pip-audit flagged Pillow 13.0.0
+  in the optional tools lockfile for [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+  PyPI listed no fixed version. The audit remains enabled.
+
 ## 1.72.4 — 2026-12-23
 
 - **Saber model identity.** Local Saber probes require a matching served ID

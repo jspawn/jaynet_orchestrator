@@ -57,6 +57,7 @@ and break semantics — it stays inline in loop.py (audit step 3+).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -316,6 +317,18 @@ class EmptyFinalGuard(FinalAnswerGuard):
                      message, think_off=think_ate)
 
 
+def _bare_tool_reply(rs: RunState, answer: str) -> bool:
+    """NemoChonk sometimes omits [TOOL_CALLS]. Never dispatch answer text."""
+    name, marker, args = answer.strip().removeprefix("[TOOL_CALLS]").partition("[ARGS]")
+    if not marker or not name or not any(
+            (tool.get("function") or {}).get("name") == name for tool in rs.tools_schema):
+        return False
+    try:
+        return isinstance(json.loads(args), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
 class MarkupLeakGuard(FinalAnswerGuard):
     """Leaked tool-call markup as the "answer": template artifacts that
     survived parsing — not empty, so the empty-final bounce never fired.
@@ -323,6 +336,12 @@ class MarkupLeakGuard(FinalAnswerGuard):
     name = "markup"
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
+        if _bare_tool_reply(rs, answer):
+            return Nudge("markup_leak", {"model": self.gctx.eff_model},
+                         "Your tool request was plain text and did not run. "
+                         "If still needed, use a native tool call with the "
+                         "tool-call marker before the function name. Otherwise "
+                         "give the final answer based on verified results.")
         if not _markup_leaked(answer):
             return None
         return Nudge("markup_leak", {"model": self.gctx.eff_model},
@@ -661,4 +680,8 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
         rs.messages.append({"role": "user", "content":
                             _fa_nudge.message})
         return True, last_clean
+    if "markup" not in guards_off and _bare_tool_reply(rs, rs.final_answer or ""):
+        rs.status = "unverified"
+        rs.error_msg = "tool request returned as text and never executed"
+        rs.final_answer = f"[NOT VERIFIED — {rs.error_msg}]"
     return False, last_clean

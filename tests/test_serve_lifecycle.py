@@ -273,3 +273,32 @@ def test_boot_posture_serves_configured_and_handles_errors(monkeypatch):
     rep = asyncio.run(B.apply_boot_posture(
         SimpleNamespace(config={"models": {"boot": ["specialist"]}}), initial_delay=0))
     assert rep[0]["ok"] is False and rep[0]["error"] == "no room"
+
+
+def test_dense_fitq_swap_wait_scoped_to_catalog_and_launcher(tmp_path, monkeypatch):
+    _wire_start(monkeypatch, [])
+    monkeypatch.setenv("ORCH_MODELS", str(tmp_path))
+    (tmp_path / "model.fitq").touch()
+    preset = tmp_path / "writer.conf"
+    preset.write_text("SERVER=saber\nMODEL_PATH=$ORCH_MODELS\n")
+    ctx = _ctx(tmp_path)
+    args = {"name": "writer", "preset": str(preset), "register": False}
+    ctx.config["models"] = {"presets": {"writer": {"preset": str(preset)}}}
+    assert L._health_timeout(ctx, args) == 90
+    ctx._allow_brain_evict = True
+    seen = []
+
+    async def healthy(base, timeout, pid=None):
+        seen.append((timeout, pid))
+        return True
+
+    monkeypatch.setattr(L.S, "wait_healthy", healthy)
+    assert asyncio.run(L.ServeStart().execute(args, ctx)).status == "ok"
+    assert seen == [(720, 4321)]
+    assert L._health_timeout(ctx, {**args, "command": "custom"}) == 90
+    for family in ("nemochonk", "qwen4"):
+        preset.write_text(f"SERVER=saber\nSABER_MODEL={family}\nMODEL_PATH=$ORCH_MODELS\n")
+        assert L._health_timeout(ctx, args) == 90
+    preset.write_text("SERVER=saber\nMODEL_PATH=$ORCH_MODELS\n")
+    ctx.config["models"]["presets"].clear()
+    assert L._health_timeout(ctx, args) == 90

@@ -55,12 +55,27 @@ DIRECT_TOOLS = {
     "writing": ["fs.read", "fs.list"],
     "creative": ["fs.read", "fs.list"],
     "research": _DEFAULT_RESEARCH_TOOLS,
+    "osint": ["web.search", "web.fetch", "fs.read", "fs.list"],
     "reasoning": ["fs.read", "fs.list", "code.run"],
     "swarm": [],
 }
 
+_IMAGE_STRENGTHS = frozenset({
+    "vision", "screenshot-vision", "photo-vision", "visual-web", "ocr", "ocr-vision",
+})
+
+
+def image_prompt(strength: str | None, config: dict) -> str | None:
+    """Local image calls only need the visual module, without the work report."""
+    if not (config.get("agent") or {}).get("worker_prompt"):
+        return None
+    tag = strength if strength in _IMAGE_STRENGTHS else "vision"
+    return _part(tag, config)
+
 
 def _part(name: str, config: dict) -> str | None:
+    if not NAME_RE.fullmatch(name):
+        return None
     pin = ((config.get("agent") or {}).get("worker_prompts") or {}).get(name)
     if pin:
         p = Path(str(pin))

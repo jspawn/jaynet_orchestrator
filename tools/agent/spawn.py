@@ -231,10 +231,10 @@ class AgentSpawn(Tool):
         from runtime import worker_prompt
         worker_base = None
         tools = args.get("tools")
-        if strength in worker_prompt.DIRECT_TOOLS and not resume_id:
+        if strength and not resume_id:
             if (ctx.config.get("agent") or {}).get("worker_prompt", False):
                 worker_base = worker_prompt.resolve(strength, ctx.config)
-            if tools is None:
+            if tools is None and strength in worker_prompt.DIRECT_TOOLS:
                 tools = list(worker_prompt.DIRECT_TOOLS[strength])
         child = await ctx.spawn(
             task,

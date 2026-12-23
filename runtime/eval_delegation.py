@@ -195,6 +195,34 @@ def snapshot(ctx, provenance, judge):
         return None
 
 
+def substitutions(raw: str | None) -> list[tuple[str, str]]:
+    """Confirmed per-call replacements, independent of the proxy fallback log.
+
+    A preset allowlist alone says nothing about the requested worker. Require
+    evidence of a different worker in this same delegation, never across calls.
+    """
+    if not raw:
+        return []
+    pairs: dict[tuple[str, str], None] = {}
+    for call in json.loads(raw)["calls"]:
+        selected = call.get("selected_preset")
+        served = call.get("served_preset")
+        alias = (call.get("specialist") or "").split("/")[-1]
+        if alias.startswith("local-preset-"):
+            served = alias.removeprefix("local-preset-")
+        actual = served or selected or call.get("specialist")
+        if not actual or not (call.get("specialist") or call.get("children")):
+            continue
+        requested = [s.get("preset") for s in call.get("swaps", [])
+                     if s.get("outcome") in ("load_failed", "probe_failed")]
+        requested.extend(c.get("preset") for c in call.get("children", [])
+                         if c.get("ok") is False)
+        for name in [*requested, selected]:
+            if name and name != actual:
+                pairs[name, actual] = None
+    return list(pairs)
+
+
 def _observations(rows, trace_db=None):
     from runtime.eval_store import _parse_run_ids
     ids = {r["id"]: _parse_run_ids(r["run_ids"]) for r in rows if not r["delegation_json"]}

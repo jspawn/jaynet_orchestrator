@@ -347,6 +347,17 @@ def _is_fitq_src(path: str) -> bool:
     return False
 
 
+def dense_saber_fitq(path: str) -> bool:
+    """Dense 27B Saber materializes and requantizes FITQ records at boot."""
+    try:
+        conf = parse_conf(path)
+        return (conf.get("SERVER") == "saber"
+                and (conf.get("SABER_MODEL") or "27b") == "27b"
+                and _is_fitq_src(conf.get("MODEL_PATH", "")))
+    except (OSError, ValueError):
+        return False
+
+
 def _is_exl3_src(path: str) -> bool:
     """True when path is a native EXL3 checkpoint directory (config.json with quant_method=exl3)."""
     cfg = os.path.join(path, "config.json")
@@ -524,9 +535,15 @@ def _saber_27b_fitq_env(conf: dict[str, str], cards: list[str], *, host: str,
                       or (os.path.isdir(draft)
                           and os.path.isfile(os.path.join(draft, "rank0.pack")))):
         raise ValueError(f"saber 27B DFlash2 drafter not found or invalid: {draft}")
+    native = conf.get("SABER_DENSE_FITQ", "0")
+    if native not in ("0", "1"):
+        raise ValueError("SABER_DENSE_FITQ must be 0 or 1")
+    if native == "1" and draft:
+        raise ValueError("SABER_DENSE_FITQ=1 requires a target-only 27B preset")
     env = {
         "PORT": str(port), "HOST": host,
         "PACK": model, "DRAFT": draft,
+        "SABER_DENSE_FITQ": native,
         "MODEL": alias or "Qwen3.8", "CNAME": f"saber-jaynet-{port}",
     }
     if repo:

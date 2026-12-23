@@ -5688,3 +5688,24 @@ def test_invalid_mechanical_format_gets_specific_retry_and_terminal_veto():
     out = asyncio.run(rt.run("Return only the number.", work_root=tempfile.mkdtemp()))
     assert len(seen) == 2 and out["status"] == "unverified"
     assert out["open_must"]
+
+
+def test_nemochonk_bare_tool_retry_never_executes_text():
+    bare = 'code.run[ARGS]{"command":"python -m pytest"}'
+    rt, seen = _runtime(_Registry(["code.run"]), [_final(bare), _final("done")])
+    out = asyncio.run(rt.run("q"))
+    assert out["answer"] == "done" and len(seen) == 2
+    assert any("did not run" in (m.get("content") or "") for m in seen[1])
+    assert not any(m["role"] == "tool" for m in seen[1])
+    rt, seen = _runtime(_Registry(["code.run"]), [_final(bare), _final(bare)])
+    out = asyncio.run(rt.run("q"))
+    assert out["status"] == "unverified" and len(seen) == 2
+    assert "never executed" in out["answer"]
+
+
+def test_nemochonk_tool_examples_stay_prose():
+    for text in ('Example: code.run[ARGS]{}', 'other[ARGS]{}',
+                 'code.run[ARGS]{} is an example', 'code.run[ARGS]{} or {}'):
+        rt, seen = _runtime(_Registry(["code.run"]), [_final(text)])
+        assert asyncio.run(rt.run("q"))["answer"] == text
+        assert len(seen) == 1

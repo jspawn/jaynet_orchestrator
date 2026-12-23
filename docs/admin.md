@@ -269,19 +269,26 @@ since the data dir isn't git-managed).
 Reasoning/`<think>` handling is automatic. This is the single most leveraged
 knob in the system — small prompt changes beat big ones.
 
-**Worker prompts** (`agent.worker_prompt`, enabled by default) give coding workers
-the shared `prompts/worker.md` and the strength module. Writing, creative,
-research, reasoning and swarm workers use their own module directly. A custom
-base or pin is still honored. These five profiles skip automatic project tests
-and worker-authored check scripts. Explicit verification commands still run.
-Swarm workers default to no tools. Writing and creative workers can read source
-files. Reasoning workers can also compute, and research workers can fetch sources.
-The **Worker
-prompts** section below edits them with the same overlay layering: per-part
-pins via `agent.worker_prompts`, or a `worker[-<tag>].md` overlay in the
-custom dir (the **new tag module…** button stages a module for a tag that has
-none — tags come from preset strengths and the `models.strengths` registry,
-nothing is hardcoded). Edits apply to the next delegated child, no restart.
+**Worker prompts** (`agent.worker_prompt`, enabled by default) apply to
+`specialist.delegate`, fresh strength-based `agent.spawn` calls and
+`agent.fanout`. Workers receive the shared `prompts/worker.md` plus their
+strength module. Writing, creative, research, OSINT, reasoning and swarm
+workers use their module alone unless you override the base. These workers
+skip automatic project checks. Explicit verification commands still run.
+OSINT defaults to web search, web retrieval and read-only file access.
+Swarm defaults to no tools.
+
+Image calls through `llm.call` on `local-vision` use the requested visual
+module alone, falling back to general vision for unknown tags. An explicit
+system prompt takes precedence. The STT module guides transcript work in
+a delegated language model. Whisper itself receives no worker prompt.
+The orchestration module applies to delegated planning. The selected brain
+keeps its own gate prompt and versioned overlay.
+
+In **Worker prompts**, a file pinned in `agent.worker_prompts` takes priority
+over a custom `worker[-<tag>].md` overlay, followed by the shipped module.
+Use **new tag module…** to add instructions for a custom strength.
+Edits apply on the next call without a restart.
 
 ### Tools
 

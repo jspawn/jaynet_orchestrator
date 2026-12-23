@@ -714,3 +714,41 @@ def test_privacy_counts_only_valid_runs_with_known_telemetry(tmp_path):
         assert store.privacy_stats(brain="variant")["interrupted"] == {"runs": 1, "passes": 0}
     finally:
         store.close()
+
+
+def test_specialist_substitution_invalidates_even_when_proxy_matches(tmp_path, monkeypatch):
+    from runtime import eval_delegation
+    monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
+    evidence = json.dumps({"calls": [{"selected_preset": "brain",
+        "specialist": "local-preset-brain", "children": [{"preset": "brain", "ok": True}],
+        "swaps": [{"preset": "writer", "outcome": "load_failed"}]}]})
+    monkeypatch.setattr(eval_delegation, "snapshot", lambda *args: evidence)
+    store = EvalStore(tmp_path / "eval.db")
+    for record in (True, False):
+        row = run(eval_runner.run_case(_FakeRuntime(["hello"]), _case(), store, record=record))
+        assert not row["passed"] and row["status"] == "invalid"
+        assert row["score"] is None and row["fallback"] == "writer->brain"
+        assert not row.get("auto_retriable")
+    assert store.results("demo")[0]["status"] == "invalid"
+    rt = _FakeRuntime(["hello"])
+    rt.config["eval"]["invalid_on_fallback"] = False
+    row = run(eval_runner.run_case(rt, _case(), store))
+    assert row["passed"] and row["fallback"] == "writer->brain"
+
+
+def test_specialist_substitution_is_per_call():
+    from runtime.eval_delegation import substitutions
+    assert substitutions(None) == []
+    assert substitutions(json.dumps({"calls": [
+        {"swaps": [{"preset": "A", "outcome": "load_failed"}]},
+        {"selected_preset": "B", "specialist": "local-preset-B"},
+        {"selected_preset": "A", "specialist": "local-preset-A",
+         "swaps": [{"preset": "A", "outcome": "probe_failed"}]},
+    ]})) == []
+    assert substitutions(json.dumps({"calls": [
+        {"selected_preset": "A", "specialist": "local-preset-B"},
+        {"selected_preset": "B", "specialist": "local-preset-B",
+         "children": [{"preset": "cloud:C", "ok": False}, {"preset": "B", "ok": True}]},
+        {"selected_preset": "B", "specialist": "local-preset-B",
+         "swaps": [{"preset": "D", "outcome": "probe_failed"}]},
+    ]})) == [("A", "B"), ("cloud:C", "B"), ("D", "B")]

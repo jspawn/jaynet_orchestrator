@@ -448,7 +448,8 @@ def _fallback_verdict(runtime, fb: dict, status: str, passed: bool,
     prefix = fb["notes_prefix"]
     if _fallback_invalid(getattr(runtime, "config", None), fb):
         status, passed = "invalid", False
-        prefix += ("[INVALID: LiteLLM fallback served turn(s) from a "
+        judged["score"] = None
+        prefix += ("[INVALID: fallback served turn(s) from a "
                    f"different model ({fb['fallback']}) — excluded from "
                    "the tally] ")
     if prefix:
@@ -457,10 +458,11 @@ def _fallback_verdict(runtime, fb: dict, status: str, passed: bool,
 
 
 def _fallback_fields(runtime, since_ts: float,
-                     tag: str | None = None) -> dict:
+                     tag: str | None = None, *, substitutions=()) -> dict:
     """judge_notes prefix + fallback column value for a case window (tag-
     scoped to the case's run tree when `tag` is set — see _fallbacks_since)."""
     pairs = _fallbacks_since(runtime, since_ts, tag)
+    pairs.extend(pair for pair in substitutions if pair not in pairs)
     if not pairs:
         return {"notes_prefix": "", "fallback": None}
     label = "[fallback: " + "; ".join(f"requested {a} served {b}"
@@ -2728,7 +2730,16 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     # turns) must be visible ON the row — otherwise the result reads as
     # specialist work done by the specialist (code-audit P1). Tag-scoped to
     # this case's run tree (ctx.fallback_tag), not the wall-clock window.
-    fb = _fallback_fields(runtime, case_t0, ctx.fallback_tag or None)
+    experiment = (variant or {}).get("experiment_overlay") or {}
+    prov = _provenance(runtime.config or {}, experiment=experiment,
+                       model=(variant or {}).get("model"))
+
+    from runtime.eval_delegation import snapshot, substitutions
+    evidence = await asyncio.to_thread(snapshot, ctx, prov, judged["judge_model"])
+    prov["delegation_json"] = evidence
+    replacements = substitutions(evidence)
+    fb = _fallback_fields(runtime, case_t0, ctx.fallback_tag or None,
+                          substitutions=replacements)
     status, passed = _fallback_verdict(runtime, fb, status, passed, judged)
     if any(eval_integrity.internal_tool(t) for t in _called_tools(transcript)):
         ctx.integrity.exposed.add("internal tool")
@@ -2740,11 +2751,8 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
         checks = "; ".join(check_failures)[:600] or "passed"
         judged["notes"] = f"Checks: {checks} | Judge: {judged['notes'] or ''}"
     judged["notes"] = ctx.integrity.summary() + str(judged["notes"] or "")
-    experiment = (variant or {}).get("experiment_overlay") or {}
-    prov = _provenance(runtime.config or {}, experiment=experiment,
-                       model=(variant or {}).get("model"))
-
     row = {"test_id": case.id, "passed": passed, "score": judged["score"],
+           "fallback": fb["fallback"],
            "judge_notes": judged["notes"], "judge_model": judged["judge_model"],
            "cost_usd": round(total_cost, 6), "tokens": total_tokens,
            "elapsed_s": round(time.monotonic() - started, 2), "status": status,
@@ -2758,8 +2766,6 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     row["cache_hit_ratio"] = cache_hit_ratio
     row["privacy_json"] = json.dumps(ctx.integrity.privacy.summary())
     if record:
-        from runtime.eval_delegation import snapshot
-        prov["delegation_json"] = await asyncio.to_thread(snapshot, ctx, prov, judged["judge_model"])
         # The result write must survive a transient store hiccup — a
         # 'database is locked' here used to escape run_case and abort the
         # suite AFTER the model spend was incurred, silently dropping the
@@ -2814,7 +2820,9 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
                 row["proposal_id"] = proposal["id"]
     row["check_failures"] = check_failures
     row["judge_error"] = judged["error"]
-    if status == "invalid" and not ctx.integrity.exposed and not infra_error:
+    # A healthy proxy cannot confirm a failed specialist will boot. Avoid
+    # repeating an expensive or broken GPU swap in the suite-end retry.
+    if status == "invalid" and not ctx.integrity.exposed and not infra_error and not replacements:
         # Fallback-invalidated rows are not terminal: run_suite re-queues
         # them ONCE at suite end when the fallback sources are healthy again
         # (_retry_invalid_once).

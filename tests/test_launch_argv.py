@@ -234,6 +234,14 @@ def test_saber_27b_fitq_target_only_maps_tp2_and_tp1(tmp_path):
     assert env["DRAFT"] == ""
     assert env["HIP_DEVICES"] == "0,1" and "DEVICE" not in env
     assert env["MODEL"] == "hemmingway-1.5-fitq-saber-tp2"
+    assert env["SABER_DENSE_FITQ"] == "0"
+    native = {**conf, "SABER_DENSE_FITQ": "1"}
+    _, active, _ = build_argv("saber", native, **_kwargs(gpu="0,1"))
+    assert active["SABER_DENSE_FITQ"] == "1"
+    with pytest.raises(ValueError, match="target-only"):
+        build_argv("saber", {**native, "MTP_MODEL": str(model)}, **_kwargs(gpu="0,1"))
+    with pytest.raises(ValueError, match="must be 0 or 1"):
+        build_argv("saber", {**conf, "SABER_DENSE_FITQ": "yes"}, **_kwargs(gpu="0,1"))
     assert env["MAX_CTX"] == "262144" and env["MAX_SEQS"] == "8"
     assert warns == []
     _, env_tp1, _ = build_argv(
