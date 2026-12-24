@@ -494,6 +494,8 @@ class SpawnService:
         child = None
         invocation_id = uuid.uuid4().hex[:12]
         try:
+            from .research import worker_task
+            task = worker_task(task, eval_privacy.active_research(), name, child_tools)
             await emit("subagent_start", budget_obj.iterations, {
                 "name": name or "sub-agent", "depth": self.depth + 1,
                 "model": model or self.runtime.model, "tools": child_tools,

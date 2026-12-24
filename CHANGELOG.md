@@ -5,6 +5,27 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.74.0 — 2026-12-24
+
+- **Search readiness.** Suites check search before each group of five
+  search-dependent cases. Two failed control queries skip that group without
+  scoring it. Set `eval.search_control_interval` to 0 to disable the check.
+- **Public research.** Verified public evals can retry an empty or failed
+  SearXNG search through Bing and Yahoo on the configured SearXNG server.
+  Set `eval.public_search_fallback_engines` to an empty string to disable the
+  fallback. Ordinary chats keep their existing providers.
+- **Evidence quality.** Research evals reject recognizable challenge pages,
+  HTTP errors and empty search responses. Bounded notes retain source excerpts,
+  repeat counts and worker leads across compaction. Possible date conflicts
+  are flagged for review.
+- **Reasoning and delegation.** After repeated completion cutoffs, fresh
+  evidence can trigger one extra reasoning turn capped at 2,048 tokens or
+  the lower configured limit. Research workers rotate through three approaches
+  to test alternatives and look for independent evidence.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.73.1 — 2026-12-24
 
 - **Evaluation integrity.** A judge verdict requires a boolean `pass` field.

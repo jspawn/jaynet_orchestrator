@@ -67,7 +67,8 @@ class BudgetsConfig(_Section):
 # ---- eval ------------------------------------------------------------------
 
 class EvalConfig(_Section):
-    search_control_interval: int = 0
+    search_control_interval: int = 5
+    public_search_fallback_engines: str = "bing,yahoo"
     enabled: bool = True
     max_cost_usd: float = 0.50
     suite_max_cost_usd: float = 2.00

@@ -155,10 +155,19 @@ def _read_only(name, args):
     return not any(args.get(k) for k in ("verify", "isolated", "resume_id", "allow_test_edits"))
 
 
+def public_web_config(config=None):
+    """Keep search probes and isolated workers on the same permitted backends."""
+    settings = (config or {}).get("eval") or {}
+    engines = settings.get("public_search_fallback_engines", "")
+    return {"browser_search": False, "tavily_enabled": False,
+            "searxng_fallback_engines": engines}
+
+
 @dataclass
 class Privacy:
     public: bool = False
     research: bool = False
+    workers: int = 0
     root: Path | None = None
     allowed: frozenset[str] = field(default_factory=frozenset)
     first: str | None = None
@@ -180,13 +189,13 @@ class Privacy:
                 "first_private_tool": self.first, "from_child": self.child,
                 "blocked_calls": self.blocked, "restricted_calls": self.restricted}
 
-    def bind(self, sandbox, overrides):
+    def bind(self, sandbox, overrides, config=None):
         self.root = Path(sandbox).resolve() / "public"
         self.root.mkdir(mode=0o700)
         overrides["architect_mode"] = "direct"
         overrides["router_controls"] = {"disable_fallbacks": True}
         overrides["tools_patch"].update({
-            "web": {"browser_search": False, "tavily_enabled": False},
+            "web": public_web_config(config),
             "code": {"delegate": {"auto_verify": False, "isolated": False, "verify": None}},
         })
         overrides["config_patch"]["agent"] = {

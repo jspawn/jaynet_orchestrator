@@ -27,7 +27,10 @@ def _endpoint(name, args):
         return "search"
     if name not in ("web.request", "web.fetch"):
         return None
-    if set(args) - {"url", "offset", "max_chars", "timeout_s", "method"}:
+    allowed = {"url", "offset", "max_chars", "timeout_s", "method"}
+    if name == "web.fetch" and not args.get("js"):
+        allowed.add("js")
+    if set(args) - allowed:
         return None
     if str(args.get("method", "GET")).upper() != "GET":
         return None
@@ -38,6 +41,15 @@ def _endpoint(name, args):
     except ValueError:
         pass
     return None
+
+
+def _unusable_read(name, args, result):
+    from .eval_privacy import active_research
+    if (name not in ("web.fetch", "web.request") or result.status != "ok"
+            or result.private or not isinstance(result.result, dict) or not active_research()):
+        return ""
+    from tools.web.quality import retrieval_error
+    return retrieval_error(args["url"], result.result)
 
 
 class RunTree:
@@ -97,6 +109,13 @@ class RunTree:
         self.pending.add(key)
         try:
             result = await tool.execute(args, ctx)
+            if name in ("web.request", "web.fetch"):
+                from .eval_integrity import screen_result
+                result = screen_result(name, result)
+            if reason := _unusable_read(name, args, result):
+                self._observe(key, endpoint, True)
+                return ToolResult(status="error", result=None, tool_name=name,
+                                  error=f"Unusable research response ({reason}). Try an independent source.")
             if endpoint == "search":
                 _searches.append((time.monotonic(), bool(result.status == "ok" and result.result)))
                 if result.status == "ok" or (result.error or "").startswith("no search backend"):
@@ -104,7 +123,7 @@ class RunTree:
             elif name == "web.fetch":
                 if result.status == "ok" and isinstance(result.result, dict):
                     self._observe(key, endpoint, bool(result.result.get("thin")))
-                elif (result.error or "").startswith("fetch failed: HTTP"):
+                elif (result.error or "").startswith(("fetch failed: HTTP", "Unusable research response")):
                     self._observe(key, endpoint, True)
             elif isinstance(result.result, dict):
                 code = result.result.get("status_code")
@@ -122,42 +141,63 @@ async def execute_tool(name, tool, args, ctx):
     return await tree.execute(name, tool, args, ctx)
 
 
+def needs_search(case):
+    """Offline research fixtures and direct fetches require no search service."""
+    required = getattr(case, "requires_tools", None) or []
+    expected = (getattr(case, "expect", None) or {}).get("must_use_tools") or []
+    return (bool(getattr(case, "public_digest", None)) or "browsecomp" in case.tags
+            or "web.search" in required or "web.search" in expected
+            or ("research" in case.tags and not getattr(case, "project", None)))
+
+
 class SearchControl:
-    """Optional suite-only check of the configured search engine, never case text."""
+    """Check known destinations without sending case material to any backend."""
 
     def __init__(self, config, interval):
-        self.endpoint = ((config.get("tools") or {}).get("web") or {}).get("search_endpoint")
+        self.config = config
         self.interval = interval
-        self.count = 0
-        self.failed = False
+        self.groups: dict[bool, tuple[int, bool]] = {}
+        self.public = False
 
     async def skip(self, case):
-        if self.interval <= 0 or not self.endpoint:
+        if self.interval <= 0 or not needs_search(case):
             return False
-        from .eval_privacy import research_case
-        if not research_case(case):
-            return False
-        if self.count % self.interval == 0:
-            self.failed = not await self.probe()
-        self.count += 1
-        return self.failed
+        self.public = bool(getattr(case, "public_digest", None))
+        count, failed = self.groups.get(self.public, (0, False))
+        if count % self.interval == 0:
+            failed = not await self.probe()
+        self.groups[self.public] = count + 1, failed
+        return failed
 
     async def probe(self):
         import asyncio
         import logging
 
-        import httpx
-
         from tools.web.search_fetch import WebSearch
-        for attempt in range(2):
+
+        from .eval_privacy import public_web_config
+        from .tool_base import ToolContext
+
+        tools = dict(self.config.get("tools") or {})
+        web = dict(tools.get("web") or {})
+        if self.public:
+            web.update(public_web_config(self.config))
+        tools["web"] = web
+        ctx = ToolContext(request_id="search-control", budget=None,
+                          config={**self.config, "tools": tools})
+        for attempt, (query, hosts) in enumerate((
+            ("Python official documentation", {"docs.python.org", "www.python.org", "python.org"}),
+            ("National Park Service Yellowstone", {"nps.gov", "www.nps.gov", "home.nps.gov"}),
+        )):
             if attempt:
                 await asyncio.sleep(2)
             try:
-                hits = await WebSearch()._search_searxng(self.endpoint, "Python official documentation", 8)
-                if any(urlsplit(hit["url"]).hostname in {"docs.python.org", "www.python.org", "python.org"}
-                       for hit in hits):
+                async with asyncio.timeout(45):
+                    result = await WebSearch().execute({"query": query, "max_results": 8}, ctx)
+                if result.status == "ok" and any(urlsplit(hit["url"]).hostname in hosts
+                                                 for hit in result.result):
                     return True
-            except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
-                pass
-        logging.getLogger(__name__).warning("Eval search control missed twice, skipping research until next probe")
+            except (TimeoutError, ValueError, TypeError, AttributeError, KeyError):
+                continue
+        logging.getLogger(__name__).warning("Eval search control missed twice, skipping until next probe")
         return False

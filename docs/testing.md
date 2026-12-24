@@ -185,12 +185,31 @@ The Admin status page counts completed search calls with results among the last
 It cannot establish the relevance of results or the health of individual engines.
 The counter stores timestamps and success flags only.
 
-Set `eval.search_control_interval` to 5 to check the configured SearXNG endpoint
-before the first research case and every five research cases thereafter. The
-probe searches for Python documentation and checks for a Python.org result.
-Two consecutive misses skip that group with an explicit reason. Other cases
-continue. The default is 0 because a provider may filter that query or another
-backend may still work. No case text goes into the probe.
+### Search readiness and research evidence
+
+The suite checks search before the first search-dependent case and every
+five such cases. Set `eval.search_control_interval` to 0 to disable checks.
+Public research and ordinary cases have separate counters. The probe uses
+fixed queries for Python documentation and Yellowstone, stopping at the
+first matching official host. Two misses skip the current group without
+adding failed measurements. Offline file fixtures can still run.
+
+For verified public research, `eval.public_search_fallback_engines` allows
+a second request to the configured SearXNG endpoint when its normal engines
+fail or return no usable hits. The shipped setting requests Bing and Yahoo
+through SearXNG. Set it to an empty string to disable. Ordinary chats retain
+their configured search providers. Public probes and workers keep browser
+search and Tavily disabled.
+
+Research evals reject anonymous reads that return HTTP errors, recognizable
+challenge pages or empty search results. Each run retains up to twelve
+public article excerpts outside transcript compaction and presents up to
+six as untrusted tool data. Repeated URLs count as one source. Overlapping
+subjects with different dates prompt review. These checks are heuristic.
+Worker assignments rotate between an alternative candidate, an attempt to
+disprove the leading candidate and a search starting from the requested fact.
+After two reasoning cutoffs, fresh evidence can trigger one additional
+reasoning turn capped at 2,048 completion tokens or the lower configured cap.
 
 Within a turn, duplicate pending reads and recently failed reads share a
 60-second cooldown. Three consecutive failed requests to one host and path,

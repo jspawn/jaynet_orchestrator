@@ -223,8 +223,13 @@ class CompletionCapGuard(FinalAnswerGuard):
                        "answer. Reply now — briefly and directly, no "
                        "tool calls.")
         if lock_think_off and not force_wrap:
-            message += (" Thinking is now disabled for the rest of this run "
-                        "to avoid repeated token-cap cutoffs.")
+            from .eval_privacy import active_research
+            if active_research():
+                message += (" Use tools directly. One short reasoning pass may follow fresh evidence. "
+                            "Compare conflicting sources and finish within budget.")
+            else:
+                message += (" Thinking is now disabled for the rest of this run "
+                            "to avoid repeated token-cap cutoffs.")
         # Replay the tail of the cut chain-of-thought so the model CONTINUES
         # from where it broke off instead of re-deriving the same chain
         # (and capping again).

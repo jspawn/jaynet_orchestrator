@@ -38,6 +38,7 @@ import httpx
 
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
+from tools.web.quality import search_page_error
 
 try:
     import trafilatura
@@ -333,6 +334,16 @@ def html_to_text(body: str) -> str:
     return text.strip()
 
 
+def _usable_search_url(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urlparse(value)
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and parsed.username is None
+    except ValueError:
+        return False
+
+
 def _parse_ddg_html(body: str, n: int) -> list[dict]:
     """Parse DDG html-endpoint results (anchor + snippet pairs). Shared by
     the plain-HTTP DDG backend and the browser SERP scrape, which renders
@@ -351,6 +362,8 @@ def _parse_ddg_html(body: str, n: int) -> list[dict]:
             from urllib.parse import parse_qs, unquote
             qs = parse_qs(url.split("?", 1)[1])
             url = unquote(qs.get("uddg", [""])[0])
+        if not _usable_search_url(url):
+            continue
         title = re.sub(r"<[^>]+>", "", m.group(2))
         snippet = re.sub(r"<[^>]+>", "", m.group(3))
         out.append({
@@ -408,7 +421,17 @@ class WebSearch(Tool):
             except Exception as e:
                 errors.append(f"searxng: {type(e).__name__}: {e}")
 
-        if _tavily_key() and cfg.get("tavily_enabled", True):
+            engines = cfg.get("searxng_fallback_engines")
+            if engines:
+                try:
+                    res = await self._search_searxng(endpoint, query, n, engines=engines)
+                    if res:
+                        return res, errors
+                    errors.append("searxng fallback: 0 results")
+                except Exception as e:
+                    errors.append(f"searxng fallback: {type(e).__name__}: {e}")
+
+        if cfg.get("tavily_enabled", True) and _tavily_key():
             try:
                 res = await self._search_tavily(query, n, cfg)
                 if res:
@@ -485,18 +508,29 @@ class WebSearch(Tool):
             })
         return out
 
-    async def _search_searxng(self, endpoint: str, query: str, n: int) -> list[dict]:
+    async def _search_searxng(self, endpoint: str, query: str, n: int, *,
+                              engines: str = "") -> list[dict]:
+        params = {"q": query, "format": "json"}
+        if engines:
+            params["engines"] = engines
         async with httpx.AsyncClient(timeout=15, headers={"User-Agent": _UA}) as client:
-            r = await client.get(endpoint, params={"q": query, "format": "json"})
+            r = await client.get(endpoint, params=params)
             r.raise_for_status()
             data = r.json()
         out = []
-        for item in (data.get("results") or [])[:n]:
-            out.append({
-                "title": item.get("title", "")[:200],
-                "url": item.get("url", ""),
-                "snippet": (item.get("content") or "")[:300],
-            })
+        for item in data.get("results") or []:
+            if not isinstance(item, dict) or not _usable_search_url(item.get("url")):
+                continue
+            title = str(item.get("title") or "")[:200]
+            snippet = str(item.get("content") or "")[:300]
+            if not search_page_error(title + " " + snippet):
+                out.append({"title": title, "url": item["url"], "snippet": snippet})
+            if len(out) >= n:
+                break
+        if not out and data.get("unresponsive_engines"):
+            failures = [f"{str(x[0])[:32]}: {str(x[1])[:60]}" for x in data["unresponsive_engines"][:6]
+                        if isinstance(x, list) and len(x) >= 2]
+            raise ValueError("no usable hits (" + ", ".join(failures) + ")")
         return out
 
     async def _search_ddg(self, query: str, n: int) -> list[dict]:
@@ -505,6 +539,8 @@ class WebSearch(Tool):
             r = await client.post(_DDG_URL, data={"q": query}, timeout=15)
             r.raise_for_status()
             body = r.text
+        if reason := search_page_error(body, search=True):
+            raise ValueError(reason)
         return _parse_ddg_html(body, n)
 
     async def _search_browser(self, query: str, n: int,
@@ -622,6 +658,11 @@ class WebFetch(Tool):
         except Exception as e:
             return ToolResult(status="error", result=None,
                               error=f"fetch failed: {type(e).__name__}: {e}")
+
+        # Check raw markup too: extraction can erase the only challenge marker.
+        from runtime.eval_privacy import active_research
+        if active_research() and (reason := search_page_error(html)):
+            return ToolResult(status="error", result=None, error=f"Unusable research response ({reason})")
 
         # trafilatura main-content extraction first (drops the nav/footer/
         # sidebar boilerplate a tag-strip sends to the model); fall back to

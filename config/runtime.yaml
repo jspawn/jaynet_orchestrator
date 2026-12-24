@@ -308,7 +308,10 @@ watchdog:
 # clock (iteration/token ceilings stay disabled). Results + gated improvement
 # proposals land in eval.db; admin area: Eval → Proposals.
 eval:
-  search_control_interval: 0
+  search_control_interval: 5  # two failed controls skip the group, 0 disables
+  # Verified public research only. On zero results retry the configured
+  # SearXNG endpoint with these engines. Set to "" to keep server defaults.
+  public_search_fallback_engines: "bing,yahoo"
   enabled: true
   max_cost_usd: 0.50          # per test case (harness turns + judge + driver)
   suite_max_cost_usd: 2.00    # per bulk run (eval.run with a tag)

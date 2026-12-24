@@ -1552,7 +1552,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 "tokens_cached": rs.budget.tokens_cached,
             })
 
+        from runtime.research import ResearchNotes
         from runtime.run_tree import RunTree
+        research_notes = ResearchNotes(user_message) if eval_privacy.active_research() else None
         ctx = ToolContext(
             run_tree=_run_tree or RunTree(run_config), run_depth=depth,
             request_id=run_id,
@@ -1846,11 +1848,16 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     rs, st, work_root=work_root, goal_text=goal_text)
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
                 call_think = think and not rs.think_off_next and not rs.think_off_run
+                call_sampling = eff_sampling
+                if research_notes:
+                    call_messages, recovery, call_sampling = research_notes.prepare(
+                        rs, call_messages, think, eff_sampling)
+                    call_think = call_think or recovery
                 rs.think_off_next = False
                 turn, msg, tool_calls = await self._run_model_turn(
                     rs, call_messages, _turn_tools, call_think,
                     emit, emit_token, emit_cost,
-                    model=eff_model, sampling=eff_sampling, stream=stream)
+                    model=eff_model, sampling=call_sampling, stream=stream)
 
                 # The wrap-up turn ran with tools OFF but the model still tried
                 # to call tools — cut the run rather than re-enter the guard
@@ -1974,6 +1981,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
+                if research_notes:
+                    research_notes.observe(plans)
                 _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
                 # generation made progress (reset); a turn of ONLY ACTIVE

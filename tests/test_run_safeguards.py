@@ -167,7 +167,7 @@ async def test_search_control_requires_known_host(monkeypatch):
     from tools.web.search_fetch import WebSearch
     control = SearchControl({"tools": {"web": {"search_endpoint": "mock"}}}, 3)
     mock = AsyncMock(side_effect=[[{"url": "https://docs.python.org.example/"}],
-                                  [{"url": "https://docs.python.org/3/"}]])
+                                  [{"url": "https://www.nps.gov/yell/"}]])
     monkeypatch.setattr(WebSearch, "_search_searxng", mock)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     assert await control.probe()

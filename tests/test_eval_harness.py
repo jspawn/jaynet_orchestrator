@@ -311,7 +311,7 @@ class _FakeRegistry:
 class _FakeRuntime:
     """Stands in for AgentRuntime: canned per-message answers."""
     def __init__(self, answers):
-        self.config = {"eval": {"judge_temperature": 0.0},
+        self.config = {"eval": {"judge_temperature": 0.0, "search_control_interval": 0},
                        "privacy": {}, "costs": {}}
         self.registry = _FakeRegistry()
         self.model = "fake-brain"      # recorded as results.brain by run_case

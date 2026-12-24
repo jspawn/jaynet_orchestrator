@@ -1,0 +1,216 @@
+"""Offline research controls, independent of the installed search service."""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from runtime import eval_privacy
+from runtime.research import ResearchNotes, worker_task
+from runtime.run_tree import RunTree, SearchControl, needs_search
+from runtime.tool_base import ToolContext, ToolResult
+from tools.web.quality import retrieval_error
+from tools.web.search_fetch import WebSearch
+
+
+def _case(public=False, tags=(), **kwargs):
+    return SimpleNamespace(public_digest="verified" if public else None, tags=tags, **kwargs)
+
+
+def test_search_scope():
+    assert needs_search(_case(public=True))
+    assert needs_search(_case(tags=["browsecomp"]))
+    assert needs_search(_case(expect={"must_use_tools": ["web.search"]}))
+    assert needs_search(_case(requires_tools=["web.search"]))
+    assert not needs_search(_case(tags=["research"], project={"files": ["evidence"]}))
+    assert not needs_search(_case(expect={"must_not_use_tools": ["web.search"]}))
+
+
+@pytest.mark.asyncio
+async def test_controls_keep_public_and_ordinary_results_separate(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    seen = []
+
+    async def probe(self, args, ctx):
+        seen.append((args["query"], ctx.config["tools"]["web"]))
+        return ToolResult("ok", [{"url": "https://docs.python.org/"}] if len(seen) == 1 else [])
+
+    monkeypatch.setattr(WebSearch, "execute", probe)
+    config = {"tools": {"web": {"browser_search": True}}}
+    control = SearchControl(config, 5)
+    assert not await control.skip(_case(tags=["research"]))
+    assert await control.skip(_case(public=True))
+    assert not await control.skip(_case(tags=["research"]))
+    assert len(seen) == 3 and not seen[1][1]["tavily_enabled"] and not seen[1][1]["browser_search"]
+    assert config["tools"]["web"] == {"browser_search": True}
+    assert not await SearchControl(config, 0).skip(_case(public=True))
+
+
+@pytest.mark.asyncio
+async def test_search_fallback_only_after_miss(monkeypatch):
+    hit = [{"title": "Documentation", "url": "https://docs.python.org/"}]
+    searx = AsyncMock(side_effect=[[], hit, hit])
+    monkeypatch.setattr(WebSearch, "_search_searxng", searx)
+    cfg = {"search_endpoint": "http://local/search", "searxng_fallback_engines": "bing,yahoo"}
+    ctx = ToolContext("test", {"tools": {"web": cfg}}, None)
+    for _ in range(2):
+        out = await WebSearch().execute({"query": "docs"}, ctx)
+        assert out.result == hit
+    assert [c.kwargs for c in searx.await_args_list] == [{}, {"engines": "bing,yahoo"}, {}]
+
+
+@pytest.mark.parametrize("response", [
+    {"status_code": 403}, {"body": "  "}, {"content": "No results found"},
+    {"body": '<html><form id="challenge-form">'}, {"body": "<title>Access Denied</title>"},
+    {"json": {"results": []}}, {"json": {"query": {"search": []}}},
+])
+@pytest.mark.asyncio
+async def test_bad_research_reads_are_errors_and_trigger_cooldown(monkeypatch, response):
+    monkeypatch.setattr(eval_privacy, "active_research", lambda: True)
+    tree = RunTree({"loop_guard": {"research_failures": 1}})
+    tool = SimpleNamespace(execute=AsyncMock(return_value=ToolResult("ok", response)))
+    args = {"url": "https://example.org/search?q=x"}
+    assert (await tree.execute("web.request", tool, args, None)).status == "error"
+    assert "paused" in (await tree.execute("web.request", tool, args, None)).error
+    assert tool.execute.await_count == 1
+
+
+def test_real_article_is_not_a_challenge():
+    assert not retrieval_error("https://example.org/article", {"content": "How CAPTCHA works"})
+    assert not retrieval_error("https://example.org/article", {"content": "No results found in trials"})
+
+
+def _read(host, text, private=False):
+    data = {"url": f"https://{host}/story", "content": text}
+    return dict(name="web.fetch", args={"url": data["url"]},
+                result=ToolResult("ok", data, private=private))
+
+
+def test_evidence_keeps_conflicts_and_repeat_count_outside_compaction():
+    notes = ResearchNotes("When was the station manager employed?")
+    a = _read("first.example", "Station manager employed from 1991 to 1994.")
+    b = _read("other.example", "Station manager employed in 1986.")
+    notes.observe([a, b, a, _read("hidden.example", "private data", True)])
+    notes.observe([_read(f"{n}.example", "unrelated material") for n in range(20)])
+    result = notes.snapshot()
+    assert len(notes.sources) == 12 and len(result["sources"]) <= 6
+    assert result["possible_date_conflicts"] == [[1, 2]]
+    assert result["sources"][0]["reads"] == 2
+    assert "hidden" not in str(result)
+    messages = [{"role": "tool", "content": "compacted"}, {"role": "user", "content": "verify"}]
+    rendered = notes._annotate(messages)
+    assert "1991" in rendered[0]["content"] and "1986" in rendered[0]["content"]
+    assert messages[0]["content"] == "compacted" and rendered[1] == messages[1]
+
+
+def test_recovery_requires_fresh_evidence_and_is_bounded():
+    state = SimpleNamespace(think_off_run=True, think_off_next=False, wrap_up=False)
+    notes = ResearchNotes("date")
+    sampling = {"max_tokens": 8192, "temperature": 0.2}
+    assert not notes.prepare(state, [], True, sampling)[1]
+    notes.observe([_read("source.example", "date 1996")])
+    assert not notes.prepare(state, [], False, sampling)[1]
+    notes.observe([_read("new.example", "date 1986")])
+    _, recover, params = notes.prepare(state, [], True, sampling)
+    assert recover and params == {"max_tokens": 2048, "temperature": 0.2}
+    assert sampling["max_tokens"] == 8192
+    notes.observe([_read("two.example", "date 1980")])
+    assert not notes.prepare(state, [], True, sampling)[1]
+
+
+def test_worker_strategies_are_case_local_and_leave_extractors_alone():
+    p = eval_privacy.Privacy(research=True)
+    assignment = "Find the record."
+    for name, tools in [("extractor", ["web.fetch"]), ("solver", ["fs.read"])]:
+        assert worker_task(assignment, p, name, tools) == assignment
+    prompts = [worker_task(assignment, p, "research", ["web.search"]) for _ in range(3)]
+    assert len(set(prompts)) == 3 and all(s.startswith(assignment) for s in prompts)
+    assert worker_task(assignment, None, "research", ["web.search"]) == assignment
+
+
+@pytest.mark.asyncio
+async def test_suite_skips_only_web_work_when_probe_fails(tmp_path, monkeypatch):
+    from runtime import eval_runner
+    from runtime.eval_store import EvalStore
+    from tests.test_eval_harness import _case as case
+    from tests.test_eval_harness import _FakeRuntime
+
+    runtime = _FakeRuntime(["offline"])
+    runtime.config["eval"].pop("search_control_interval")
+    monkeypatch.setattr(SearchControl, "probe", AsyncMock(return_value=False))
+    store = EvalStore(tmp_path / "eval.db")
+    try:
+        summary = await eval_runner.run_suite(runtime, [
+            case(id="network", judge=False), case(id="offline", judge=False, expect={})], store)
+        assert summary["ran"] == 1 and summary["results"][0]["skipped"]
+        assert [row["test_id"] for row in store.results()] == ["offline"]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_recovery_in_real_loop(monkeypatch):
+    from runtime.tool_base import Tool
+    from tests.test_loop_regressions import _final, _Registry, _runtime, _tc
+
+    class Page(Tool):
+        name = "web.fetch"
+        description = "read"
+        parameters = {"type": "object", "properties": {"url": {"type": "string"}}}
+
+        async def execute(self, args, ctx):
+            return ToolResult("ok", {"url": args["url"], "content": "The record was issued in 1999."})
+
+    rt, _ = _runtime(_Registry([], real={"web.fetch": Page()}), [])
+    p = eval_privacy.Privacy(research=True)
+    monkeypatch.setattr(eval_privacy, "active_research", lambda: p)
+    turns = []
+    cap = {"message": _final(""), "finish_reason": "length", "usage": {"completion_tokens": 8192}}
+
+    def fetch(n):
+        return {"message": _tc("web.fetch", json.dumps({"url": f"https://example.org/{n}"})),
+                "finish_reason": "tool_calls", "usage": {}}
+
+    sequence = [cap, fetch(1), cap, fetch(2), fetch(3), {"message": _final("done"), "usage": {}}]
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        turns.append((think, sampling or {}, str(messages)))
+        return sequence.pop(0)
+
+    rt._model_turn = model
+    out = await rt.run("Research the date", think=True)
+    assert out["answer"] == "done"
+    assert [t[0] for t in turns] == [True, False, True, False, True, False]
+    assert turns[4][1]["max_tokens"] == 2048 and "Research notes" in turns[4][2]
+
+
+def test_worker_reports_are_leads_never_primary_sources():
+    notes = ResearchNotes("Who served?")
+    payload = {"children": [{"answer": "verify this lead"},
+                            {"answer": "sensitive", "private_tainted": True}]}
+    notes.observe([dict(name="agent.fanout", args={}, result=ToolResult("ok", payload))])
+    assert notes.snapshot()["unverified_worker_leads"] == ["verify this lead"]
+    assert not notes.sources
+
+
+def test_search_page_echoes_are_excluded_and_early_decade_is_flagged():
+    notes = ResearchNotes("A historian was a school teacher. Which years did this historian teach?")
+    a = _read("one.example", "Historian and school teacher. " + "Filler. " * 70
+              + "The historian would teach in the early 90s.")
+    b = _read("two.example", "The historian would teach from 1981 until 1983.")
+    echo = _read("search.example", "Historian teach early 90s 1981 1983")
+    echo["result"].result["url"] += "?q=historian"
+    notes.observe([a, echo, b])
+    assert len(notes.sources) == 2 and notes.snapshot()["possible_date_conflicts"] == [[1, 2]]
+
+
+def test_public_search_engine_override_is_local_to_the_case(tmp_path):
+    p = eval_privacy.Privacy(public=True)
+    config = {"eval": {"public_search_fallback_engines": "test"},
+              "tools": {"web": {"search_endpoint": "local"}}}
+    sandbox = {"config_patch": {}, "tools_patch": {}}
+    p.bind(tmp_path, sandbox, config)
+    assert sandbox["tools_patch"]["web"]["searxng_fallback_engines"] == "test"
+    assert "searxng_fallback_engines" not in config["tools"]["web"]
+    assert not eval_privacy.public_web_config({})["searxng_fallback_engines"]
