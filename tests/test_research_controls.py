@@ -150,7 +150,9 @@ async def test_suite_skips_only_web_work_when_probe_fails(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_recovery_in_real_loop(monkeypatch):
+@pytest.mark.parametrize("recovery_caps", [True, False])
+async def test_recovery_in_real_loop(monkeypatch, recovery_caps):
+    from runtime import eval_integrity
     from runtime.tool_base import Tool
     from tests.test_loop_regressions import _final, _Registry, _runtime, _tc
 
@@ -165,6 +167,7 @@ async def test_recovery_in_real_loop(monkeypatch):
     rt, _ = _runtime(_Registry([], real={"web.fetch": Page()}), [])
     p = eval_privacy.Privacy(research=True)
     monkeypatch.setattr(eval_privacy, "active_research", lambda: p)
+    state = eval_integrity.Integrity("research")
     turns = []
     cap = {"message": _final(""), "finish_reason": "length", "usage": {"completion_tokens": 8192}}
 
@@ -172,16 +175,27 @@ async def test_recovery_in_real_loop(monkeypatch):
         return {"message": _tc("web.fetch", json.dumps({"url": f"https://example.org/{n}"})),
                 "finish_reason": "tool_calls", "usage": {}}
 
-    sequence = [cap, fetch(1), cap, fetch(2), fetch(3), {"message": _final("done"), "usage": {}}]
+    sequence = [cap, fetch(1), cap, fetch(2)]
+    if recovery_caps:
+        sequence.append({**cap, "usage": {"completion_tokens": 2048}})
+    sequence.extend([fetch(3), {"message": _final("done"), "usage": {}}])
 
     async def model(messages, tools_schema, model=None, think=True, sampling=None):
-        turns.append((think, sampling or {}, str(messages)))
+        turns.append((think, sampling or {}, str(messages), bool(tools_schema)))
         return sequence.pop(0)
 
     rt._model_turn = model
-    out = await rt.run("Research the date", think=True)
+    token = eval_integrity.ACTIVE.set(state)
+    try:
+        out = await rt.run("Research the date", think=True)
+    finally:
+        eval_integrity.ACTIVE.reset(token)
     assert out["answer"] == "done"
-    assert [t[0] for t in turns] == [True, False, True, False, True, False]
+    assert [t[0] for t in turns] == [True, False, True, False, True, False] + [False] * recovery_caps
+    assert turns[5][3] and out["tools_used"].count("web.fetch") == 3
+    assert state.limits["bounded_thinking_recovery"] == [5]
+    assert "tools_disabled_for_wrap_up" not in state.limits
+    assert state.limits["completion_cutoff"] == ([1, 3, 5] if recovery_caps else [1, 3])
     assert turns[4][1]["max_tokens"] == 2048 and "Research notes" in turns[4][2]
 
 
@@ -214,3 +228,89 @@ def test_public_search_engine_override_is_local_to_the_case(tmp_path):
     assert sandbox["tools_patch"]["web"]["searxng_fallback_engines"] == "test"
     assert "searxng_fallback_engines" not in config["tools"]["web"]
     assert not eval_privacy.public_web_config({})["searxng_fallback_engines"]
+
+
+@pytest.mark.parametrize(("answer", "expected", "matches"), [
+    ("1988 to 1996", "1988-96", True),
+    ("1988–1996", "1988-96", True),
+    ("from 1988 to 1996.", "1988—96", True),
+    ("1988-96", "1988 to 1996", True),
+    ("1999-02", "1999 to 2002", False),
+    ("2001-09", "2001 to 2009", False),
+    ("1988-87", "1988 to 1987", False),
+    ("1988 to 1995", "1988-96", False),
+    ("1988 to 1996 or 1997", "1988-96", False),
+    ("1988 to 1996", "1988-96 months", False),
+])
+def test_browsecomp_year_spans_are_complete_and_unambiguous(answer, expected, matches):
+    from runtime.eval_cases import EvalCase
+    from runtime.eval_runner import check_expectations
+    case = EvalCase("public", "span", tags=["browsecomp"], expect={"answer_exact_any": [expected]})
+    turns = [{"answer": f"Evidence.\nFINAL ANSWER: {answer}", "status": "ok", "tools": []}]
+    assert (not check_expectations(case, turns)) == matches
+    case.tags = ["gaia"]
+    assert check_expectations(case, turns)
+
+
+def test_review_counts_only_joint_terms_across_rounds():
+    from runtime.research import CandidateReview
+    review = CandidateReview({"already", "given"})
+
+    def query(q):
+        return {"name": "web.search", "args": {"query": q}, "result": ToolResult("ok", [])}
+
+    for _ in range(6):
+        assert not review.observe([query("alpha already"), query("beta given")], False)
+    candidate = [query("alpha beta")]
+    excluded = [
+        {**candidate[0], "blocked": True},
+        {**candidate[0], "result": ToolResult("error", None)},
+        {**candidate[0], "result": ToolResult("ok", [], private=True)},
+        {**candidate[0], "args": "invalid"},
+    ]
+    for _ in range(6):
+        assert not review.observe(excluded, False)
+    for _ in range(4):
+        assert not review.observe(candidate, False)
+    assert not review.observe([], True)
+    for _ in range(2):
+        assert not review.observe(candidate * 8, True)
+    for _ in range(2):
+        assert not review.observe(candidate * 8, False)
+        note = review.observe(candidate, False)
+        assert "second candidate" in note and "alpha" not in note
+    assert not any(review.observe(candidate, False) for _ in range(10))
+
+
+@pytest.mark.asyncio
+async def test_judge_receives_actual_parent_limits_per_turn(tmp_path, monkeypatch):
+    from runtime import eval_integrity, eval_runner
+    from runtime.eval_store import EvalStore
+    from tests.test_eval_harness import _case as case
+    from tests.test_eval_harness import _FakeRuntime, _judge_ok
+
+    class Limited(_FakeRuntime):
+        async def run(self, message, **kwargs):
+            state = eval_integrity.ACTIVE.get()
+            if not self.calls:
+                state.observe(0, "model_turn_capped", 7, {"think_off_run": True})
+                state.observe(1, "model_turn_capped", 99, {})
+                state.limit("tools_disabled_for_wrap_up", 8)
+            return await super().run(message, **kwargs)
+
+    prompts = []
+
+    async def judge(cfg, alias, messages, **kwargs):
+        prompts.append(messages[1]["content"])
+        return await _judge_ok(cfg, alias, messages, **kwargs)
+
+    monkeypatch.setattr(eval_runner, "_model_text", judge)
+    store = EvalStore(tmp_path / "eval.db")
+    try:
+        await eval_runner.run_case(Limited(["a", "b"]), case(turns=["one", "two"]), store)
+    finally:
+        store.close()
+    assert prompts[0].count("HARNESS LIMITS") == 1
+    assert '"tools_disabled_for_wrap_up": [8]' in prompts[0]
+    assert '"completion_cutoff": [7]' in prompts[0]
+    assert prompts[0].index("HARNESS LIMITS") < prompts[0].index("--- turn 2")

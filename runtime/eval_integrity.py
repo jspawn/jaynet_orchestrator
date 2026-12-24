@@ -61,6 +61,29 @@ class Integrity:
     exposed: set[str] = field(default_factory=set)
     privacy: Privacy = field(default_factory=Privacy)
 
+    limits: dict[str, list[int]] = field(default_factory=dict)
+
+    def observe(self, depth, event, iteration, data):
+        """Keep only bounded, harness-generated diagnostics in the judge transcript."""
+        if event == "tool_result":
+            self.privacy.observe(depth, data)
+        if depth:
+            return
+        if event == "model_turn_capped":
+            self.limit("completion_cutoff", iteration)
+            if data.get("think_off_run"):
+                self.limit("thinking_limited", iteration)
+        elif event == "stall_hard_stop" and data.get("armed"):
+            self.limit("stall_restrictions_armed", iteration)
+        elif event == "tool_result" and str(data.get("error") or "").startswith(
+                ("Unavailable in isolated public research", "blocked by privacy", "Public research stopped")):
+            self.limit("policy_refusal", iteration)
+
+    def limit(self, key, iteration):
+        turns = self.limits.setdefault(key, [])
+        if len(turns) < 12 and iteration not in turns:
+            turns.append(iteration)
+
     def source(self, value: object) -> bool:
         text = _normalize(value)
         if self.case_id.startswith("gaia-"):

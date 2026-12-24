@@ -210,6 +210,22 @@ Worker assignments rotate between an alternative candidate, an attempt to
 disprove the leading candidate and a search starting from the requested fact.
 After two reasoning cutoffs, fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.
+If that turn also reaches its cap, reasoning stays off and the agent can
+continue using tools within the remaining budget. Stall, privacy and
+wrap-up restrictions still apply.
+
+Repeated search terms can trigger up to two reminders per research run to
+test another candidate against the weakest clue. The check tracks word
+pairs outside the question across six successful search rounds. It fires
+after five rounds with the same pair or eight occurrences across at least
+two rounds. Fresh article evidence resets the window.
+
+BrowseComp exact matching accepts equivalent complete year ranges such as
+`1988-96` and `1988 to 1996`. A two-digit end year must exceed 12 and
+fall later in the same century. The judge receives the deterministic
+result and a per-turn record of parent cutoffs, recovery, stall controls,
+policy refusals and forced wrap-up so it can distinguish tool availability
+at the start from later restrictions.
 
 Within a turn, duplicate pending reads and recently failed reads share a
 60-second cooldown. Three consecutive failed requests to one host and path,

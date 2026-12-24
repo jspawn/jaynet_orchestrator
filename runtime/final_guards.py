@@ -183,7 +183,8 @@ class CompletionCapGuard(FinalAnswerGuard):
     guard, but repeated cap-outs escalate: on the 2nd hit thinking is locked
     off for the rest of the run (gaia-7673d772 / gaia-9318445f ping-ponged
     10–14× between 8192-token thinking and 1-turn tool calls), on the 3rd hit
-    tools close for a direct reply, and after max_run_fires the guard stops."""
+    tools close for a direct reply except on a bounded research recovery.
+    After max_run_fires the guard stops."""
     name = "cap"
     reset_after_tools = True
     max_run_fires = 3
@@ -199,6 +200,19 @@ class CompletionCapGuard(FinalAnswerGuard):
         model = self.gctx.eff_model
         switchable = _can_switch_think(self.gctx, require_call_think=True)
         repeated = self.total_fires >= 1
+        # A deliberately short research recovery can exhaust its allowance
+        # even though the worker still has useful tool work and budget left.
+        if switchable and rs.think_off_run and not rs.wrap_up and rs.tools_schema:
+            from .eval_privacy import active_research
+            if active_research():
+                return Nudge("model_turn_capped",
+                             {"model": model, "think_off": True, "think_off_run": True,
+                              "completion_tokens": (self.gctx.turn.get("usage") or {})
+                              .get("completion_tokens")},
+                             "The short reasoning pass ended. Tools remain available. "
+                             "Check the weakest clue independently or try another candidate "
+                             "before concluding. Use short tool calls without further thinking.",
+                             think_off=True, think_off_run=True)
         force_wrap = self.total_fires >= self.max_run_fires - 1
         lock_think_off = repeated and switchable
         needs_tool = False if force_wrap else _needs_tool_action(self.gctx, rs)

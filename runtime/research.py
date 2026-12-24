@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter, deque
 from dataclasses import dataclass
+from itertools import combinations
 from urllib.parse import parse_qs, urlsplit
 
 _TERMS = re.compile(r"[^\W\d_]{4,}")
@@ -76,12 +78,49 @@ def _source(data, terms, focus):
     return Source(url[:512], excerpt, rank(excerpt))
 
 
+class CandidateReview:
+    """Detect repeated search focus across turns without new article evidence."""
+
+    def __init__(self, terms):
+        self.excluded = terms | {"site", "https", "wikipedia", "official", "website", "source"}
+        self.rounds: deque[Counter] = deque(maxlen=6)
+        self.sent = 0
+
+    def observe(self, plans, fresh):
+        if fresh:
+            self.rounds.clear()
+            return ""
+        if self.sent >= 2:
+            return ""
+        queries = [str(p["args"].get("query") or "")[:500] for p in plans
+                   if p["name"] == "web.search" and isinstance(p.get("args"), dict)
+                   and not p.get("blocked") and not p["result"].private and p["result"].status == "ok"]
+        if not queries:
+            return ""
+        # Count terms that really occurred together. One large fanout alone
+        # is not a loop. Keep raw query text out of the instruction.
+        batch = Counter(pair for query in queries[:20]
+                        for pair in combinations(sorted(_terms(query) - self.excluded)[:16], 2))
+        self.rounds.append(batch)
+        repeated = Counter(pair for group in self.rounds for pair in group)
+        if not any(count >= 5 or (count >= 2 and sum(g[pair] for g in self.rounds) >= 8)
+                   for pair, count in repeated.items()):
+            return ""
+        self.rounds.clear()
+        self.sent += 1
+        return ("Several searches reused the same terms without a new source page. "
+                "Check the best lead against the weakest clue. If it fails, drop the assumed "
+                "name, location or date and search from another clue. Compare a second "
+                "candidate before committing. State any remaining gap.")
+
+
 class ResearchNotes:
     def __init__(self, question):
         prompt = question[:4000] if isinstance(question, str) else ""
         self.terms = _terms(prompt)
         questions = re.findall(r"[^.!?\n]+[?]", prompt)
         self.focus = _terms(questions[-1]) if questions else set()
+        self.review = CandidateReview(self.terms)
         self.sources: dict[str, Source] = {}
         self.failed_hosts: dict[str, int] = {}
         self.leads: list[str] = []
@@ -106,6 +145,7 @@ class ResearchNotes:
                 item = _source(result.result, self.terms, self.focus)
                 if item:
                     self._remember(item)
+        return self.review.observe(plans, self.fresh)
 
     def _leads(self, result):
         if result.status != "ok" or not isinstance(result.result, dict):

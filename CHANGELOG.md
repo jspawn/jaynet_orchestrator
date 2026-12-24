@@ -5,6 +5,22 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.74.1 — 2026-12-24
+
+- **BrowseComp scoring.** Exact checks accept equivalent year ranges such as
+  `1988-96` and `1988 to 1996`. Shortened end years must exceed 12 and fall
+  later in the same century. Historical results remain unchanged.
+- **Research recovery.** Reaching the short recovery turn's reasoning limit
+  leaves tools available within the remaining budget. Privacy and stall
+  controls still apply.
+- **Candidate review.** Repeated searches without fresh article evidence
+  can prompt up to two reminders to test another candidate.
+- **Judge context.** Judges receive parent turn limits, including reasoning
+  cutoffs and forced tool shutdowns, alongside initial tool eligibility.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.74.0 — 2026-12-24
 
 - **Search readiness.** Suites check search before each group of five

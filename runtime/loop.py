@@ -1383,8 +1383,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
 
         async def emit(event_type: str, iteration: int, data: dict) -> None:
             protocol.check(event_type, data)
-            if event_type == "tool_result" and (state := eval_integrity.ACTIVE.get()):
-                state.privacy.observe(depth, data)
+            if state := eval_integrity.ACTIVE.get():
+                state.observe(depth, event_type, iteration, data)
             try:
                 self.trace.log(run_id, event_type, iteration, data)
             except Exception:
@@ -1847,13 +1847,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _anchor, _anchor_mode = await self._turn_anchor(
                     rs, st, work_root=work_root, goal_text=goal_text)
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
-                call_think = think and not rs.think_off_next and not rs.think_off_run
-                call_sampling = eff_sampling
-                if research_notes:
-                    call_messages, recovery, call_sampling = research_notes.prepare(
-                        rs, call_messages, think, eff_sampling)
-                    call_think = call_think or recovery
-                rs.think_off_next = False
+                call_messages, call_think, call_sampling = self._prepare_thinking(
+                    rs, call_messages, think, eff_sampling, research_notes, depth)
                 turn, msg, tool_calls = await self._run_model_turn(
                     rs, call_messages, _turn_tools, call_think,
                     emit, emit_token, emit_cost,
@@ -1981,8 +1976,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
-                if research_notes:
-                    research_notes.observe(plans)
+                if research_notes and (review := research_notes.observe(plans)):
+                    rs.messages.append({"role": "user", "content": review})
                 _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
                 # generation made progress (reset); a turn of ONLY ACTIVE
@@ -2106,6 +2101,20 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         return await self._finish_run(
             rs, run_id=run_id, emit=emit, verify_spec=verify_spec,
             ctx_tokens=ctx_tokens, run_tmp_obj=_run_tmp_obj, owner=owner)
+
+    @staticmethod
+    def _prepare_thinking(rs, messages, think, sampling, research_notes, depth):
+        call_think = think and not rs.think_off_next and not rs.think_off_run
+        recovery = False
+        if research_notes:
+            messages, recovery, sampling = research_notes.prepare(rs, messages, think, sampling)
+        if depth == 0 and (state := eval_integrity.ACTIVE.get()):
+            if rs.wrap_up:
+                state.limit("tools_disabled_for_wrap_up", rs.budget.iterations)
+            if recovery:
+                state.limit("bounded_thinking_recovery", rs.budget.iterations)
+        rs.think_off_next = False
+        return messages, call_think or recovery, sampling
 
     async def _run_model_turn(self, rs, call_messages, turn_tools,
                                 call_think, emit, emit_token, emit_cost,
