@@ -5709,3 +5709,18 @@ def test_nemochonk_tool_examples_stay_prose():
         rt, seen = _runtime(_Registry(["code.run"]), [_final(text)])
         assert asyncio.run(rt.run("q"))["answer"] == text
         assert len(seen) == 1
+
+def test_nemochonk_retry_records_marker_without_arguments():
+    for prefix in ("", "[TOOL_CALLS]"):
+        events = []
+
+        async def on_event(event):
+            events.append(event)
+
+        bare = prefix + 'fs.list[ARGS]{"path":"private-directory"}'
+        rt, _ = _runtime(_Registry(["fs.list"]), [_final(bare), _final("done")])
+        asyncio.run(rt.run("q", on_event=on_event))
+        data = next(e["data"] for e in events if e["type"] == "markup_leak")
+        assert data["tool"] == "fs.list"
+        assert data["tool_calls_marker_present"] is bool(prefix)
+        assert "private-directory" not in str(data)

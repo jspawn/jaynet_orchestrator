@@ -317,16 +317,16 @@ class EmptyFinalGuard(FinalAnswerGuard):
                      message, think_off=think_ate)
 
 
-def _bare_tool_reply(rs: RunState, answer: str) -> bool:
+def _bare_tool_reply(rs: RunState, answer: str) -> str | None:
     """NemoChonk sometimes omits [TOOL_CALLS]. Never dispatch answer text."""
     name, marker, args = answer.strip().removeprefix("[TOOL_CALLS]").partition("[ARGS]")
     if not marker or not name or not any(
             (tool.get("function") or {}).get("name") == name for tool in rs.tools_schema):
-        return False
+        return None
     try:
-        return isinstance(json.loads(args), dict)
+        return name if isinstance(json.loads(args), dict) else None
     except (ValueError, RecursionError):
-        return False
+        return None
 
 
 class MarkupLeakGuard(FinalAnswerGuard):
@@ -336,8 +336,12 @@ class MarkupLeakGuard(FinalAnswerGuard):
     name = "markup"
 
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
-        if _bare_tool_reply(rs, answer):
-            return Nudge("markup_leak", {"model": self.gctx.eff_model},
+        if name := _bare_tool_reply(rs, answer):
+            # Record only the recognised name and observed syntax. Spelling
+            # out the control tokens in the retry hurt short-budget replays.
+            data = {"model": self.gctx.eff_model, "tool": name,
+                    "tool_calls_marker_present": answer.lstrip().startswith("[TOOL_CALLS]")}
+            return Nudge("markup_leak", data,
                          "Your tool request was plain text and did not run. "
                          "If still needed, use a native tool call with the "
                          "tool-call marker before the function name. Otherwise "

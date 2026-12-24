@@ -739,6 +739,16 @@ def _model_budget_error(alias: str) -> dict:
             "error": "remaining cost cap cannot fund the estimated model call"}
 
 
+def _completion_text(data: dict) -> tuple[str, str | None]:
+    """An empty choice still incurs usage and must take the normal retry path."""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return "", None
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, str) else "", choices[0].get("finish_reason")
+
+
 async def _model_text(cfg: dict, alias_in: str, messages: list[dict], *,
                       temperature: float, want_json: bool,
                       max_tokens: int = 2000, timeout_s: float = 180,
@@ -783,9 +793,7 @@ async def _model_text(cfg: dict, alias_in: str, messages: list[dict], *,
             last_err = f"{type(e).__name__}: {e}"
             log.warning("eval model call via %s failed: %s", model_name, last_err)
             continue
-        msg = data["choices"][0]["message"]
-        content = msg.get("content") or ""
-        finish = data["choices"][0].get("finish_reason")
+        content, finish = _completion_text(data)
         # The proxy may silently fall back to another alias (e.g. a dead cloud
         # key → local-orchestrator). Record the model that ACTUALLY answered —
         # a judge verdict attributed to glm-5.2 that K2 wrote is misleading
@@ -1643,6 +1651,16 @@ Rules for the context block (when provided):
 Grade ONLY against the rubric and checks. Be strict but fair; do not invent facts beyond the transcript."""
 
 
+def _parse_verdict(response: dict) -> dict | None:
+    """Require a completed judge decision, even when partial JSON looks valid."""
+    if response["status"] != "ok" or response.get("finish_reason") in ("length", "content_filter"):
+        return None
+    parsed = _parse_json(response.get("content") or "")
+    if isinstance(parsed, dict) and isinstance(parsed.get("pass"), bool):
+        return parsed
+    return None
+
+
 def _judge_retry_plan(base_user: str, r: dict) -> tuple[list[dict], bool | None]:
     """Build retry messages and optional thinking override after a failed judge
     JSON parse. When the first attempt hit the completion token cap (thinking
@@ -1664,7 +1682,7 @@ def _judge_retry_plan(base_user: str, r: dict) -> tuple[list[dict], bool | None]
         [{"role": "system", "content": _JUDGE_SYSTEM},
          {"role": "user", "content": base_user},
          {"role": "assistant", "content": content},
-         {"role": "user", "content": "Your reply was not valid JSON. "
+         {"role": "user", "content": "Return a complete verdict with a boolean pass field. "
                                      "Reply with ONLY the JSON object — "
                                      "no prose, no markdown fences."}],
         False if hit_cap else None,
@@ -1772,10 +1790,11 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
         out["judge_model"] = r["model_name"]
         out["error"] = r["error"]
     if r["status"] != "ok":
-        out["notes"] = f"judge unavailable: {r['error']}"
+        out["error"] = r["error"] or "judge unavailable"
+        out["notes"] = f"judge unavailable: {r['error']}" if r["error"] else "judge unavailable"
         return out
     truncated = r.get("finish_reason") == "length"
-    parsed = _parse_json(r["content"])
+    parsed = _parse_verdict(r)
     if not parsed:
         # One retry: unparseable verdicts were a real failure mode (prose
         # around the JSON, truncation). Costs an extra call only when hit.
@@ -1789,7 +1808,7 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
         out["tokens"] += r["tokens"]
         out["judge_model"] = r["model_name"]
         truncated = truncated or r.get("finish_reason") == "length"
-        parsed = _parse_json(r["content"])
+        parsed = _parse_verdict(r)
     used_fallback = False
     if not parsed and active_alias != _FALLBACK_ALIAS:
         # Garbage content (HTTP 200, no JSON) never raises, so the alias
@@ -1809,12 +1828,12 @@ async def _judge(cfg: dict, ecfg: dict, case: EvalCase,
         out["tokens"] += r["tokens"]
         out["judge_model"] = r["model_name"]
         truncated = truncated or r.get("finish_reason") == "length"
-        parsed = _parse_json(r["content"])
+        parsed = _parse_verdict(r)
         used_fallback = bool(parsed)
     if not parsed:
         head = (r["content"] or "").strip()[:200]
         out["notes"] = (("judge verdict truncated at the token cap"
-                         if truncated else "judge returned unparseable JSON")
+                         if truncated else "judge returned unparseable JSON or missing boolean pass")
                         + (f" — content head: {head!r}" if head
                            else " — empty content"))
         out["error"] = "bad judge json"
@@ -2744,7 +2763,8 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     if any(eval_integrity.internal_tool(t) for t in _called_tools(transcript)):
         ctx.integrity.exposed.add("internal tool")
     infra_error = any(f.startswith("Harbor infrastructure:") for f in ctx.checker_failures)
-    if ctx.integrity.exposed or infra_error:
+    measurement_error = bool(ctx.integrity.exposed or infra_error or judged["error"])
+    if measurement_error:
         status, passed = "invalid", False
         judged["score"] = None
     if (case.expect or {}).get("prose") is not None:
@@ -2822,7 +2842,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     row["judge_error"] = judged["error"]
     # A healthy proxy cannot confirm a failed specialist will boot. Avoid
     # repeating an expensive or broken GPU swap in the suite-end retry.
-    if status == "invalid" and not ctx.integrity.exposed and not infra_error and not replacements:
+    if status == "invalid" and not measurement_error and not replacements:
         # Fallback-invalidated rows are not terminal: run_suite re-queues
         # them ONCE at suite end when the fallback sources are healthy again
         # (_retry_invalid_once).

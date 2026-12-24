@@ -481,7 +481,17 @@ on, suites check fallback sources for the selected brain, eligible specialists,
 the judge for rubric-graded cases and the driver for adaptive cases. Unrelated
 cloud models do not block launch. Actual substitutions still invalidate the
 affected rows, including explicit tool calls. Each case gets one retry if its
-own fallback sources recover. Budgets
+own fallback sources recover.
+
+For rubric-graded cases, the judge must return a JSON boolean in `pass`.
+JayNet retries an incomplete verdict and can use the local fallback judge.
+If no usable verdict arrives, the row retains the transcript, cost and judge
+notes with status `invalid` and no score. It contributes no failure, triggers
+no improvement proposal and does not rerun the agent at suite end. A completed
+`false` verdict still counts as a failure. Cases with `judge: false` use their
+deterministic checks as before.
+
+Budgets
 are $-primary (`eval.max_cost_usd` per case,
 `eval.suite_max_cost_usd` per bulk run) with iteration/token ceilings off;
 the one safety net is a per-turn wall clock (`eval.turn_wall_clock_s`,

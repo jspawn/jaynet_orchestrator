@@ -2721,3 +2721,45 @@ def test_checker_diagnoses_safe_path_without_loosening_isolation(tmp_path, monke
     case.tags = ["tb-4.1"]
     ok, report = run(eval_runner._make_verify_hook(case, tmp_path, None)("done"))
     assert not ok and "local_tracker" not in report and "PYTHONSAFEPATH" not in report
+
+
+@pytest.mark.parametrize(("content", "finish", "status"), [
+    ('{"pass":true,"score":10}', "length", "ok"),
+    ('{"pass":"false"}', "stop", "ok"),
+    ('{"score":9}', "stop", "ok"),
+    ('[{"pass":true}]', "stop", "ok"),
+    ("", "stop", "ok"),
+    ("", None, "error"),
+])
+def test_missing_verdict_is_unmeasured(tmp_path, monkeypatch, content, finish, status):
+    async def broken(*args, **kwargs):
+        return dict(status=status, content=content, finish_reason=finish, error=None,
+                    model_name="judge", tokens=10, cost_usd=0.0)
+
+    monkeypatch.setattr(eval_runner, "_model_text", broken)
+    store = EvalStore(tmp_path / "eval.db")
+    row = run(eval_runner.run_case(_FakeRuntime(["all prices are 2026"]), _case(), store))
+    assert row["judge_error"] and not row.get("auto_retriable")
+    assert not row.get("proposal_id")
+    saved = store.results()[0]
+    assert saved["status"] == "invalid" and saved["score"] is None and not saved["passed"]
+
+
+def test_judge_recovers_boolean_failure_after_incomplete_pass(tmp_path, monkeypatch):
+    replies = iter([('{"pass":true}', "length"), ('{"pass":false,"score":2}', "stop")])
+
+    async def judge(*args, **kwargs):
+        content, finish = next(replies)
+        return dict(status="ok", content=content, finish_reason=finish, error=None,
+                    model_name="judge", tokens=10, cost_usd=0.0)
+
+    monkeypatch.setattr(eval_runner, "_model_text", judge)
+    row = run(eval_runner.run_case(_FakeRuntime(["all prices are 2026"]), _case(),
+                                   EvalStore(tmp_path / "eval.db")))
+    assert row["status"] == "ok" and not row["passed"] and row["score"] == 2
+    assert not row["judge_error"]
+
+
+@pytest.mark.parametrize("choices", [None, [], [{}], [{"message": {"content": []}}]])
+def test_missing_completion_is_retryable(choices):
+    assert eval_runner._completion_text({"choices": choices}) == ("", None)
