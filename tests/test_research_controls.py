@@ -355,3 +355,37 @@ async def test_recovery_blocks_workers_and_charges_refused_attempts():
     rs.recovery_calls_left = None
     assert gate.schemas(schemas, rs) == schemas
     assert not await gate.check({"name": "agent.spawn"}, rs)
+
+
+def test_original_question_and_independent_verification():
+    policy = eval_privacy.Privacy(research=True, public=True, question="Which person wrote the introduction?")
+    prompt = worker_task("Verify Alice wrote the report", policy, "verifier", ["web.fetch"])
+    assert policy.question in prompt and "Verify independently" in prompt
+    assert "unverified" in prompt and "competing match" in prompt
+    assert policy.question not in worker_task("extract", policy, "extractor", ["web.fetch"])
+
+
+def test_competing_worker_claims_survive_compaction_as_untrusted_data():
+    notes = ResearchNotes("Find the designer")
+    children = [
+        {"answer": "Alice | employer | contradicted | https://example.org/a HTTP 999", "research_dir": "worker-a"},
+        {"answer": "Bob | report | confirmed | https://example.org/report cover", "research_dir": "worker-b"},
+        {"answer": "Secret | report | confirmed | https://example.org", "private_tainted": True},
+    ]
+    plan = dict(name="agent.fanout", args={}, result=ToolResult("ok", {"children": children}))
+    assert "Compare the candidates" in notes.observe([plan])
+    assert not notes.observe([plan])
+    for i in range(10):
+        children[:] = [{"answer": f"Bob | clue {i} | unverified | unavailable"}]
+        notes.observe([plan])
+    assert not notes.sources
+    comparison = notes.snapshot()["unverified_worker_claims"]
+    assert "report" in comparison[0]["unchecked"]
+    assert "employer" in comparison[1]["unchecked"]
+    rows = [item["claims"] for item in comparison]
+    assert len(rows) == 2 and rows[0][0]["reported"] == "unverified"
+    messages = [{"role": "tool", "content": "more recent result"}]
+    annotated, _, _ = notes.prepare(SimpleNamespace(think_off_run=False), messages, False, {})
+    assert "worker-a" in annotated[0]["content"] and "Secret" not in str(annotated)
+    assert messages[0]["content"] == "more recent result"
+    assert len(rows[1]) <= 4 and rows[1][0]["reported"] == "confirmed"

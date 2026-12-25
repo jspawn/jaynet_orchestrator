@@ -421,8 +421,8 @@ class SpawnService:
         from runtime.preset_store import alias_allowed
         policy = eval_privacy.current()
         eff_model = model or getattr(self.runtime, "model", None)
-        if policy and (verify or resume_id
-                       or (work_root_path and Path(work_root_path).resolve() != policy.root)
+        if policy and (not self.work_root or verify or resume_id
+                       or (work_root_path and Path(work_root_path).resolve() != Path(self.work_root).resolve())
                        or not cloud_gate.is_local_alias(eff_model, self.run_config)):
             return {"status": "error", "answer": "",
                     "error": "Public research requires fresh local workers without commands"}
@@ -495,6 +495,8 @@ class SpawnService:
         invocation_id = uuid.uuid4().hex[:12]
         try:
             from .research import worker_task
+            if policy:
+                _child_wr = str(policy.worker_root(_child_wr))
             task = worker_task(task, eval_privacy.active_research(), name, child_tools)
             await emit("subagent_start", budget_obj.iterations, {
                 "name": name or "sub-agent", "depth": self.depth + 1,
@@ -599,6 +601,9 @@ class SpawnService:
         cur = asyncio.current_task()
         if cur is not None and cur.cancelling() > 0:
             raise asyncio.CancelledError
+        if policy:
+            assert _child_wr is not None
+            child["research_dir"] = Path(_child_wr).name
         return child
 
     async def _check_cloud_gate(self, model: str | None, task: str,

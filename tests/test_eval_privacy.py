@@ -123,6 +123,8 @@ async def test_worker_notes_then_search(official, tmp_path, monkeypatch, public,
     if public:
         assert [q for q, _ in calls] == ["child", "parent"], str(row["transcript"])[:1000]
         assert not calls[0][1].exists()
+        assert calls[0][1].parent == calls[1][1]
+        assert calls[0][1].name in str(seen[-1])
         assert info["blocked_calls"] == 0 and info["first_private_tool"] is None
         assert row["brain"].endswith("-public")
     else:
@@ -223,3 +225,87 @@ def test_auto_select_mixed_and_unverified(official, monkeypatch):
         assert eval_privacy.select_cases(cases, rt, [None], None) == cases
         with pytest.raises(OSError):
             eval_privacy.select_cases([official], rt, [None], True)
+
+
+@pytest.mark.asyncio
+async def test_public_workers_can_share_names_but_not_write_siblings(tmp_path):
+    from runtime.tool_base import resolve_in_roots
+    from tools.fs.ops import FsRead, FsWrite
+
+    policy = eval_privacy.Privacy(public=True, research=True, allowed=frozenset({"fs.read", "fs.write"}))
+    root = Path(policy.bind(tmp_path, {"config_patch": {}, "tools_patch": {}}))
+    parent = ToolContext(request_id="test", owner="_eval", config={}, budget=None, work_root=str(root))
+    first, second = (policy.worker_root(root) for _ in range(2))
+    assert first != second
+    for path, name in [(first, "first"), (second, "second")]:
+        ctx = replace(parent, work_root=str(path))
+        args = {"path": "FINDINGS.md", "content": name}
+        assert not policy.guard("fs.write", FsWrite(), args, ctx)
+        assert (await FsWrite().execute(args, ctx)).status == "ok"
+        assert (await FsRead().execute({"path": f"{path.name}/FINDINGS.md"}, parent)).status == "ok"
+    for path in (str(first / "FINDINGS.md"), f"../{first.name}/FINDINGS.md"):
+        with pytest.raises((PermissionError, ValueError)):
+            resolve_in_roots([second], path)
+    assert (first / "FINDINGS.md").read_text() == "first"
+    assert (second / "FINDINGS.md").read_text() == "second"
+    assert not policy.confined(replace(parent, work_root=str(second), tmp_root=str(first)))
+    unregistered = root / "worker-fake"
+    unregistered.mkdir()
+    assert not policy.confined(replace(parent, work_root=str(unregistered)))
+    assert policy.confined(replace(parent, work_root=str(policy.worker_root(second))))
+    with pytest.raises(ValueError):
+        policy.worker_root(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_parallel_public_workers_preserve_both_reports(official, tmp_path, monkeypatch):
+    import asyncio
+
+    from tools.model import catalog
+
+    monkeypatch.setattr(eval_runner, "_model_text", _judge_ok)
+    impl = eval_privacy.implementations()
+    real = {k: impl[k]() for k in ("agent.fanout", "fs.write", "fs.read", "web.search")}
+    rt, seen = _runtime(_Registry([], real=real), [
+        _tc("agent.fanout", '{"tasks":["first","second"]}'),
+        _final("FINAL ANSWER: test"), _final("FINAL ANSWER: test"),
+    ])
+    rt.config["models"] = {"presets": {"worker": {"alias": "local-swarm", "strengths": ["swarm"]}}}
+
+    async def plans(config, strength):
+        return [{"mode": "live", "preset": "worker"}]
+
+    async def replicas(config, name):
+        return [{"target": "local-preset-worker"}, {"target": "local-preset-worker-r1"}]
+
+    monkeypatch.setattr(catalog, "strength_plans", plans)
+    monkeypatch.setattr(catalog, "live_swarm_replicas", replicas)
+    original = rt.run
+    calls = []
+
+    async def run(message, **kwargs):
+        if not kwargs.get("depth"):
+            return await original(message, **kwargs)
+        directory = Path(kwargs["work_root"])
+        name = message.splitlines()[0]
+        calls.append((directory, kwargs["model"], message))
+        (directory / "FINDINGS.md").write_text(name)
+        await asyncio.sleep(0)
+        answer = (directory / "FINDINGS.md").read_text()
+        return {"status": "ok", "run_id": name, "answer": f"{answer} | source | unverified | gap",
+                "files_changed": ["FINDINGS.md"]}
+
+    rt.run = run
+    store = EvalStore(tmp_path / "eval.db")
+    try:
+        row = await eval_runner.run_case(rt, eval_privacy.approve([official])[0], store)
+    finally:
+        store.close()
+    assert len(calls) == 2, row["transcript"]
+    assert calls[0][0] != calls[1][0] and calls[0][0].parent == calls[1][0].parent
+    assert {m for _, m, _ in calls} == {"local-preset-worker", "local-preset-worker-r1"}
+    for directory, _, message in calls:
+        assert "Research the public question." in message
+        assert directory.name in str(seen[1]) and not directory.exists()
+    assert "first | source" in str(seen[1]) and "second | source" in str(seen[1])
+    assert "Compare the candidates" in str(seen[1])

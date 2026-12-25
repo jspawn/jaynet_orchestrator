@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import tempfile
 import threading
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -168,6 +169,8 @@ class Privacy:
     public: bool = False
     research: bool = False
     workers: int = 0
+    question: str = ""
+    worker_roots: set[Path] = field(default_factory=set)
     root: Path | None = None
     allowed: frozenset[str] = field(default_factory=frozenset)
     first: str | None = None
@@ -207,12 +210,25 @@ class Privacy:
         overrides["config_patch"]["models"] = {"model_scope": "local"}
         return str(self.root)
 
+    def worker_root(self, parent):
+        """Only the harness can allocate child roots. The case owns cleanup."""
+        base = Path(parent).resolve()
+        if base != self.root and base not in self.worker_roots:
+            raise ValueError("Unregistered research workspace")
+        path = Path(tempfile.mkdtemp(prefix="worker-", dir=base))
+        self.worker_roots.add(path)
+        return path
+
     def confined(self, ctx):
         if self.root is None or ctx.owner != "_eval" or ctx.share_private or ctx.extra_roots:
             return False
-        if not ctx.work_root or Path(ctx.work_root).resolve() != self.root:
+        if not ctx.work_root:
             return False
-        return self.root.is_dir() and all(r.is_relative_to(self.root) for r in work_roots(ctx))
+        root = Path(ctx.work_root).resolve()
+        if root != self.root and root not in self.worker_roots:
+            return False
+        return root.is_dir() and root.is_relative_to(self.root) and all(
+            r.is_relative_to(root) for r in work_roots(ctx))
 
     def guard(self, name, tool, args, ctx):
         from .eval_integrity import IntegrityRefusal
@@ -229,14 +245,14 @@ class Privacy:
                                 "Use anonymous GET or HEAD, no JS, single pages, "
                                 "plain todos without checks and fresh workers without resumes.")
 
-    def _result_in_root(self, name, result) -> bool:
+    def _result_in_root(self, name, result, ctx) -> bool:
         if name not in {"fs.read", "fs.list", "fs.write"} or not isinstance(result.result, dict):
             return True
         path = result.result.get("path")
         if not path or self.root is None:
             return True
         try:
-            return Path(str(path)).resolve().is_relative_to(self.root)
+            return Path(str(path)).resolve().is_relative_to(Path(ctx.work_root).resolve())
         except (OSError, ValueError):
             return False
 
@@ -253,7 +269,7 @@ class Privacy:
                 and result.status in ("ok", "error") and not result.private
                 and not child_tainted and not result.images
                 and not ctx.private_taint and self.confined(ctx)
-                and self._result_in_root(name, result))
+                and self._result_in_root(name, result, ctx))
 
 
 def active_research():

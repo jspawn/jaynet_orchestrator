@@ -52,6 +52,12 @@ def public_schemas(schemas):
             fn["description"] = "Read a public page as text without JavaScript."
         elif name == "web.extract":
             omit.update(("max_pages", "page_url", "render"))
+        elif name == "agent.fanout":
+            fn["description"] = ("Run distinct public research tasks in parallel. Omit model and strength "
+                                 "for automatic live swarm selection. Each child has a separate "
+                                 "research_dir. Merge evidence across candidates before answering.")
+            if "tools" in props:
+                props["tools"]["description"] = "Optional subset of your public tools for all workers."
         elif name == "todos":
             omit.add("check")
             fn["description"] = "Track progress with plain notes and requirements."

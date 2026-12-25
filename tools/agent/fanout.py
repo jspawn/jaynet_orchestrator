@@ -168,6 +168,58 @@ def _fanout_per_child_budget(args_budget: dict | None, pb, n_tasks: int) -> dict
     return per_budget
 
 
+_PUBLIC_WEB = ("web.search", "web.fetch", "web.request", "web.extract")
+_PUBLIC_WORKER_TOOLS = (*_PUBLIC_WEB, "fs.read", "fs.list", "fs.write")
+
+
+async def _research_batch(ctx, args, count, strength):
+    """Use a ready local swarm for independent public searches, never boot a replica here."""
+    from runtime import eval_privacy
+    policy = eval_privacy.current()
+    tools = args.get("tools")
+    if not policy or count < 2 or args.get("model") or strength not in ("", _SWARM_STRENGTH):
+        return [], tools
+    if tools is None:
+        tools = [t for t in _PUBLIC_WORKER_TOOLS if t in policy.allowed]
+    if strength:
+        return [], tools
+    if (not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)
+            or not set(_PUBLIC_WEB).intersection(tools, policy.allowed)
+            or not set(tools).issubset(_PUBLIC_WORKER_TOOLS)):
+        return [], args.get("tools")
+    from tools.model.catalog import live_swarm_replicas, strength_plans
+    try:
+        plans = await strength_plans(ctx.config, _SWARM_STRENGTH)
+    except (OSError, TimeoutError):
+        return [], args.get("tools")
+    for plan in plans:
+        if plan.get("allround") or plan["mode"] not in ("live", "swap"):
+            continue
+        name = plan["preset"]
+        preset = ctx.config.get("models", {}).get("presets", {}).get(name, {})
+        if not preset or preset.get("remote_host"):
+            continue
+        try:
+            replicas = await live_swarm_replicas(ctx.config, name)
+        except (OSError, TimeoutError):
+            continue
+        if replicas:
+            return [(r["target"], name) for r in replicas], tools
+    return [], args.get("tools")
+
+
+async def _fallbacks(ctx, strength, targets):
+    from runtime import eval_privacy
+    from tools.model.catalog import live_strength_fallbacks
+    chains = {}
+    if strength and not eval_privacy.current():
+        for target, preset in targets:
+            if target and target not in chains:
+                chains[target] = await live_strength_fallbacks(
+                    ctx.config, strength, target, primary_preset=preset)
+    return chains
+
+
 class AgentFanout(Tool):
     name = "agent.fanout"
     description = (
@@ -278,6 +330,9 @@ class AgentFanout(Tool):
                                         f"{', '.join(valid_model_names(ctx.config))}")
             targets = [(resolved, "")]
         strength = (args.get("strength") or "").strip()
+        swarm, child_tools = await _research_batch(ctx, args, len(tasks), strength)
+        if swarm:
+            targets, strength = swarm, _SWARM_STRENGTH
         if not targets and strength:
             resolved_targets, started, err = await _resolve_strength_targets(
                 ctx, strength, n_tasks=len(tasks))
@@ -289,13 +344,7 @@ class AgentFanout(Tool):
             targets = [(None, "")]
 
         # Per-target fallback chains (verified live & payload-compatible).
-        fallbacks_by_target: dict[str, list[str]] = {}
-        if strength:
-            from tools.model.catalog import live_strength_fallbacks
-            for tgt, pname in targets:
-                if tgt and tgt not in fallbacks_by_target:
-                    fallbacks_by_target[tgt] = await live_strength_fallbacks(
-                        ctx.config, strength, tgt, primary_preset=pname)
+        fallbacks_by_target = await _fallbacks(ctx, strength, targets)
 
         # Lean worker prompt when agent.worker_prompt is on and strength routing
         # targets specialized/swarm workers (keeps 1.7B swarm workers focused).
@@ -305,7 +354,6 @@ class AgentFanout(Tool):
             worker_base = worker_prompt.resolve(strength, ctx.config)
 
         base = (args.get("name") or "fanout").strip() or "fanout"
-        child_tools = args.get("tools")
         if child_tools is None and strength in worker_prompt.DIRECT_TOOLS:
             child_tools = list(worker_prompt.DIRECT_TOOLS[strength])
 
@@ -313,7 +361,7 @@ class AgentFanout(Tool):
             args.get("budget"), getattr(ctx, "budget", None), max(1, len(tasks)))
 
         async def one(i: int, task: str) -> dict:
-            entry = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
+            entry: dict = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
             tgt, _ = targets[i % len(targets)]
             fb = fallbacks_by_target.get(tgt or "", [])
             try:
@@ -335,6 +383,10 @@ class AgentFanout(Tool):
                          answer=child.get("answer"),
                          files_changed=child.get("files_changed") or [],
                          sub_run_id=child.get("run_id"))
+            if child.get("private_tainted"):
+                entry["private_tainted"] = True
+            if child.get("research_dir"):
+                entry["research_dir"] = child["research_dir"]
             if child.get("error"):
                 entry["error"] = child["error"]
             return entry

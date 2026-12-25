@@ -5,6 +5,25 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.75.0 — 2026-12-25
+
+- **Worker isolation.** Each verified public research worker gets a separate
+  directory. The parent can read each report under the returned `research_dir`
+  even when several workers use the same filename.
+- **Evidence review.** Research workers distinguish confirmed, contradicted
+  and unverified clues. The parent retains competing claims across compaction
+  and highlights unchecked clues. Worker claims remain untrusted.
+- **Verification.** Public web workers receive the original question to check
+  proposed answers independently. The parent is prompted to compare candidates
+  against the distinguishing clues before answering.
+- **Swarm routing.** Unpinned public web research batches can use verified
+  live local swarm replicas. Workers share the parent budget. Automatic
+  selection respects explicit routing and tool limits and uses ordinary
+  fanout when no eligible replica is available.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.74.2 — 2026-12-25
 
 - **Research recovery.** If the short reasoning pass reaches its token cap,

@@ -256,6 +256,8 @@ class AgentSpawn(Tool):
             "status": child.get("status"),
             "verified": child.get("verified"),          # True/False/None (no check)
             "files_changed": child.get("files_changed") or [],
+            **({"research_dir": child["research_dir"]} if child.get("research_dir") else {}),
+            **({"private_tainted": True} if child.get("private_tainted") else {}),
             "answer": answer,
             "sub_run_id": child.get("run_id"),
             "budget": child.get("budget"),

@@ -432,3 +432,54 @@ def test_swarm_scales_preferred_preset_before_reusing_lower_ranked_model(monkeyp
     assert targets == [("best-worker", "best")] and started and not err
     plan.return_value = []
     assert asyncio.run(_resolve_strength_targets(ctx, "swarm", 3)) == ([("old-worker", "old")], [], None)
+
+
+def test_public_research_auto_swarm_uses_live_replicas_and_keeps_tool_scope(monkeypatch):
+    from runtime import eval_privacy
+    from tools.model import catalog
+
+    policy = eval_privacy.Privacy(public=True, research=True,
+                                 allowed=frozenset({"web.search", "web.fetch", "fs.write", "agent.spawn"}))
+    monkeypatch.setattr(eval_privacy, "current", lambda: policy)
+    calls = []
+    replicas = [{"target": "local-preset-w"}, {"target": "local-preset-w-r1"}]
+
+    async def plans(config, strength):
+        assert strength == "swarm"
+        return [{"mode": "cloud", "preset": "remote"}, {"mode": "swap", "preset": "w"}]
+
+    async def ready(config, name):
+        assert name == "w"
+        return replicas
+
+    async def spawn(task, **kwargs):
+        calls.append(kwargs)
+        return {"status": "ok", "answer": task, "research_dir": f"worker-{len(calls)}"}
+
+    monkeypatch.setattr(catalog, "strength_plans", plans)
+    monkeypatch.setattr(catalog, "live_swarm_replicas", ready)
+    ctx = _ctx(spawn)
+    ctx.config["models"] = {"presets": {"w": {"alias": "local-swarm"}}}
+    result = asyncio.run(AgentFanout().execute({"tasks": ["a", "b", "c"]}, ctx))
+    assert result.result["models"] == [r["target"] for r in replicas]
+    assert [c["model"] for c in calls] == [replicas[i]["target"] for i in (0, 1, 0)]
+    assert all(set(c["tools"]) == {"web.search", "web.fetch", "fs.write"} for c in calls)
+    assert result.result["children"][1]["research_dir"] == "worker-2"
+    calls.clear()
+    asyncio.run(AgentFanout().execute({"tasks": ["a", "b"], "tools": ["web.fetch"]}, ctx))
+    assert all(c["tools"] == ["web.fetch"] for c in calls)
+    replicas.clear()
+    calls.clear()
+    asyncio.run(AgentFanout().execute({"tasks": ["a", "b"]}, ctx))
+    assert len(calls) == 2 and all(c["model"] is None and c["tools"] is None for c in calls)
+
+
+def test_automatic_swarm_respects_explicit_routes_and_no_web(monkeypatch):
+    from runtime import eval_privacy
+    from tools.agent.fanout import _research_batch
+    policy = eval_privacy.Privacy(public=True, research=True, allowed=frozenset({"web.search"}))
+    monkeypatch.setattr(eval_privacy, "current", lambda: policy)
+    for args, count, strength in [({"model": "brain"}, 2, ""), ({}, 2, "research"),
+                                  ({"tools": []}, 2, ""), ({"tools": ["fs.read"]}, 2, ""),
+                                  ({}, 1, "")]:
+        assert asyncio.run(_research_batch(_ctx(None), args, count, strength)) == ([], args.get("tools"))

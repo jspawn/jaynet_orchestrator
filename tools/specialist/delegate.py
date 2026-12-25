@@ -1291,6 +1291,8 @@ class SpecialistDelegate(Tool):
                          else child.get("verified")),   # True/False/None
             "verify_command": child.get("verify_command"),
             "files_changed": child.get("files_changed") or [],
+            **({"research_dir": child["research_dir"]} if child.get("research_dir") else {}),
+            **({"private_tainted": True} if child.get("private_tainted") else {}),
             "answer": run.answer,
             "sub_run_id": child.get("run_id"),
             "budget": child.get("budget"),

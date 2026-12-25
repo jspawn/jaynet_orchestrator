@@ -21,13 +21,25 @@ _ROLES = (
 
 def worker_task(task, privacy, name, tools):
     if (not privacy or name == "extractor"
-            or not {"web.search", "web.request", "web.fetch"}.intersection(tools or ())):
+            or not {"web.search", "web.request", "web.fetch", "web.extract"}.intersection(tools or ())):
         return task
-    role = _ROLES[privacy.workers % len(_ROLES)]
-    privacy.workers += 1
-    return (task + "\n\nResearch approach within the assigned scope: " + role
-            + " Report candidate, supporting URL, contrary evidence and unresolved clues. "
-            "Do not treat a repeated article as independent evidence.")
+    if re.search(r"\b(?:verif\w*|confirm|check|validate)\b", f"{name} {task[:180]}", re.I):
+        role = ("Verify independently. Start from the original description, not the suggested name. "
+                "Check the source identity and seek a competing match before accepting the proposal.")
+    else:
+        role = _ROLES[privacy.workers % len(_ROLES)]
+        privacy.workers += 1
+    original = ""
+    if privacy.public and privacy.question:
+        question = privacy.question.split("\nResearch carefully using primary sources.")[0]
+        original = ("\nOriginal question for checking the clues only. Keep your assigned scope.\n"
+                    + question + "\nWrite notes only in your own directory. Return findings directly.")
+    return (task + original + "\n\nResearch approach within the assigned scope: " + role
+            + " Treat proposed answers as hypotheses. Independently test the original clues "
+            "against the same subject before confirming a match. A failed lookup or blocked page "
+            "is unverified. Only cite a contradiction if a source explicitly conflicts. "
+            "Return one line per clue using candidate | clue | confirmed, contradicted or unverified "
+            "| URL and evidence or gap. Include other plausible candidates.")
 
 
 def _terms(text):
@@ -114,6 +126,51 @@ class CandidateReview:
                 "candidate before committing. State any remaining gap.")
 
 
+_MISSING = re.compile(
+    r"\b(?:blocked|unavailable|inaccessible|not (?:found|verified|confirmed)|"
+    r"no (?:evidence|results?|credit found)|HTTP (?:403|404|429|999))\b", re.I)
+
+
+class WorkerEvidence:
+    """Bounded, untrusted reports. Keep competing names even if one worker is verbose."""
+
+    def __init__(self):
+        self.rows: dict[str, list[dict]] = {}
+
+    def add(self, text, directory):
+        for line in text[:12000].splitlines()[:80]:
+            parts = [part.strip() for part in line.strip(" |").split("|", 3)]
+            if len(parts) != 4 or not all(parts):
+                continue
+            candidate, clue, status, detail = parts
+            status = status.casefold()
+            if status not in {"confirmed", "contradicted", "unverified"}:
+                continue
+            key = candidate[:80].casefold()
+            if key not in self.rows and len(self.rows) >= 6:
+                continue
+            if _MISSING.search(detail) or not re.search(r"https?://[^\s/]+", detail[:180]):
+                status = "unverified"
+            row = {"candidate": candidate[:80], "clue": clue[:100], "reported": status,
+                   "detail": detail[:180], "directory": str(directory or "")[:48]}
+            rows = self.rows.setdefault(key, [])
+            if row not in rows:
+                rows.append(row)
+                if len(rows) > 4:
+                    # Repeated gaps must not displace sourced findings.
+                    rows.pop(next((i for i, r in enumerate(rows) if r["reported"] == "unverified"), 0))
+
+    def comparison(self):
+        """Align reported clues without scoring or treating missing rows as refutations."""
+        clues = dict.fromkeys(row["clue"].casefold() for rows in self.rows.values() for row in rows)
+        result = []
+        for rows in self.rows.values():
+            known = {row["clue"].casefold() for row in rows}
+            result.append({"candidate": rows[0]["candidate"], "claims": rows,
+                           "unchecked": [c for c in clues if c not in known][:6]})
+        return result
+
+
 class ResearchNotes:
     def __init__(self, question):
         prompt = question[:4000] if isinstance(question, str) else ""
@@ -124,6 +181,8 @@ class ResearchNotes:
         self.sources: dict[str, Source] = {}
         self.failed_hosts: dict[str, int] = {}
         self.leads: list[str] = []
+        self.evidence = WorkerEvidence()
+        self.comparison_sent = False
         self.recovered = False
         self.fresh = False
 
@@ -149,6 +208,11 @@ class ResearchNotes:
             if recovery_calls_left:
                 return f"Up to {recovery_calls_left} direct tool calls left. Answer now if ready."
             return ""
+        if not self.comparison_sent and len(self.evidence.rows) > 1:
+            self.comparison_sent = True
+            return ("Compare the candidates against each original clue before choosing. "
+                    "Check that the source matches the requested subject. Missing evidence "
+                    "does not rule out a candidate. Explain unresolved gaps if the format allows.")
         return self.review.observe(plans, self.fresh)
 
     def _leads(self, result):
@@ -160,9 +224,12 @@ class ResearchNotes:
             answer = child.get("answer")
             if isinstance(answer, str) and answer.strip():
                 text = answer.strip()
+                self.evidence.add(text, child.get("research_dir"))
                 lead = text if len(text) <= 380 else text[:190] + " … " + text[-180:]
+                if child.get("research_dir"):
+                    lead = str(child["research_dir"])[:48] + " — " + lead
                 if lead not in self.leads:
-                    self.leads = [*self.leads[-2:], lead]
+                    self.leads = [*self.leads[-4:], lead]
 
     def _failure(self, url):
         try:
@@ -197,7 +264,8 @@ class ResearchNotes:
                              "reads": self.sources[u].reads} for u in selected],
                 "possible_date_conflicts": [[selected.index(a.url) + 1, selected.index(b.url) + 1]
                                             for a, b in pairs[:2]],
-                "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts}
+                "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts,
+                "unverified_worker_claims": self.evidence.comparison()}
 
     def prepare(self, rs, messages, think, sampling):
         """One limited reconsideration after a tool-only recovery turn produced evidence."""
@@ -208,7 +276,7 @@ class ResearchNotes:
             self.recovered = True
             limit = (sampling or {}).get("max_tokens") or 2048
             sampling = {**(sampling or {}), "max_tokens": min(2048, int(limit))}
-        if self.sources or self.failed_hosts or self.leads:
+        if self.sources or self.failed_hosts or self.leads or self.evidence.rows:
             messages = self._annotate(messages)
         return messages, recover, sampling
 

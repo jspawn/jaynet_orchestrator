@@ -208,6 +208,27 @@ six as untrusted tool data. Repeated URLs count as one source. Overlapping
 subjects with different dates prompt review. These checks are heuristic.
 Worker assignments rotate between an alternative candidate, an attempt to
 disprove the leading candidate and a search starting from the requested fact.
+
+Verified public research workers each receive their own directory inside
+the case sandbox. The parent can read a child's notes using the returned
+`research_dir`. Workers cannot overwrite a sibling's files. The directories
+expire when the case sandbox is removed.
+
+For two or more independent public web tasks, unpinned `agent.fanout`
+calls use verified live local swarm replicas in preset priority order.
+Workers share the parent budget and receive a subset of its web and file
+tools. An explicit model, strength or narrower tool list is respected.
+If no eligible replica is live, ordinary fanout runs on the default route.
+Automatic selection never starts a model or evicts the brain.
+
+Web workers receive instructions to test the original clues independently.
+They report each candidate, clue, status and source or gap on one line
+with pipe separators. The parent retains up to four claims per candidate
+for six candidates outside transcript compaction. Unsourced claims and
+blocked lookups are marked unverified. Worker claims remain untrusted
+and separate from primary sources. The parent compares the candidates
+against the original clues before giving the requested answer.
+
 After two reasoning cutoffs, fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.
 If that turn also reaches its cap, reasoning stays off. The agent may
