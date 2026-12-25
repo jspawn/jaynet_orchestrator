@@ -21,6 +21,7 @@ def query_echo(url: str) -> bool:
         host = parts.hostname or ""
         return (path.endswith("/search") or "/crossword-solver/" in path
                 or "/fb-answers/" in path or "/search/books/" in path
+                or "/search-documents/" in path or "/photos-images/" in path
                 or ((host == "linkedin.com" or host.endswith(".linkedin.com"))
                     and path.startswith("/jobs/") and not path.startswith("/jobs/view/"))
                 or bool({"s", "q", "srsearch", "search"} & parse_qs(parts.query).keys()))

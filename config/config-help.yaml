@@ -256,6 +256,7 @@ exact:
   tools.ops.status.services: "systemd user services ops.status reports on."
 
   # --- tools: web & browser ---
+  tools.web.local_rerank: "Rank up to 25 SearXNG hits using tools.rag.rerank_url on a loopback IP. Falls back to ordinary ranking when unavailable."
   tools.web.tavily_enabled: "Use Tavily when TAVILY_API_KEY is set (SearXNG still has priority)."
   tools.web.tavily_depth: "Tavily search depth: basic (1 credit) | advanced (2 credits)."
   tools.web.browser_search: "Last-resort search: scrape DDG through the headless browser when all lighter backends fail."

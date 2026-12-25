@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.77.0 — 2026-12-25
+
+- **SearXNG results.** JayNet reads entity summaries and official links from
+  infoboxes, removes duplicate URLs and keeps each summary with its source.
+- **Local ranking.** With `tools.web.local_rerank` enabled by default, JayNet
+  can rank up to 25 SearXNG hits using `tools.rag.rerank_url` on a numeric
+  loopback address. A timeout or malformed response falls back to ordinary
+  ranking. Near-tied scores retain the original search order.
+- **Public research.** Semantic scores can recover paraphrases and reject
+  weak keyword matches. JayNet filters additional generated listings and
+  excludes a dataset of prior evaluation logs before reranking.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.76.0 — 2026-12-25
 
 - **Evaluation recovery.** JayNet waits up to 150 seconds for the assigned

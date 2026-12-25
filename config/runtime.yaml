@@ -1225,6 +1225,8 @@ tools:
     # Needs "json" in search.formats in the container's settings.yml, else it
     # 403s the API requests.
     # search_endpoint: http://<your-searxng-host>:8888/search
+    # Use only a numeric loopback tools.rag.rerank_url for SearXNG snippets.
+    local_rerank: true
     fetch_timeout_s: 15
     max_content_chars: 50000
     trafilatura_enabled: true   # main-content extraction for web.fetch (drops

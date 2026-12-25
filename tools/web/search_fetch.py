@@ -32,12 +32,14 @@ import ipaddress
 import os
 import re
 import socket
+from itertools import chain
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
+from tools.web import search_rank
 from tools.web.quality import query_echo, search_page_error
 
 try:
@@ -390,22 +392,93 @@ _QUERY_NOISE = frozenset(
     "into year years were have they and the who how for search find".split())
 
 
-def _research_results(query, rows, backend):
-    """Keep lexical leads ahead of noise. A hit is a lead, never proof of a clue."""
+def _research_results(query, rows, backend, *, semantic=False):
+    """Prefer semantic order when available. A hit is a lead, never proof of a clue."""
     text = re.sub(r"(?i)\b(?:site|filetype):\S+", "", query)
     terms = set(re.findall(r"[^\W_]{3,}", text.casefold())) - _QUERY_NOISE
     # For long multi-clue queries a lone date or generic word is insufficient.
     minimum = min(len(terms), 2 if len(terms) >= 5 else 1)
     ranked = []
+    probabilities = semantic and all(0 <= r["rerank_score"] <= 1 for r in rows)
     for row in rows:
         if query_echo(str(row.get("url") or "")):
             continue
         body = f"{row.get('title', '')} {row.get('snippet', '')}"
         words = set(re.findall(r"[^\W_]+", body.casefold()))
         score = len(terms & words)
-        if score >= minimum:
-            ranked.append((score, {**row, "backend": backend, "matched_terms": score}))
+        relevance = row["rerank_score"] if semantic else score
+        # A strong paraphrase may lack exact keywords. Near-zero scores veto
+        # incidental word overlap. Non-probability models only affect ordering.
+        if probabilities:
+            if relevance < 0.05 or (score < minimum and relevance < 0.5):
+                continue
+        elif score < minimum:
+            continue
+        ranked.append((score, {**row, "backend": backend, "matched_terms": score}))
+    if semantic:
+        return [row for _, row in ranked]
     return [row for _, row in sorted(ranked, key=lambda pair: -pair[0])]
+
+
+def _infoboxes(data):
+    """Use the entity link for its summary. Related links have different provenance."""
+    for box in data.get("infoboxes") or []:
+        if not isinstance(box, dict):
+            continue
+        title = box.get("infobox") or box.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        url = box.get("id")
+        urls = box.get("urls")
+        links = [r for r in (urls if isinstance(urls, list) else []) if isinstance(r, dict)
+                 and _usable_search_url(r.get("url"))]
+        if not _usable_search_url(url):
+            url = next((r["url"] for r in links if not r.get("official")), None)
+        if url:
+            yield {"title": title, "url": url, "content": box.get("content"),
+                   "engine": box.get("engine") or "infobox"}
+        for link in links:
+            if link.get("official") and link["url"] != url:
+                yield {"title": title + " — official website", "url": link["url"],
+                       "engine": box.get("engine") or "infobox"}
+
+
+def _searx_rows(data, n):
+    out = []
+    seen = set()
+    for item in chain(_infoboxes(data), data.get("results") or []):
+        if not isinstance(item, dict) or not _usable_search_url(item.get("url")):
+            continue
+        key = item["url"].split("#", 1)[0]
+        title = str(item.get("title") or "")[:200]
+        snippet = str(item.get("content") or "")[:300]
+        if key in seen or search_page_error(title + " " + snippet):
+            continue
+        seen.add(key)
+        row = {"title": title, "url": item["url"], "snippet": snippet}
+        if item.get("engine"):
+            row["engine"] = str(item["engine"])[:64]
+        out.append(row)
+        if len(out) >= n:
+            break
+    return out
+
+
+async def _select_hits(rows, query, backend, ctx, rank_url):
+    research = ctx.config.get("tools", {}).get("web", {}).get("research_relevance", False)
+    semantic = False
+    if rank_url and backend.startswith("searxng"):
+        screened = eval_integrity.screen_result("web.search", ToolResult("ok", rows))
+        if screened.status != "ok":
+            return []
+        rows = screened.result
+        model = ctx.config["tools"]["rag"].get("rerank_model", "reranker")
+        ranked = await search_rank.rerank(rank_url, model, query, rows, research=research)
+        if ranked is not None:
+            rows, semantic = ranked, True
+    if research:
+        return _research_results(query, rows, backend, semantic=semantic)
+    return rows
 
 
 class WebSearch(Tool):
@@ -433,12 +506,14 @@ class WebSearch(Tool):
         # Keep backends lazy. An isolated search must never start a browser or use
         # paid credentials merely because another backend produced weak results.
         backends = []
+        rank_url = search_rank.local_endpoint(ctx.config)
+        pool = search_rank.POOL if rank_url or cfg.get("research_relevance") else n
         if endpoint:
-            backends.append(("searxng", lambda: self._search_searxng(endpoint, query, n)))
+            backends.append(("searxng", lambda: self._search_searxng(endpoint, query, pool)))
             engines = cfg.get("searxng_fallback_engines")
             if engines:
                 backends.append(("searxng fallback", lambda: self._search_searxng(
-                    endpoint, query, n, engines=engines)))
+                    endpoint, query, pool, engines=engines)))
         if cfg.get("tavily_enabled", True) and _tavily_key():
             backends.append(("tavily", lambda: self._search_tavily(query, n, cfg)))
         backends.append(("ddg", lambda: self._search_ddg(query, n)))
@@ -449,13 +524,12 @@ class WebSearch(Tool):
         for backend, search in backends:
             try:
                 rows = await search()
-                if rows and cfg.get("research_relevance"):
-                    rows = _research_results(query, rows, backend)
+                if rows:
+                    rows = await _select_hits(rows, query, backend, ctx, rank_url)
                     if not rows:
                         errors.append(f"{backend}: no relevant results")
                         continue
-                if rows:
-                    return rows, errors
+                    return rows[:n], errors
                 errors.append(f"{backend}: 0 results")
             except Exception as e:
                 errors.append(f"{backend}: {type(e).__name__}: {e}")
@@ -524,19 +598,7 @@ class WebSearch(Tool):
             r = await client.get(endpoint, params=params)
             r.raise_for_status()
             data = r.json()
-        out = []
-        for item in data.get("results") or []:
-            if not isinstance(item, dict) or not _usable_search_url(item.get("url")):
-                continue
-            title = str(item.get("title") or "")[:200]
-            snippet = str(item.get("content") or "")[:300]
-            if not search_page_error(title + " " + snippet):
-                row = {"title": title, "url": item["url"], "snippet": snippet}
-                if item.get("engine"):
-                    row["engine"] = str(item["engine"])[:64]
-                out.append(row)
-            if len(out) >= n:
-                break
+        out = _searx_rows(data, n)
         if not out and data.get("unresponsive_engines"):
             failures = [f"{str(x[0])[:32]}: {str(x[1])[:60]}" for x in data["unresponsive_engines"][:6]
                         if isinstance(x, list) and len(x) >= 2]

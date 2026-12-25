@@ -217,12 +217,24 @@ through SearXNG. Set it to an empty string to disable. Ordinary chats retain
 their configured search providers. Public probes and workers keep browser
 search and Tavily disabled.
 
+SearXNG entity summaries and official links appear alongside ordinary
+results. JayNet removes duplicate URLs and keeps the summary on its
+source link. With `tools.web.local_rerank` enabled, JayNet sends up to
+25 titles and snippets to `tools.rag.rerank_url` before applying the
+requested result count. Only numeric loopback endpoints qualify. The
+request uses no redirects, credentials or environment proxy. Missing or
+invalid rankings and timeouts fall back to the original ranking.
+
 Public searches discard generated query pages such as crossword solvers
-and job search lists. They rank remaining titles and snippets by distinct
+and job search lists. Without a local ranking they sort by distinct
 query terms matched, keeping the original order for ties. At least one
 term must match when available, or two for queries with five or more
-significant terms. If nothing qualifies, search tries the next allowed
-backend. Each hit reports the backend, term count and originating engine
+significant terms. With local ranking, scores in the 0–1 range below 0.05
+drop out and scores of 0.5 or more can recover paraphrases. Within each
+one-percentage-point band the original engine order breaks ties. These
+thresholds are heuristics for the local Qwen reranker. Raw scores outside
+the unit interval only change ordering. Search tries the next allowed
+backend if nothing qualifies. Each hit reports the backend, term count and originating engine
 when supplied. This lexical check can miss synonyms.
 
 Research evals reject anonymous reads that return HTTP errors, recognizable
