@@ -1556,6 +1556,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         from runtime.research import ResearchNotes
         from runtime.run_tree import RunTree
         research_notes = ResearchNotes(user_message) if eval_privacy.active_research() else None
+        if research_notes:
+            research_notes.start(rs, depth)
+            rs.research_worker = research_notes.worker
         ctx = ToolContext(
             run_tree=_run_tree or RunTree(run_config), run_depth=depth,
             request_id=run_id,
@@ -1873,6 +1876,12 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     # as registered classes, applied by apply_final_guards in
                     # runtime/final_guards.py — firing ORDER IS LOAD-BEARING.
                     answer = msg.get("content") or ""
+                    if research_notes and (issue := research_notes.retry(rs, answer)):
+                        rs.messages.append({"role": "user", "content": issue})
+                        await emit("guard_fired", rs.budget.iterations,
+                                   {"name": "research_evidence", "phase": "final_answer",
+                                    "turn": rs.budget.iterations})
+                        continue
                     _fa_nudged, _last_clean_answer = await apply_final_guards(
                         fa_guards, gctx, rs, answer, turn=turn,
                         call_think=call_think, max_bounces=max_bounces,
@@ -2099,6 +2108,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 rs, st, e, run_id=run_id, model=eff_model,
                 sampling=eff_sampling, think=think, emit=emit)
 
+        if research_notes:
+            research_notes.finish(rs)
         return await self._finish_run(
             rs, run_id=run_id, emit=emit, verify_spec=verify_spec,
             ctx_tokens=ctx_tokens, run_tmp_obj=_run_tmp_obj, owner=owner)

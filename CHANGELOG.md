@@ -5,6 +5,28 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.76.0 — 2026-12-25
+
+- **Evaluation recovery.** JayNet waits up to 150 seconds for the assigned
+  local brain to serve the expected model. Recognized transport failures
+  and engine aborts invalidate the attempt. Suites can retry once after
+  recovery within the remaining cost budget.
+- **Research workers.** Web workers start with thinking off. A fresh article
+  allows one reasoning pass capped at 2,048 tokens. Workers that still lack
+  a successful lookup after a retry return an unverified result.
+- **Public search.** JayNet filters generated query pages, ranks hits by
+  matching terms and tries the next allowed backend when no hit qualifies.
+  Results identify the backend and the originating engine when available.
+- **Swarm placement.** Verified public cases can launch one batch of local
+  swarm replicas using spare capacity. Existing models stay loaded. Set
+  `eval.public_auto_swarm` to false to use only already running replicas.
+- **Evidence review.** The parent retains disputed clues and gaps across
+  compacted worker reports. A conflicting final choice gets one review.
+  Unresolved conflicts leave the answer unverified.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.75.0 — 2026-12-25
 
 - **Worker isolation.** Each verified public research worker gets a separate

@@ -6,12 +6,15 @@ import re
 from collections import Counter, deque
 from dataclasses import dataclass
 from itertools import combinations
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
+
+from tools.web.quality import query_echo
 
 _TERMS = re.compile(r"[^\W\d_]{4,}")
 _COMMON = set("what which when where that this from with have were between until whose their "
               "then there these they about before after using sources answer research final years year work".split())
 _YEARS = re.compile(r"\b(?:(?:1[5-9]|20)\d{2}|(?:19|20)?\d0s)\b")
+WEB_READS = {"web.search", "web.request", "web.fetch", "web.extract"}
 _ROLES = (
     "Test an alternative candidate. Start with a different clue or time period and seek an original record.",
     "Try to disprove the leading candidate. Check the weakest clue against an independent source.",
@@ -21,7 +24,7 @@ _ROLES = (
 
 def worker_task(task, privacy, name, tools):
     if (not privacy or name == "extractor"
-            or not {"web.search", "web.request", "web.fetch", "web.extract"}.intersection(tools or ())):
+            or not WEB_READS.intersection(tools or ())):
         return task
     if re.search(r"\b(?:verif\w*|confirm|check|validate)\b", f"{name} {task[:180]}", re.I):
         role = ("Verify independently. Start from the original description, not the suggested name. "
@@ -34,7 +37,7 @@ def worker_task(task, privacy, name, tools):
         question = privacy.question.split("\nResearch carefully using primary sources.")[0]
         original = ("\nOriginal question for checking the clues only. Keep your assigned scope.\n"
                     + question + "\nWrite notes only in your own directory. Return findings directly.")
-    return (task + original + "\n\nResearch approach within the assigned scope: " + role
+    return (task + "\nStart with a web tool call. Only report findings from successful lookups." + original + "\n\nResearch approach within the assigned scope: " + role
             + " Treat proposed answers as hypotheses. Independently test the original clues "
             "against the same subject before confirming a match. A failed lookup or blocked page "
             "is unverified. Only cite a contradiction if a source explicitly conflicts. "
@@ -67,7 +70,7 @@ def _source(data, terms, focus):
     try:
         parsed = urlsplit(url)
         # A results page repeats the query verbatim and can outrank actual articles.
-        if parsed.path.rstrip("/").endswith("/search") or {"s", "q", "srsearch", "search"} & parse_qs(parsed.query).keys():
+        if query_echo(url):
             return None
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username:
             return None
@@ -131,6 +134,48 @@ _MISSING = re.compile(
     r"no (?:evidence|results?|credit found)|HTTP (?:403|404|429|999))\b", re.I)
 
 
+def _name(value):
+    return " ".join(re.findall(r"[^\W_]+", value.casefold()))
+
+
+def _claim_status(status, detail):
+    url = re.search(r"https?://[^\s/|]+", detail[:180])
+    if not url or _MISSING.search(detail) or query_echo(detail[url.start():].split()[0]):
+        return "unverified"
+    return status
+
+
+def _candidate(value):
+    # Collapse dated display qualifiers while retaining disambiguators like (UK).
+    return _name(re.sub(r"\s+\([^()]*\b(?:19|20)\d{2}\b[^()]*\)\s*$", "", value))
+
+
+def _claims(text):
+    previous = ""
+    for line in text[:12000].splitlines()[:80]:
+        row = line.strip()
+        if row.startswith("|"):
+            row = row[1:]
+        else:
+            previous = ""
+            row = row.removeprefix("- ")
+        parts = [part.strip("* ") for part in row.rstrip("|").split("|", 3)]
+        if len(parts) != 4 or not all(parts[1:]):
+            previous = ""
+            continue
+        candidate, clue, status, detail = parts
+        candidate = candidate or previous
+        status = status.casefold()
+        if not candidate or not re.match(r"^(confirmed|contradicted|unverified)\b", status):
+            previous = ""
+            continue
+        previous = candidate
+        # "Contradicted for one actor" is not a refutation of an entire cast.
+        if status not in {"confirmed", "contradicted"}:
+            status = "unverified"
+        yield candidate, clue, status, detail
+
+
 class WorkerEvidence:
     """Bounded, untrusted reports. Keep competing names even if one worker is verbose."""
 
@@ -138,19 +183,13 @@ class WorkerEvidence:
         self.rows: dict[str, list[dict]] = {}
 
     def add(self, text, directory):
-        for line in text[:12000].splitlines()[:80]:
-            parts = [part.strip() for part in line.strip(" |").split("|", 3)]
-            if len(parts) != 4 or not all(parts):
+        for candidate, clue, status, detail in _claims(text):
+            key = _candidate(candidate[:80])
+            if not key:
                 continue
-            candidate, clue, status, detail = parts
-            status = status.casefold()
-            if status not in {"confirmed", "contradicted", "unverified"}:
-                continue
-            key = candidate[:80].casefold()
             if key not in self.rows and len(self.rows) >= 6:
                 continue
-            if _MISSING.search(detail) or not re.search(r"https?://[^\s/]+", detail[:180]):
-                status = "unverified"
+            status = _claim_status(status, detail)
             row = {"candidate": candidate[:80], "clue": clue[:100], "reported": status,
                    "detail": detail[:180], "directory": str(directory or "")[:48]}
             rows = self.rows.setdefault(key, [])
@@ -158,7 +197,8 @@ class WorkerEvidence:
                 rows.append(row)
                 if len(rows) > 4:
                     # Repeated gaps must not displace sourced findings.
-                    rows.pop(next((i for i, r in enumerate(rows) if r["reported"] == "unverified"), 0))
+                    priority = {"unverified": 0, "confirmed": 1, "contradicted": 2}
+                    rows.pop(min(range(len(rows)), key=lambda i: priority[rows[i]["reported"]]))
 
     def comparison(self):
         """Align reported clues without scoring or treating missing rows as refutations."""
@@ -167,8 +207,25 @@ class WorkerEvidence:
         for rows in self.rows.values():
             known = {row["clue"].casefold() for row in rows}
             result.append({"candidate": rows[0]["candidate"], "claims": rows,
+                           "conflicts": [r["clue"] for r in rows if r["reported"] == "contradicted"],
+                           "unverified": [r["clue"] for r in rows if r["reported"] == "unverified"],
                            "unchecked": [c for c in clues if c not in known][:6]})
         return result
+
+
+_CONFLICT = re.compile(
+    r"\b(?:does(?:n't| not) (?:match|fit|meet|satisfy)|contradicts?|fails to meet|"
+    r"violates?|outside (?:the )?(?:required|specified|given))\b", re.I)
+
+
+def _acknowledged_conflict(text, candidate):
+    # Restrict to an explicit rejection of this candidate in the same clause.
+    for clause in re.split(r"[.!?;\n]", text[-5000:]):
+        if match := _CONFLICT.search(clause):
+            before = _name(clause[:match.start()][-160:])
+            if f" {candidate} " in f" {before} ":
+                return True
+    return False
 
 
 class ResearchNotes:
@@ -186,12 +243,66 @@ class ResearchNotes:
         self.recovered = False
         self.fresh = False
 
+        self.worker = False
+        self.web_read = False
+        self.disputed: set[str] = set()
+        self.reviewed: set[str] = set()
+
+    def start(self, rs, depth):
+        self.worker = bool(depth and any(
+            schema["function"]["name"] in WEB_READS for schema in rs.tools_schema))
+        if self.worker:
+            # prepare() permits one bounded reasoning turn after a fresh article.
+            rs.think_off_run = True
+
+    def issue(self, answer):
+        if self.worker and not self.web_read:
+            return "No successful web lookup. Use an available web tool before reporting findings."
+        if self.worker:
+            return ""
+        lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
+        if not lines:
+            return ""
+        candidate = _candidate(lines[-1].strip("* "))
+        if not candidate or candidate.startswith(("unable to determine", "unknown")):
+            return ""
+        rows = self.evidence.rows.get(candidate, [])
+        if _acknowledged_conflict(answer, candidate):
+            self.disputed.add(candidate)
+        elif self.reviewed and any(
+                src.url in answer and f" {candidate} " in f" {_name(src.excerpt)} "
+                for src in self.sources.values()):
+            # An independently retrieved page can outweigh a worker's assessment.
+            return ""
+        if candidate in self.disputed or any(r["reported"] == "contradicted" for r in rows):
+            return ("This choice has an explicit conflicting clue. Recheck the original record. "
+                    "To resolve it, cite a page you read that addresses the conflict. Otherwise "
+                    "choose a supported alternative or report the gap.")
+        return ""
+
+    def retry(self, rs, answer):
+        issue = self.issue(answer)
+        if not answer.strip() or not issue or self.reviewed or rs.wrap_up:
+            return ""
+        self.reviewed.add(issue)
+        rs.think_off_next = True
+        return issue
+
+    def finish(self, rs):
+        if rs.status == "ok" and (issue := self.issue(rs.final_answer)):
+            rs.status = "unverified"
+            rs.error_msg = issue
+            rs.final_answer = ("No successful web lookup." if self.worker else
+                               "FINAL ANSWER: Unable to determine — unresolved conflicting evidence")
+
     def observe(self, plans, recovery_calls_left=None):
         self.fresh = False
         for plan in plans:
             result = plan["result"]
             if plan.get("blocked") or result.private or not isinstance(plan.get("args"), dict):
                 continue
+            if plan["name"] in WEB_READS and result.status == "ok" and result.result:
+                self.web_read = True
             if plan["name"] in {"agent.spawn", "agent.fanout", "specialist.delegate"}:
                 self._leads(result)
                 continue
@@ -219,7 +330,8 @@ class ResearchNotes:
         if result.status != "ok" or not isinstance(result.result, dict):
             return
         for child in result.result.get("children") or [result.result]:
-            if not isinstance(child, dict) or child.get("private_tainted"):
+            if (not isinstance(child, dict) or child.get("private_tainted")
+                    or child.get("status", "ok") != "ok"):
                 continue
             answer = child.get("answer")
             if isinstance(answer, str) and answer.strip():

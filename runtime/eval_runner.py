@@ -71,7 +71,7 @@ from typing import Any
 import httpx
 import yaml
 
-from runtime import eval_integrity, eval_privacy, paths
+from runtime import eval_backend, eval_integrity, eval_privacy, paths
 from runtime.bfcl_match import match_calls
 from runtime.eval_cases import EvalCase
 from runtime.eval_store import EvalStore
@@ -259,11 +259,6 @@ async def _backend_recovered(config: dict, attempts: int = 6,
             continue
     return False
 
-
-# Substrings that mark a backend-connectivity failure in a run's error
-# answer ("[Internal error: ConnectError: All connection attempts failed]").
-_BACKEND_DOWN_NEEDLES = ("ConnectError", "Connection refused",
-                         "All connection attempts failed")
 
 # Module-level runtime backref so the eval.* tools (which only get a
 # ToolContext) can reach the live AgentRuntime. Set by web/server.py at
@@ -583,11 +578,18 @@ def _preflight_skip_summary(cases: list[EvalCase], note: str) -> dict:
             "cost_usd": 0.0, "results": rows}
 
 
+async def _brain_ready(runtime, variant, stop=None):
+    config = runtime.config
+    model = ((variant or {}).get("model") or getattr(runtime, "model", None)
+             or (config.get("orchestrator") or {}).get("model"))
+    return await eval_backend.ready(config, resolve_model_alias(model, config) or model, stop)
+
+
 async def _retry_invalid_once(runtime, rows: list[dict],
                               cases_by_id: dict[str, EvalCase],
                               store: EvalStore, *, disabled_tools, variant,
-                              cap: float, spent: float) -> float:
-    """End-of-suite amnesty for fallback-invalidated rows: they are marked
+                              cap: float, spent: float, should_stop=None, progress=None) -> float:
+    """End-of-suite retry for backend interruptions and fallback-invalidated rows: they are marked
     auto-retriable (not terminal), so when the fallback sources are healthy
     again at suite end, re-run each ONCE and replace the summary row (the
     stale invalid row stays in the ledger; the fresh row supersedes it in
@@ -611,8 +613,12 @@ async def _retry_invalid_once(runtime, rows: list[dict],
         case = cases_by_id.get(rows[i]["test_id"])
         if case is None:
             continue
-        log.info("eval case %s: auto-retrying fallback-invalidated run",
-                 case.id)
+        if (should_stop and should_stop()) or not await _brain_ready(runtime, variant, should_stop):
+            rows[i]["note"] = "auto-retry skipped: cancelled or brain unavailable"
+            break
+        reason = "backend interruption" if rows[i].get("backend_interrupted") else "fallback invalidation"
+        log.info("eval case %s: auto-retrying after %s", case.id, reason)
+        _report_progress(progress, case.id, None)
         tag = f"{case.id}-retry-{uuid.uuid4().hex[:8]}"
         runtime._eval_case_tag = tag
         try:
@@ -627,10 +633,12 @@ async def _retry_invalid_once(runtime, rows: list[dict],
             if getattr(runtime, "_eval_case_tag", None) == tag:
                 runtime._eval_case_tag = None
         extra += float(row.get("cost_usd") or 0)
-        row["note"] = ("auto-retried after fallback invalidation"
-                       + (" — fell back again, stays invalid"
-                          if row.get("status") == "invalid" else ""))
+        row["note"] = f"auto-retried after {reason}" + (
+            " — stays invalid" if row.get("status") == "invalid" else "")
         rows[i] = row
+        _report_progress(progress, case.id, row)
+        if row.get("backend_unavailable"):
+            break
     return extra
 
 
@@ -2420,6 +2428,23 @@ def _case_instruction(case: EvalCase, addition: str | None) -> str | None:
     return f"{addition}\n\n{rule}" if addition else rule
 
 
+async def _check_backend_result(ctx, result):
+    state = ctx.integrity
+    if result.get("status") == "error":
+        error = str(result.get("error") or "")
+        if not error and str(result.get("answer")).startswith("[Internal error: "):
+            error = result["answer"].splitlines()[0]
+        state.backend_interrupted |= eval_backend.interrupted(error)
+        if error.removeprefix("[Internal error: ").startswith(("ConnectError:", "ConnectTimeout:")):
+            if not await _backend_recovered(ctx.runtime.config):
+                if not result.get("error"):
+                    # Legacy runtimes only provide an error-shaped answer, no typed result.
+                    raise BackendDownError("proxy unavailable")
+                state.backend_unavailable = True
+    if state.backend_interrupted and not state.backend_unavailable:
+        state.backend_unavailable = not await _brain_ready(ctx.runtime, ctx.variant)
+
+
 async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
     """Phase 2 of run_case — the sandbox lifetime: persistent stores
     redirect into a temp sandbox, the project fixture and case container
@@ -2575,19 +2600,7 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                     if selected is not None:
                         ctx.availability_events += 1
                         ctx.available_tools.update(selected)
-                # Outage brake: a dead model backend fails every later case
-                # instantly — stop the suite instead of poisoning the queue.
-                # But first give a TRANSIENT outage (litellm restart on a
-                # cloud-catalog edit or deploy, ~10-30s) a chance to recover:
-                # one failed case must not sacrifice the whole queue.
-                if result.get("status") == "error":
-                    ans = str(result.get("answer") or "")
-                    if any(n in ans for n in _BACKEND_DOWN_NEEDLES):
-                        if not await _backend_recovered(runtime.config):
-                            raise BackendDownError(ans[:200])
-                        log.warning("eval case %s: backend outage recovered, "
-                                    "suite continues (this case still failed "
-                                    "its turn)", case.id)
+                await _check_backend_result(ctx, result)
                 b = result.get("budget") or {}
                 total_cost += float(b.get("cost_usd") or 0)
                 cost_budget = (variant or {}).get("experiment_cost_budget")
@@ -2606,6 +2619,8 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
                 if ask_provider and ask_provider.exchanges:
                     turn["ask_interactions"] = ask_provider.exchanges
                 transcript.append(turn)
+                if ctx.integrity.backend_interrupted:
+                    break
                 history.append({"role": "user", "content": message})
                 history.append({"role": "assistant",
                                 "content": (result.get("answer") or "")[:4000]})
@@ -2675,6 +2690,10 @@ async def _grade_case(ctx: _CaseRun) -> tuple[dict, list[str]]:
     if tool_calls is not None:
         check_failures += _tool_call_grades(run_ids, ctx.stub_names,
                                             tool_calls, diagnostics)
+    if ctx.integrity.backend_interrupted:
+        return {"pass": False, "score": None, "judge_model": "none (backend interrupted)",
+                "notes": "Invalid measurement: model backend connection or generation interrupted.",
+                "error": None, "classification": ""}, []
     if case.judge is False:
         # judge: false — deterministic verdict only, no LLM spend, no judge
         # noise on mechanical cases (BFCL). The judged dict mirrors _judge's
@@ -2805,7 +2824,7 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
         ctx.integrity.exposed.add("internal tool")
     infra_error = any(f.startswith("Harbor infrastructure:") for f in ctx.checker_failures)
     measurement_error = bool(ctx.integrity.exposed or infra_error or judged["error"])
-    if measurement_error:
+    if measurement_error or ctx.integrity.backend_interrupted:
         status, passed = "invalid", False
         judged["score"] = None
     if (case.expect or {}).get("prose") is not None:
@@ -2883,12 +2902,13 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
     row["judge_error"] = judged["error"]
     # A healthy proxy cannot confirm a failed specialist will boot. Avoid
     # repeating an expensive or broken GPU swap in the suite-end retry.
+    if ctx.integrity.backend_interrupted:
+        row["backend_interrupted"] = True
+        row["backend_unavailable"] = ctx.integrity.backend_unavailable
     if status == "invalid" and not measurement_error and not replacements:
-        # Fallback-invalidated rows are not terminal: run_suite re-queues
-        # them ONCE at suite end when the fallback sources are healthy again
-        # (_retry_invalid_once).
+        # Keep the invalid attempt in the ledger. Only the suite summary is replaced.
         row["auto_retriable"] = True
-        row["fallback_sources"] = fb["sources"]
+        row["fallback_sources"] = fb.get("sources", [])
     return row
 
 
@@ -2914,6 +2934,8 @@ async def run_case(runtime, case: EvalCase, store: EvalStore, *,
     HERE (case load), never mid-run. Admin experiments add an internal,
     validated experiment_overlay (prompt/skill/tool edits) and
     use record=False so it never leaks into live artifacts or the ledger."""
+    if not getattr(runtime, "_eval_case_tag", None) and not await _brain_ready(runtime, variant):
+        return {"test_id": case.id, "skipped": True, "note": "local brain unavailable"}
     # Phase 1: setup + capability gates (skip, never fail, on missing tools
     # or container backend).
     ctx, early = await _setup_case_run(runtime, case, disabled_tools, variant)
@@ -2956,6 +2978,14 @@ async def run_case(runtime, case: EvalCase, store: EvalStore, *,
             runtime._eval_case_tag = None
 
 
+def _report_progress(progress, case_id, row):
+    if progress:
+        try:
+            progress(case_id, row)
+        except Exception:
+            log.debug("eval progress callback failed", exc_info=True)
+
+
 async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
                     disabled_tools: set[str] | None = None,
                     variant: dict | None = None,
@@ -2973,13 +3003,17 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
     Preflight: with eval.invalid_on_fallback on and LiteLLM fallbacks
     configured, probe only eligible fallback sources before spending.
     Actual substitutions are still detected on every case.
-    Fallback-invalidated rows are auto-retried ONCE at suite end when the
+    Interrupted and fallback-invalidated rows are retried ONCE at suite end when the
     sources are healthy again (_retry_invalid_once)."""
     _guards_off_of(variant)      # fail a bad variant spec before spending
     _tools_only_of(runtime, variant)
     _base_system_of(variant)
     ecfg = config(runtime.config, (variant or {}).get("experiment_overlay"))
     cap = float(ecfg["suite_max_cost_usd"])
+    if cases and not await _brain_ready(runtime, variant, should_stop):
+        summary = _preflight_skip_summary(cases, "suite preflight: local brain unavailable or cancelled")
+        summary["cancelled"] = bool(should_stop and should_stop())
+        return summary
     aliases = _suite_aliases(runtime, cases, ecfg, variant, disabled_tools)
     degraded = await _degraded_fallback_sources(runtime.config, aliases)
     if degraded:
@@ -3008,11 +3042,7 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
             rows.append({"test_id": case.id, "skipped": True,
                          "note": "Search control missed twice. Check the configured search service."})
             continue
-        if progress:
-            try:
-                progress(case.id, None)
-            except Exception:
-                pass
+        _report_progress(progress, case.id, None)
         case_t0 = time.time()   # fallback-ledger window (crash path too)
         # run-tree tag for the fallback ledger — run_case picks it up; the
         # crash path below needs it even when run_case never returned.
@@ -3061,16 +3091,16 @@ async def run_suite(runtime, cases: list[EvalCase], store: EvalStore, *,
                 runtime._eval_case_tag = None
         spent += float(row.get("cost_usd") or 0)
         rows.append(row)
-        if progress:
-            try:
-                progress(case.id, row)
-            except Exception:
-                pass
+        _report_progress(progress, case.id, row)
+        if row.get("backend_unavailable"):
+            cancelled = True
+            abort_note = "suite aborted: model backend unreachable"
     if not cancelled:
         spent += await _retry_invalid_once(
             runtime, rows, {c.id: c for c in cases}, store,
             disabled_tools=disabled_tools, variant=variant,
-            cap=cap, spent=spent)
+            cap=cap, spent=spent, should_stop=should_stop, progress=progress)
+        cancelled = bool(should_stop and should_stop())
     ran = [r for r in rows if not r.get("skipped")]
     # An invalid row (fallback or integrity) ran, but the verdict is
     # unmeasurable — kept visible, excluded from the pass/fail tally.

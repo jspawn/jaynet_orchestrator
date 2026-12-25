@@ -68,6 +68,7 @@ class BudgetsConfig(_Section):
 
 class EvalConfig(_Section):
     search_control_interval: int = 5
+    public_auto_swarm: bool = True
     public_search_fallback_engines: str = "bing,yahoo"
     enabled: bool = True
     max_cost_usd: float = 0.50

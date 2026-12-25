@@ -471,7 +471,8 @@ def test_public_research_auto_swarm_uses_live_replicas_and_keeps_tool_scope(monk
     replicas.clear()
     calls.clear()
     asyncio.run(AgentFanout().execute({"tasks": ["a", "b"]}, ctx))
-    assert len(calls) == 2 and all(c["model"] is None and c["tools"] is None for c in calls)
+    assert len(calls) == 2 and all(c["model"] is None for c in calls)
+    assert all(set(c["tools"]) == {"web.search", "web.fetch", "fs.write"} for c in calls)
 
 
 def test_automatic_swarm_respects_explicit_routes_and_no_web(monkeypatch):
@@ -483,3 +484,39 @@ def test_automatic_swarm_respects_explicit_routes_and_no_web(monkeypatch):
                                   ({"tools": []}, 2, ""), ({"tools": ["fs.read"]}, 2, ""),
                                   ({}, 1, "")]:
         assert asyncio.run(_research_batch(_ctx(None), args, count, strength)) == ([], args.get("tools"))
+
+
+def test_public_swarm_authorized_once_and_only_verified_replicas_are_used(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from runtime import eval_privacy
+    from tools.agent.fanout import _research_batch
+    from tools.model import catalog
+
+    policy = eval_privacy.Privacy(public=True, research=True, allowed=frozenset({"web.search"}))
+    ctx = _ctx(None)
+    ctx.owner = "_eval"
+    ctx.work_root = policy.bind(tmp_path, {"tools_patch": {}, "config_patch": {}})
+    ctx.config["models"] = {"presets": {"w": {"alias": "local-swarm", "preset": "w.conf"}}}
+    monkeypatch.setattr(eval_privacy, "current", lambda: policy)
+    monkeypatch.setattr(catalog, "strength_plans", AsyncMock(return_value=[{"mode": "swap", "preset": "w"}]))
+    live = AsyncMock(return_value=[])
+    plan = AsyncMock(return_value=[{"target": "local-preset-w"}])
+    launch = AsyncMock(return_value={"target": "local-preset-w"})
+    monkeypatch.setattr(catalog, "live_swarm_replicas", live)
+    monkeypatch.setattr(catalog, "plan_swarm_placements", plan)
+    monkeypatch.setattr(catalog, "launch_swarm_replica", launch)
+    ctx.run_depth = 1
+    assert not asyncio.run(_research_batch(ctx, {}, 2, ""))[0]
+    ctx.run_depth = 0
+    ctx.config["models"]["allowed_presets"] = ["brain"]
+    assert not asyncio.run(_research_batch(ctx, {}, 2, ""))[0]
+    plan.assert_not_called()
+    ctx.config["models"]["allowed_presets"] = ["w"]
+    started = []
+    assert not asyncio.run(_research_batch(ctx, {}, 2, "", started))[0]
+    assert started == ["local-preset-w"] and not ctx.is_admin
+    assert not asyncio.run(_research_batch(ctx, {}, 2, ""))[0]
+    launch.assert_awaited_once()
+    live.return_value = [{"idx": 0, "target": "local-preset-w"}]
+    assert asyncio.run(_research_batch(ctx, {}, 2, ""))[0] == [("local-preset-w", "w")]

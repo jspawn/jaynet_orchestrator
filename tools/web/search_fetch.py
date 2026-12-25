@@ -38,7 +38,7 @@ import httpx
 
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.web.quality import search_page_error
+from tools.web.quality import query_echo, search_page_error
 
 try:
     import trafilatura
@@ -385,6 +385,29 @@ def _relax_search_query(query: str) -> str | None:
     return stripped
 
 
+_QUERY_NOISE = frozenset(
+    "what where when which with about this that their from born after before between "
+    "into year years were have they and the who how for search find".split())
+
+
+def _research_results(query, rows, backend):
+    """Keep lexical leads ahead of noise. A hit is a lead, never proof of a clue."""
+    text = re.sub(r"(?i)\b(?:site|filetype):\S+", "", query)
+    terms = set(re.findall(r"[^\W_]{3,}", text.casefold())) - _QUERY_NOISE
+    # For long multi-clue queries a lone date or generic word is insufficient.
+    minimum = min(len(terms), 2 if len(terms) >= 5 else 1)
+    ranked = []
+    for row in rows:
+        if query_echo(str(row.get("url") or "")):
+            continue
+        body = f"{row.get('title', '')} {row.get('snippet', '')}"
+        words = set(re.findall(r"[^\W_]+", body.casefold()))
+        score = len(terms & words)
+        if score >= minimum:
+            ranked.append((score, {**row, "backend": backend, "matched_terms": score}))
+    return [row for _, row in sorted(ranked, key=lambda pair: -pair[0])]
+
+
 class WebSearch(Tool):
     name = "web.search"
     read_only = True
@@ -407,58 +430,35 @@ class WebSearch(Tool):
     async def _try_backends(
         self, query: str, n: int, cfg: dict, endpoint: str | None, ctx: ToolContext,
     ) -> tuple[list[dict] | None, list[str]]:
-        # Priority: SearxNG -> Tavily -> DDG -> headless browser. Falls through
-        # on failure AND on ZERO results: an empty list usually means a degraded
-        # backend (DDG bot-block page, quota error body) rather than "nothing
-        # exists".
-        errors: list[str] = []
+        # Keep backends lazy. An isolated search must never start a browser or use
+        # paid credentials merely because another backend produced weak results.
+        backends = []
         if endpoint:
-            try:
-                res = await self._search_searxng(endpoint, query, n)
-                if res:
-                    return res, errors
-                errors.append("searxng: 0 results")
-            except Exception as e:
-                errors.append(f"searxng: {type(e).__name__}: {e}")
-
+            backends.append(("searxng", lambda: self._search_searxng(endpoint, query, n)))
             engines = cfg.get("searxng_fallback_engines")
             if engines:
-                try:
-                    res = await self._search_searxng(endpoint, query, n, engines=engines)
-                    if res:
-                        return res, errors
-                    errors.append("searxng fallback: 0 results")
-                except Exception as e:
-                    errors.append(f"searxng fallback: {type(e).__name__}: {e}")
-
+                backends.append(("searxng fallback", lambda: self._search_searxng(
+                    endpoint, query, n, engines=engines)))
         if cfg.get("tavily_enabled", True) and _tavily_key():
-            try:
-                res = await self._search_tavily(query, n, cfg)
-                if res:
-                    return res, errors
-                errors.append("tavily: 0 results")
-            except Exception as e:
-                errors.append(f"tavily: {type(e).__name__}: {e}")
-
-        try:
-            res = await self._search_ddg(query, n)
-            if res:
-                return res, errors
-            errors.append("ddg: 0 results (bot-blocked?)")
-        except Exception as e:
-            errors.append(f"ddg: {type(e).__name__}: {e}")
-
-        # Last resort: DDG through the headless browser — a real browser
-        # passes bot checks plain HTTP fails. Slow, so only when everything
-        # lightweight came back empty/dead.
+            backends.append(("tavily", lambda: self._search_tavily(query, n, cfg)))
+        backends.append(("ddg", lambda: self._search_ddg(query, n)))
         if cfg.get("browser_search", True):
+            backends.append(("browser", lambda: self._search_browser(query, n, ctx)))
+
+        errors: list[str] = []
+        for backend, search in backends:
             try:
-                res = await self._search_browser(query, n, ctx)
-                if res:
-                    return res, errors
-                errors.append("browser: 0 results")
+                rows = await search()
+                if rows and cfg.get("research_relevance"):
+                    rows = _research_results(query, rows, backend)
+                    if not rows:
+                        errors.append(f"{backend}: no relevant results")
+                        continue
+                if rows:
+                    return rows, errors
+                errors.append(f"{backend}: 0 results")
             except Exception as e:
-                errors.append(f"browser: {type(e).__name__}: {e}")
+                errors.append(f"{backend}: {type(e).__name__}: {e}")
         return None, errors
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
@@ -479,7 +479,14 @@ class WebSearch(Tool):
             res2, errors2 = await self._try_backends(relaxed, n, cfg, endpoint, ctx)
             if res2:
                 return ToolResult(status="ok", result=res2)
-            errors.append(f"relaxed({relaxed!r}): " + "; ".join(errors2))
+            errors.extend(errors2)
+
+        # A query miss is not a backend outage. The shared run-tree circuit
+        # breaker must leave search available for other workers and clues.
+        if any(e.endswith(": no relevant results") for e in errors):
+            return ToolResult(status="error", result=None,
+                              error="No relevant results for this query. Try fewer terms or "
+                                    "an independent clue. " + "; ".join(errors))
 
         return ToolResult(
             status="error", result=None,
@@ -524,7 +531,10 @@ class WebSearch(Tool):
             title = str(item.get("title") or "")[:200]
             snippet = str(item.get("content") or "")[:300]
             if not search_page_error(title + " " + snippet):
-                out.append({"title": title, "url": item["url"], "snippet": snippet})
+                row = {"title": title, "url": item["url"], "snippet": snippet}
+                if item.get("engine"):
+                    row["engine"] = str(item["engine"])[:64]
+                out.append(row)
             if len(out) >= n:
                 break
         if not out and data.get("unresponsive_engines"):

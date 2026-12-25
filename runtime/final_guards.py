@@ -163,6 +163,8 @@ def _can_switch_think(gctx: GuardContext, *, require_call_think: bool = True) ->
 
 def _needs_tool_action(gctx: GuardContext, rs: RunState) -> bool:
     """True when no tool has run yet on a task expecting tool/file work."""
+    if rs.research_worker and rs.web_calls == 0:
+        return True
     if rs.any_tool_turn >= 0:
         return False
     if rs.just_reply_armed:
@@ -221,7 +223,10 @@ class CompletionCapGuard(FinalAnswerGuard):
         needs_tool = False if force_wrap else _needs_tool_action(self.gctx, rs)
         mid_run = (not force_wrap and not needs_tool
                    and rs.any_tool_turn >= 0 and not rs.wrap_up)
-        if needs_tool:
+        if rs.research_worker and needs_tool:
+            message = ("Your first turn was cut off. Call one available web tool now. "
+                       "Report only findings from successful lookups.")
+        elif needs_tool:
             message = ("Your previous reply was cut off at the completion-"
                        "token cap during reasoning before calling any tool. "
                        "Do not keep solving this in your head — run a short "

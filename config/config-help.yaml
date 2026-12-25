@@ -11,6 +11,7 @@
 
 exact:
   eval.search_control_interval: "Check search before each group of N search-dependent cases. Two misses skip that group. 0 disables."
+  eval.public_auto_swarm: "Allow one co-resident local swarm launch batch per verified public case. Existing models stay loaded. Disable for live replicas only."
   eval.public_search_fallback_engines: "Comma-separated SearXNG engines for verified public evals when the default search returns no usable results. Empty disables this fallback."
   compaction.evidence_chars: "Character allowance for each compacted research or worker excerpt. 0 disables."
   compaction.evidence_keep: "Number of older research and worker results that retain expanded excerpts. 0 disables."

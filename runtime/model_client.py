@@ -24,6 +24,8 @@ from contextvars import ContextVar
 
 import httpx
 
+from . import eval_backend
+
 log = logging.getLogger(__name__)
 
 # Eval fallback attribution: while a case's turns execute, the eval runner
@@ -471,7 +473,7 @@ class ModelClientMixin:
         (ReadError/RemoteProtocolError), or a 5xx from proxy/backend. NOT
         timeouts of a live turn (those are stalls) and NOT 4xx, and never
         the deterministic malformed-tool-call double failure."""
-        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
+        if isinstance(exc, (eval_backend.GenerationAborted, httpx.ConnectError, httpx.ConnectTimeout,
                             httpx.ReadError, httpx.RemoteProtocolError)):
             return True
         if isinstance(exc, RuntimeError):
@@ -520,7 +522,7 @@ class ModelClientMixin:
                         headers=self._auth_headers(),
                         timeout=httpx.Timeout(timeout_s or None, connect=10.0),
                     )
-            except httpx.ConnectTimeout:
+            except httpx.ConnectTimeout as e:
                 # A TIMEOUT subclass — must precede TimeoutException: an
                 # unreachable proxy (restart window) is retryable, not a
                 # stalled live turn.
@@ -529,6 +531,7 @@ class ModelClientMixin:
                 log.warning("model turn connect timeout for %s — retrying "
                             "in %gs", model, delays[attempt])
                 await asyncio.sleep(delays[attempt])
+                await eval_backend.before_retry(self.config, model or getattr(self, "model", None), e)
                 attempt += 1
                 continue
             except httpx.TimeoutException:
@@ -547,6 +550,7 @@ class ModelClientMixin:
                 log.warning("model turn transport failure for %s (%s) — "
                             "retrying in %gs", model, e, delays[attempt])
                 await asyncio.sleep(delays[attempt])
+                await eval_backend.before_retry(self.config, model or getattr(self, "model", None), e)
                 attempt += 1
                 continue
             try:
@@ -561,6 +565,7 @@ class ModelClientMixin:
                 log.warning("model turn backend 5xx for %s — retrying in %gs",
                             model, delays[attempt])
                 await asyncio.sleep(delays[attempt])
+                await eval_backend.before_retry(self.config, model or getattr(self, "model", None), e)
                 attempt += 1
                 continue
 
@@ -593,6 +598,7 @@ class ModelClientMixin:
                 raise ContextWindowExceeded(error_message)
             raise RuntimeError(error_message)
         data = r.json()
+        eval_backend.check_abort(data)
         # A degenerate/empty completion (or a misbehaving backend — e.g. a
         # brain that returned nothing) can come back with no choices or a
         # null message. Coerce to a safe empty assistant turn so the loop
@@ -672,6 +678,7 @@ class ModelClientMixin:
                             "for %s (%s) — retrying in %gs",
                             model or self.model, e, delays[attempt])
                 await asyncio.sleep(delays[attempt])
+                await eval_backend.before_retry(self.config, model or getattr(self, "model", None), e)
                 attempt += 1
 
     async def _stream_with_toolcall_rescue(self, messages, tools_schema,
@@ -863,6 +870,7 @@ class ModelClientMixin:
                             chunk = json.loads(payload)
                         except json.JSONDecodeError:
                             continue
+                        eval_backend.check_abort(chunk)
                         if chunk.get("usage"):
                             usage = chunk["usage"]
                         if not served_model and chunk.get("model"):

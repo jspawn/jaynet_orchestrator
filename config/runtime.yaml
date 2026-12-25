@@ -309,7 +309,9 @@ watchdog:
 # proposals land in eval.db; admin area: Eval → Proposals.
 eval:
   search_control_interval: 5  # two failed controls skip the group, 0 disables
-  # Verified public research only. On zero results retry the configured
+  # One placement attempt per verified case, using spare GPU or CPU capacity only.
+  public_auto_swarm: true
+  # Verified public research only. On empty or irrelevant results retry the configured
   # SearXNG endpoint with these engines. Set to "" to keep server defaults.
   public_search_fallback_engines: "bing,yahoo"
   enabled: true

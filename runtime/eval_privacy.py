@@ -161,7 +161,7 @@ def public_web_config(config=None):
     settings = (config or {}).get("eval") or {}
     engines = settings.get("public_search_fallback_engines", "")
     return {"browser_search": False, "tavily_enabled": False,
-            "searxng_fallback_engines": engines}
+            "searxng_fallback_engines": engines, "research_relevance": True}
 
 
 @dataclass
@@ -169,6 +169,9 @@ class Privacy:
     public: bool = False
     research: bool = False
     workers: int = 0
+    # Only the verified harness can grant a placement attempt. Never inherited
+    # by ordinary runs or controlled through the model's fanout arguments.
+    swarm_pending: bool = False
     question: str = ""
     worker_roots: set[Path] = field(default_factory=set)
     root: Path | None = None
@@ -195,6 +198,8 @@ class Privacy:
     def bind(self, sandbox, overrides, config=None):
         self.root = Path(sandbox).resolve() / "public"
         self.root.mkdir(mode=0o700)
+        self.swarm_pending = bool(self.public and self.research and
+                                  (config or {}).get("eval", {}).get("public_auto_swarm", True))
         overrides["architect_mode"] = "direct"
         overrides["router_controls"] = {"disable_fallbacks": True}
         overrides["tools_patch"].update({

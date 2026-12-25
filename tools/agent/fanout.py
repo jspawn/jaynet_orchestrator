@@ -172,8 +172,38 @@ _PUBLIC_WEB = ("web.search", "web.fetch", "web.request", "web.extract")
 _PUBLIC_WORKER_TOOLS = (*_PUBLIC_WEB, "fs.read", "fs.list", "fs.write")
 
 
-async def _research_batch(ctx, args, count, strength):
-    """Use a ready local swarm for independent public searches, never boot a replica here."""
+async def _public_replicas(ctx, policy, name, preset, count, started):
+    """At most one harness-managed launch batch. No slot swaps or elevated worker tools."""
+    from runtime.preset_store import preset_allowed
+    from tools.model.catalog import launch_swarm_replica, live_swarm_replicas, plan_swarm_placements
+
+    if not preset_allowed(ctx.config, name) or preset.get("archived"):
+        return []
+    replicas = await live_swarm_replicas(ctx.config, name)
+    if (not policy.swarm_pending or ctx.run_depth or policy.first or policy.blocked
+            or ctx.private_taint or preset.get("alias") != "local-swarm"
+            or not preset.get("preset") or not policy.confined(ctx)):
+        return replicas
+    needed = math.ceil(count / max(1, _slots_per_replica(ctx.config, name)))
+    if len(replicas) >= needed:
+        return replicas
+    placements = await plan_swarm_placements(
+        ctx, name, preset, needed_replicas=needed,
+        live_indices={int(r["idx"]) for r in replicas})
+    if not placements or not policy.swarm_pending:
+        return replicas
+    policy.swarm_pending = False
+    outcomes = await asyncio.gather(
+        *(launch_swarm_replica(ctx, placement, preset) for placement in placements),
+        return_exceptions=True)
+    started.extend(item["target"] for item in outcomes if isinstance(item, dict))
+    # ServeStart can report success while still loading. Only route to a
+    # matching served identity, even if that leaves us with the default brain.
+    return await live_swarm_replicas(ctx.config, name)
+
+
+async def _research_batch(ctx, args, count, strength, started=None):
+    """Select verified local replicas for independent public searches."""
     from runtime import eval_privacy
     policy = eval_privacy.current()
     tools = args.get("tools")
@@ -181,17 +211,15 @@ async def _research_batch(ctx, args, count, strength):
         return [], tools
     if tools is None:
         tools = [t for t in _PUBLIC_WORKER_TOOLS if t in policy.allowed]
-    if strength:
-        return [], tools
     if (not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)
             or not set(_PUBLIC_WEB).intersection(tools, policy.allowed)
             or not set(tools).issubset(_PUBLIC_WORKER_TOOLS)):
         return [], args.get("tools")
-    from tools.model.catalog import live_swarm_replicas, strength_plans
+    from tools.model.catalog import strength_plans
     try:
         plans = await strength_plans(ctx.config, _SWARM_STRENGTH)
     except (OSError, TimeoutError):
-        return [], args.get("tools")
+        return [], tools
     for plan in plans:
         if plan.get("allround") or plan["mode"] not in ("live", "swap"):
             continue
@@ -200,12 +228,13 @@ async def _research_batch(ctx, args, count, strength):
         if not preset or preset.get("remote_host"):
             continue
         try:
-            replicas = await live_swarm_replicas(ctx.config, name)
+            replicas = await _public_replicas(
+                ctx, policy, name, preset, count, started if started is not None else [])
         except (OSError, TimeoutError):
             continue
         if replicas:
             return [(r["target"], name) for r in replicas], tools
-    return [], args.get("tools")
+    return [], tools
 
 
 async def _fallbacks(ctx, strength, targets):
@@ -330,7 +359,7 @@ class AgentFanout(Tool):
                                         f"{', '.join(valid_model_names(ctx.config))}")
             targets = [(resolved, "")]
         strength = (args.get("strength") or "").strip()
-        swarm, child_tools = await _research_batch(ctx, args, len(tasks), strength)
+        swarm, child_tools = await _research_batch(ctx, args, len(tasks), strength, started)
         if swarm:
             targets, strength = swarm, _SWARM_STRENGTH
         if not targets and strength:

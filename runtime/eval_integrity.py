@@ -61,10 +61,15 @@ class Integrity:
     exposed: set[str] = field(default_factory=set)
     privacy: Privacy = field(default_factory=Privacy)
 
+    backend_interrupted: bool = False
+    backend_unavailable: bool = False
     limits: dict[str, list[int]] = field(default_factory=dict)
 
     def observe(self, depth, event, iteration, data):
         """Keep only bounded, harness-generated diagnostics in the judge transcript."""
+        if event == "run_finish" and data.get("status") == "error":
+            from .eval_backend import interrupted
+            self.backend_interrupted |= interrupted(data.get("error"))
         if event == "tool_result":
             self.privacy.observe(depth, data)
         if depth:

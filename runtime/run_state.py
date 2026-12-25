@@ -132,6 +132,7 @@ class RunState:
     stuck_signals: list[str] = field(default_factory=list)
     stuck_fired: bool = False
     web_calls: int = 0
+    research_worker: bool = False
     research_synthesis_nudged: bool = False
     # Fresh-perspective retry: delegated task clusters + their outcomes.
     delegate_trials: list[dict] = field(default_factory=list)

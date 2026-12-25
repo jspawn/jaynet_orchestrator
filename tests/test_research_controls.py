@@ -389,3 +389,123 @@ def test_competing_worker_claims_survive_compaction_as_untrusted_data():
     assert "worker-a" in annotated[0]["content"] and "Secret" not in str(annotated)
     assert messages[0]["content"] == "more recent result"
     assert len(rows[1]) <= 4 and rows[1][0]["reported"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_irrelevant_success_retries_allowed_engines_and_labels_hits(monkeypatch):
+    cfg = {**eval_privacy.public_web_config({"eval": {"public_search_fallback_engines": "bing"}}),
+           "search_endpoint": "http://local/search"}
+    junk = {"title": "Crypto blockchain", "url": "https://bad.example"}
+    lead = {"title": "Wembley football club", "snippet": "1972 final", "url": "https://lead.example"}
+    searx = AsyncMock(side_effect=[[junk], [junk, lead]])
+    monkeypatch.setattr(WebSearch, "_search_searxng", searx)
+    ctx = ToolContext("test", {"tools": {"web": cfg}}, None)
+    out = await WebSearch().execute({"query": "football club Wembley final 1972"}, ctx)
+    assert out.result == [{**lead, "backend": "searxng fallback", "matched_terms": 5}]
+    assert searx.await_args.kwargs == {"engines": "bing"}
+    assert "backend" not in lead
+
+
+@pytest.mark.asyncio
+async def test_public_irrelevant_search_exhaustion_stays_isolated(monkeypatch):
+    cfg = {**eval_privacy.public_web_config(), "search_endpoint": "http://local/search"}
+    for method in ("_search_searxng", "_search_ddg"):
+        monkeypatch.setattr(WebSearch, method, AsyncMock(return_value=[{"title": "poker"}]))
+    browser, paid = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(WebSearch, "_search_browser", browser)
+    monkeypatch.setattr(WebSearch, "_search_tavily", paid)
+    ctx = ToolContext("test", {"tools": {"web": cfg}}, None)
+    out = await WebSearch().execute({"query": "historic museum"}, ctx)
+    assert out.status == "error" and "no relevant results" in out.error
+    browser.assert_not_called()
+    paid.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", [False, True])
+async def test_research_worker_needs_a_read_and_thinks_only_after_evidence(monkeypatch, lookup):
+    from tests.test_loop_regressions import _final, _Registry, _runtime, _tc
+
+    page = eval_privacy.implementations()["web.fetch"]()
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": "https://example.org/story", "content": "Museum founded in 2005."})))
+    rt, _ = _runtime(_Registry([], real={"web.fetch": page}), [])
+    monkeypatch.setattr(eval_privacy, "active_research", lambda: eval_privacy.Privacy(research=True))
+    turns = []
+    answers = [_final("Searches completed from memory")]
+    if lookup:
+        answers.append(_tc("web.fetch", '{"url":"https://example.org/story"}'))
+    answers.append(_final("Museum founded in 2005."))
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        turns.append((think, sampling or {}))
+        return {"message": answers.pop(0), "usage": {}}
+
+    rt._model_turn = model
+    out = await rt.run("Find the museum", depth=1, tools=["web.fetch"], think=True)
+    assert [t[0] for t in turns] == ([False, False, True] if lookup else [False, False])
+    if lookup:
+        assert out["status"] == "ok" and turns[-1][1]["max_tokens"] == 2048
+    else:
+        assert out["status"] == "unverified" and "2005" not in out["answer"]
+
+
+def test_disputed_claims_survive_gaps_and_cannot_silently_win():
+    notes = ResearchNotes("Who founded the museum?")
+    notes.evidence.add("| **Alice Smith** | birth | contradicted | https://example.org/bio born 1979 |", "a")
+    for i in range(10):
+        notes.evidence.add(f"Alice Smith | clue {i} | unverified | unknown", "b")
+    rows = notes.snapshot()["unverified_worker_claims"][0]
+    assert rows["conflicts"] == ["birth"] and rows["unverified"]
+    rs = SimpleNamespace(status="ok", final_answer="FINAL ANSWER: Alice Smith", wrap_up=False)
+    assert notes.retry(rs, rs.final_answer)
+    assert not notes.retry(rs, rs.final_answer)
+    assert not notes.issue("FINAL ANSWER: Bob Smith")
+    notes.finish(rs)
+    assert rs.status == "unverified" and "Alice Smith" not in rs.final_answer
+
+
+def test_explicit_self_contradiction_survives_a_bare_retry():
+    notes = ResearchNotes("Find the player")
+    rs = SimpleNamespace(wrap_up=False)
+    assert notes.retry(rs, "A Player's birth year doesn't match the clue.\nFINAL ANSWER: A Player")
+    assert notes.issue("FINAL ANSWER: A Player")
+    assert not notes.issue("A Player contradicts the clue.\nFINAL ANSWER: B Player")
+    notes.observe([_read("record.example", "A Player was born in 1982.")])
+    assert not notes.issue("Birth year corrected to 1982 per https://record.example/story\nFINAL ANSWER: A Player")
+
+
+def test_generated_search_pages_cannot_outrank_articles_or_supply_contradictions():
+    from tools.web.search_fetch import _research_results
+    rows = [{"title": "football club Wembley final", "url": url} for url in (
+        "https://example.org/crossword-solver/football-club",
+        "https://uk.linkedin.com/jobs/football-club-jobs", "https://example.org/search?q=football")]
+    page = {"title": "Wembley final", "url": "https://example.org/news"}
+    assert [hit["url"] for hit in _research_results(
+        "football club Wembley final", [*rows, page], "test")] == [page["url"]]
+    notes = ResearchNotes("Which club?")
+    notes.evidence.add("Club | final | contradicted | https://example.org/search?q=football", "")
+    assert not notes.issue("FINAL ANSWER: Club")
+
+
+@pytest.mark.asyncio
+async def test_relevance_miss_does_not_trip_shared_search_breaker(monkeypatch):
+    tree = RunTree({"loop_guard": {"research_failures": 1}})
+    ctx = ToolContext("test", {"tools": {"web": eval_privacy.public_web_config()}}, None)
+    ddg = AsyncMock(side_effect=[[{"title": "wrong"}], [{"title": "museum"}]])
+    monkeypatch.setattr(WebSearch, "_search_ddg", ddg)
+    assert (await tree.execute("web.search", WebSearch(), {"query": "school"}, ctx)).status == "error"
+    assert (await tree.execute("web.search", WebSearch(), {"query": "museum"}, ctx)).status == "ok"
+
+
+def test_compact_worker_table_preserves_continuation_clues_and_partial_conflicts():
+    notes = ResearchNotes("Which show?")
+    notes.evidence.add("""| **A Show** (CBS, 1995) | short run | confirmed | https://example.org/show |
+| | cast | contradicted for one actor | https://example.org/actor |
+| | date | contradicted | https://example.org/date |
+| **Another Show** | channel | confirmed | https://example.org/news |""", "worker")
+    first, other = notes.snapshot()["unverified_worker_claims"]
+    assert first["unverified"] == ["cast"] and first["conflicts"] == ["date"]
+    assert not other["conflicts"]
+    assert notes.issue("FINAL ANSWER: A Show (CBS, 1995)")
+    assert not notes.issue("FINAL ANSWER: Another Show")

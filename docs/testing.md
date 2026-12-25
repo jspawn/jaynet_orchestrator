@@ -185,6 +185,22 @@ The Admin status page counts completed search calls with results among the last
 It cannot establish the relevance of results or the health of individual engines.
 The counter stores timestamps and success flags only.
 
+### Model availability during evaluations
+
+Before a suite or standalone case starts, JayNet polls the assigned local
+brain endpoint for the expected model ID for up to 150 seconds. A cold
+start that exceeds this limit skips the run without scoring it. The check
+does not generate tokens, start a server or change slots.
+
+During an evaluation, a retryable connection failure or engine abort
+waits for the local brain to return before the next transport retry.
+The runtime never replays a stream after delivering output. If a parent
+or worker ends with a recognized transport failure, the attempt keeps
+its trace and cost, receives no judge score and is marked invalid.
+When the backend recovers, the suite retries eligible invalid cases once
+within its remaining cost cap. Both attempts remain in the ledger.
+If the backend stays down, the remaining cases are skipped.
+
 ### Search readiness and research evidence
 
 The suite checks search before the first search-dependent case and every
@@ -200,6 +216,14 @@ fail or return no usable hits. The shipped setting requests Bing and Yahoo
 through SearXNG. Set it to an empty string to disable. Ordinary chats retain
 their configured search providers. Public probes and workers keep browser
 search and Tavily disabled.
+
+Public searches discard generated query pages such as crossword solvers
+and job search lists. They rank remaining titles and snippets by distinct
+query terms matched, keeping the original order for ties. At least one
+term must match when available, or two for queries with five or more
+significant terms. If nothing qualifies, search tries the next allowed
+backend. Each hit reports the backend, term count and originating engine
+when supplied. This lexical check can miss synonyms.
 
 Research evals reject anonymous reads that return HTTP errors, recognizable
 challenge pages or empty search results. Each run retains up to twelve
@@ -218,8 +242,18 @@ For two or more independent public web tasks, unpinned `agent.fanout`
 calls use verified live local swarm replicas in preset priority order.
 Workers share the parent budget and receive a subset of its web and file
 tools. An explicit model, strength or narrower tool list is respected.
-If no eligible replica is live, ordinary fanout runs on the default route.
-Automatic selection never starts a model or evicts the brain.
+With `eval.public_auto_swarm` enabled, the verified case may start one
+batch of local swarm replicas on spare capacity. Only the top-level
+fanout can trigger placement. Replicas stay available for subsequent
+batches. Placement never evicts an existing model, so no restoration is
+needed. Workers stay non-admin. Only verified live identities receive
+requests. If none qualify, fanout uses the default route. Disable the
+setting to use only already running replicas.
+
+Web workers start with thinking disabled. One fresh article permits a
+single reasoning turn of at most 2,048 tokens within the configured cap.
+A worker claiming findings without a successful web lookup gets one
+retry and otherwise finishes as unverified. Its answer is withheld.
 
 Web workers receive instructions to test the original clues independently.
 They report each candidate, clue, status and source or gap on one line
@@ -228,6 +262,10 @@ for six candidates outside transcript compaction. Unsourced claims and
 blocked lookups are marked unverified. Worker claims remain untrusted
 and separate from primary sources. The parent compares the candidates
 against the original clues before giving the requested answer.
+A matching contradictory claim or an explicit rejection of the selected
+name in the answer prompts one review. A disputed choice that persists
+without a supporting citation is marked unverified. Name and citation
+matching are heuristics and cannot establish factual correctness.
 
 After two reasoning cutoffs, fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.

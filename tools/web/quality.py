@@ -13,6 +13,21 @@ _NO_HITS = re.compile(
     r'no search results|class=["\']no-results', re.I)
 
 
+def query_echo(url: str) -> bool:
+    """Generated result lists often repeat the question in both title and URL."""
+    try:
+        parts = urlsplit(url)
+        path = parts.path.casefold().rstrip("/")
+        host = parts.hostname or ""
+        return (path.endswith("/search") or "/crossword-solver/" in path
+                or "/fb-answers/" in path or "/search/books/" in path
+                or ((host == "linkedin.com" or host.endswith(".linkedin.com"))
+                    and path.startswith("/jobs/") and not path.startswith("/jobs/view/"))
+                or bool({"s", "q", "srsearch", "search"} & parse_qs(parts.query).keys()))
+    except ValueError:
+        return True
+
+
 def search_page_error(text: str, *, search: bool = False) -> str:
     sample = text[:32000]
     if not text.strip():
