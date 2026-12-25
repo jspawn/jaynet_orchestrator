@@ -471,6 +471,13 @@ class WrapUpGuard(PreTurnGuard):
         if not rs.wrap_up or rs.wrap_up_noted:
             return None
         rs.wrap_up_noted = True
+        if rs.recovery_calls_left == 0:
+            return PreTurnAction(
+                message=("The research verification limit is reached. Tools are disabled. "
+                         "Give your final answer now using the strongest evidence gathered. "
+                         "State any remaining uncertainty."),
+                events=[("progress", {"label": "Research recovery complete, tools off",
+                                      "type": "guard"})])
         _digest = []
         for _m in reversed(rs.messages):
             if _m.get("role") == "tool":
@@ -831,7 +838,7 @@ class ResearchSynthesisGuard(PostToolGuard):
             self.after = 24
 
     async def check(self, rs: RunState, call: ToolCallView) -> str | None:
-        if (not self.after or rs.research_synthesis_nudged
+        if (rs.recovery_calls_left is not None or not self.after or rs.research_synthesis_nudged
                 or rs.web_calls < self.after or rs.delegated
                 or rs.auto_delegated or rs.wrap_up or self.tctx.depth != 0):
             return None

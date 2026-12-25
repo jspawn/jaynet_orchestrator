@@ -178,7 +178,8 @@ class DispatchGateContext:
         progress: it disarms the delegate/strength/stall gates and cancels
         a pending wrap-up."""
         rs = self.rs
-        if (not self.auto_delegate_after or rs.auto_delegated or rs.delegated
+        if (rs.recovery_calls_left is not None
+                or not self.auto_delegate_after or rs.auto_delegated or rs.delegated
                 or self.depth != 0 or not self.delegate_available):
             return False
         # Wall clock spent? A child's budget is clamped to the parent's
@@ -600,8 +601,7 @@ class DispatchGate:
 
 class MalformedCallGate(DispatchGate):
     """Missing/invalid tool name — hand the model an error result it can
-    recover from, never a run-ending crash. Must run first: nothing else is
-    computable without a name."""
+    recover from, never a run-ending crash. Runs before any name-based policy."""
 
     name = "malformed_call"
 
@@ -614,6 +614,38 @@ class MalformedCallGate(DispatchGate):
             status="error", result=None,
             error=f"malformed tool call from model: "
                   f"{repr(plan['fn'] or plan['tc'])[:200]}")
+        return True
+
+
+class ResearchRecoveryGate(DispatchGate):
+    """Reserve attempts sequentially before parallel execution, including refusals."""
+    name = "research_recovery"
+    workers = _DELEGATE_TOOLS | {"agent.spawn", "agent.fanout"}
+
+    @classmethod
+    def schemas(cls, schemas, rs):
+        if rs.recovery_calls_left is None:
+            return schemas
+        return [s for s in schemas if s["function"]["name"] not in cls.workers]
+
+    async def check(self, plan: dict, rs) -> bool:
+        remaining = rs.recovery_calls_left
+        if remaining is None:
+            return False
+        if remaining:
+            rs.recovery_calls_left = remaining - 1
+            if remaining == 1:
+                rs.wrap_up = True
+        name = plan["name"]
+        if not isinstance(name, str) or not name:
+            return False  # MalformedCallGate supplies the safe name and refusal.
+        if not remaining:
+            reason = "Research recovery tool limit reached. Answer from existing evidence."
+        elif name in self.workers:
+            reason = "Only direct verification is available during research recovery."
+        else:
+            return False
+        plan["result"] = ToolResult("error", None, error=reason)
         return True
 
 
@@ -1408,7 +1440,7 @@ class ConfirmationGate(DispatchGate):
 
 
 # The dispatch pipeline, in EXACT historical inline order — load-bearing:
-# malformed → admin → allowlist → phantom (name exists; admin before
+# research recovery → malformed → admin → allowlist → phantom (name exists; admin before
 # allowlist for error quality; phantom right after allowlist — the call
 # passed, its args reference a known-but-not-loaded tool); the raw-args
 # gates (stall/repeat/jspace/strength/
@@ -1418,6 +1450,7 @@ class ConfirmationGate(DispatchGate):
 # near-duplicate; privacy before confirmation (privacy_ok suppresses the
 # double prompt).
 DISPATCH_GATES: list[type[DispatchGate]] = [
+    ResearchRecoveryGate,
     MalformedCallGate,
     AdminOnlyGate,
     AllowlistGate,

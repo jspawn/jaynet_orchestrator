@@ -210,9 +210,13 @@ Worker assignments rotate between an alternative candidate, an attempt to
 disprove the leading candidate and a search starting from the requested fact.
 After two reasoning cutoffs, fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.
-If that turn also reaches its cap, reasoning stays off and the agent can
-continue using tools within the remaining budget. Stall, privacy and
-wrap-up restrictions still apply.
+If that turn also reaches its cap, reasoning stays off. The agent may
+answer immediately or make up to five direct tool attempts to verify the
+strongest candidate. Failed and refused calls count. Parallel batches share
+the allowance across turns. Excess calls get refusals, and the next turn
+requests a final answer with tools disabled. The agent cannot launch new
+workers during this phase. Existing budget, stall and privacy limits can
+end recovery earlier.
 
 Repeated search terms can trigger up to two reminders per research run to
 test another candidate against the weakest clue. The check tracks word

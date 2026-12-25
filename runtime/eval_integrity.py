@@ -71,6 +71,8 @@ class Integrity:
             return
         if event == "model_turn_capped":
             self.limit("completion_cutoff", iteration)
+            if data.get("recovery_tool_limit"):
+                self.limit("direct_tool_recovery_started", iteration)
             if data.get("think_off_run"):
                 self.limit("thinking_limited", iteration)
         elif event == "stall_hard_stop" and data.get("armed"):

@@ -67,6 +67,7 @@ from .model_client import _is_local_model
 from .run_state import RunState
 
 log = logging.getLogger(__name__)
+_RECOVERY_CALLS = 5
 
 # Chat-template tool-call markup that survived parsing and leaked into the
 # final answer (live: gaia-cca530fc ended 'ok' with the literal answer
@@ -207,11 +208,13 @@ class CompletionCapGuard(FinalAnswerGuard):
             if active_research():
                 return Nudge("model_turn_capped",
                              {"model": model, "think_off": True, "think_off_run": True,
+                              "recovery_tool_limit": _RECOVERY_CALLS,
                               "completion_tokens": (self.gctx.turn.get("usage") or {})
                               .get("completion_tokens")},
-                             "The short reasoning pass ended. Tools remain available. "
-                             "Check the weakest clue independently or try another candidate "
-                             "before concluding. Use short tool calls without further thinking.",
+                             f"Finish now or use at most {_RECOVERY_CALLS} direct tool calls "
+                             "in total to check the weakest clue. No delegation or further thinking. "
+                             "Keep the best-supported candidate unless stronger evidence contradicts it. "
+                             "Answer as soon as possible and state any uncertainty.",
                              think_off=True, think_off_run=True)
         force_wrap = self.total_fires >= self.max_run_fires - 1
         lock_think_off = repeated and switchable
@@ -688,6 +691,8 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
             rs.think_off_next = True
         if _fa_nudge.think_off_run:
             rs.think_off_run = True
+        if "recovery_tool_limit" in _fa_nudge.data:
+            rs.recovery_calls_left = _fa_nudge.data["recovery_tool_limit"]
         if _fa_nudge.wrap_up:
             rs.wrap_up = True
         await emit(_fa_nudge.event, rs.budget.iterations,

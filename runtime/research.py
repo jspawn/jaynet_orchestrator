@@ -127,7 +127,7 @@ class ResearchNotes:
         self.recovered = False
         self.fresh = False
 
-    def observe(self, plans):
+    def observe(self, plans, recovery_calls_left=None):
         self.fresh = False
         for plan in plans:
             result = plan["result"]
@@ -145,6 +145,10 @@ class ResearchNotes:
                 item = _source(result.result, self.terms, self.focus)
                 if item:
                     self._remember(item)
+        if recovery_calls_left is not None:
+            if recovery_calls_left:
+                return f"Up to {recovery_calls_left} direct tool calls left. Answer now if ready."
+            return ""
         return self.review.observe(plans, self.fresh)
 
     def _leads(self, result):

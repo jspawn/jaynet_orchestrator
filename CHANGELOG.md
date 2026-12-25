@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.74.2 — 2026-12-25
+
+- **Research recovery.** If the short reasoning pass reaches its token cap,
+  thinking stays off. The agent can answer immediately or use up to five
+  direct tool attempts to verify the strongest candidate. Failed, refused
+  and parallel calls count toward the same limit. New worker launches are
+  disabled during recovery.
+- **Final answer.** After the fifth attempt, the next turn requests a final
+  answer with tools disabled. The judge receives the recovery limit and
+  the iteration when it took effect.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.74.1 — 2026-12-24
 
 - **BrowseComp scoring.** Exact checks accept equivalent year ranges such as

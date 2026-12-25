@@ -150,11 +150,13 @@ async def test_suite_skips_only_web_work_when_probe_fails(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovery_caps", [True, False])
-async def test_recovery_in_real_loop(monkeypatch, recovery_caps):
+@pytest.mark.parametrize("recovery_caps,exhaust", [(True, False), (False, False), (True, True)])
+async def test_recovery_in_real_loop(monkeypatch, recovery_caps, exhaust):
     from runtime import eval_integrity
     from runtime.tool_base import Tool
     from tests.test_loop_regressions import _final, _Registry, _runtime, _tc
+
+    fetched = []
 
     class Page(Tool):
         name = "web.fetch"
@@ -162,9 +164,12 @@ async def test_recovery_in_real_loop(monkeypatch, recovery_caps):
         parameters = {"type": "object", "properties": {"url": {"type": "string"}}}
 
         async def execute(self, args, ctx):
+            fetched.append(args["url"])
             return ToolResult("ok", {"url": args["url"], "content": "The record was issued in 1999."})
 
     rt, _ = _runtime(_Registry([], real={"web.fetch": Page()}), [])
+    # These synthetic URLs differ only by a digit. Isolate the recovery cap.
+    rt.config["loop_guard"] = {"near_dup_threshold": 0}
     p = eval_privacy.Privacy(research=True)
     monkeypatch.setattr(eval_privacy, "active_research", lambda: p)
     state = eval_integrity.Integrity("research")
@@ -178,7 +183,13 @@ async def test_recovery_in_real_loop(monkeypatch, recovery_caps):
     sequence = [cap, fetch(1), cap, fetch(2)]
     if recovery_caps:
         sequence.append({**cap, "usage": {"completion_tokens": 2048}})
-    sequence.extend([fetch(3), {"message": _final("done"), "usage": {}}])
+    sequence.append(fetch(3))
+    if exhaust:
+        batch = fetch(4)
+        batch["message"]["tool_calls"] = [
+            dict(fetch(n)["message"]["tool_calls"][0], id=f"call{n}") for n in range(4, 10)]
+        sequence.append(batch)
+    sequence.append({"message": _final("done"), "usage": {}})
 
     async def model(messages, tools_schema, model=None, think=True, sampling=None):
         turns.append((think, sampling or {}, str(messages), bool(tools_schema)))
@@ -191,10 +202,19 @@ async def test_recovery_in_real_loop(monkeypatch, recovery_caps):
     finally:
         eval_integrity.ACTIVE.reset(token)
     assert out["answer"] == "done"
-    assert [t[0] for t in turns] == [True, False, True, False, True, False] + [False] * recovery_caps
-    assert turns[5][3] and out["tools_used"].count("web.fetch") == 3
+    assert [t[0] for t in turns] == [True, False, True, False, True, False] + [False] * (recovery_caps + exhaust)
+    assert turns[5][3]
+    if exhaust:
+        assert sorted(fetched) == [f"https://example.org/{n}" for n in range(1, 8)]
+        assert out["tools_used"].count("web.fetch (blocked)") == 2
+        assert "4 direct tool calls left" in turns[6][2]
+        assert not turns[-1][3] and "verification limit" in turns[-1][2]
+        assert state.limits["tools_disabled_for_wrap_up"] == [8]
+    else:
+        assert out["tools_used"].count("web.fetch") == 3
+        assert "tools_disabled_for_wrap_up" not in state.limits
+    assert state.limits.get("direct_tool_recovery_started", []) == ([5] if recovery_caps else [])
     assert state.limits["bounded_thinking_recovery"] == [5]
-    assert "tools_disabled_for_wrap_up" not in state.limits
     assert state.limits["completion_cutoff"] == ([1, 3, 5] if recovery_caps else [1, 3])
     assert turns[4][1]["max_tokens"] == 2048 and "Research notes" in turns[4][2]
 
@@ -314,3 +334,24 @@ async def test_judge_receives_actual_parent_limits_per_turn(tmp_path, monkeypatc
     assert '"tools_disabled_for_wrap_up": [8]' in prompts[0]
     assert '"completion_cutoff": [7]' in prompts[0]
     assert prompts[0].index("HARNESS LIMITS") < prompts[0].index("--- turn 2")
+
+
+@pytest.mark.asyncio
+async def test_recovery_blocks_workers_and_charges_refused_attempts():
+    from runtime.dispatch_guards import ResearchRecoveryGate
+
+    rs = SimpleNamespace(recovery_calls_left=5, wrap_up=False)
+    gate = ResearchRecoveryGate(None)
+    schemas = [{"function": {"name": name}} for name in ["web.fetch", *gate.workers]]
+    assert gate.schemas(schemas, rs) == schemas[:1]
+    for name in ("agent.spawn", "agent.fanout", "specialist.delegate", "code.delegate"):
+        plan = {"name": name}
+        assert await gate.check(plan, rs)
+        assert "direct verification" in plan["result"].error
+    assert rs.recovery_calls_left == 1 and not rs.wrap_up
+    assert not await gate.check({"name": "web.fetch"}, rs)
+    assert rs.wrap_up and rs.recovery_calls_left == 0
+    assert await gate.check({"name": "web.fetch"}, rs)
+    rs.recovery_calls_left = None
+    assert gate.schemas(schemas, rs) == schemas
+    assert not await gate.check({"name": "agent.spawn"}, rs)

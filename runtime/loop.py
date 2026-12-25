@@ -48,6 +48,7 @@ from .dispatch_guards import (  # noqa: F401  (re-exports for tests/scripts)
     DISPATCH_GATES,
     DelegateRepeat,
     DispatchGateContext,
+    ResearchRecoveryGate,
     _code_file_target,
     _jspace_ledger_target,
     _strength_kw_hit,
@@ -1836,7 +1837,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         "Use only existing evidence and state any uncertainty.")})
                 _turn_tools = [] if rs.wrap_up else (focus or rs.tools_schema)
                 focus = []
-                _turn_tools = repeats.schemas(_turn_tools)
+                _turn_tools = ResearchRecoveryGate.schemas(repeats.schemas(_turn_tools), rs)
                 _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
@@ -1976,7 +1977,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
-                if research_notes and (review := research_notes.observe(plans)):
+                if research_notes and (review := research_notes.observe(plans, rs.recovery_calls_left)):
                     rs.messages.append({"role": "user", "content": review})
                 _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
