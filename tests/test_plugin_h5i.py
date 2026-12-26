@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
 from conftest import run
 
 from runtime.tool_base import ToolContext
@@ -27,6 +28,11 @@ h5 = _load("h5i_browse_under_test",
 
 CFG = {"plugins": {"h5i": {"binary": "/fake/h5i", "timeout_s": 42,
                            "allow": ["docs.rs"], "identity": "privacy"}}}
+
+
+@pytest.fixture(autouse=True)
+def _select_legacy(monkeypatch):
+    monkeypatch.delenv("JAYNET_BROWSER_BIN", raising=False)
 
 
 def _ctx(cfg=CFG):
@@ -56,7 +62,7 @@ def test_missing_binary_is_clean_error(monkeypatch):
     r = _exe({"action": "status"}, cfg={"plugins": {"h5i": {}}})
     assert r.status == "error"
     assert "h5i binary not found" in r.error
-    assert "install.sh" in r.error
+    assert "JAYNET_BROWSER_BIN" in r.error
 
 
 def test_user_local_bin_fallback(monkeypatch):
@@ -415,3 +421,75 @@ def test_owned_browser_cleanup_uses_same_session(monkeypatch):
     assert calls[0][-1] == h5._session({}, ctx)
     ctx.owner = "team"
     assert h5._session({"session": "a-" + ctx.request_id[:8]}, ctx) != calls[0][-1]
+
+
+_NATIVE = "/opt/bin/jaynet-browser"
+
+
+def test_jaynet_browser_discovery(monkeypatch):
+    from runtime import plugins
+    from runtime.registry import ToolRegistry
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    monkeypatch.setattr(plugins, "_bin_found", lambda b: b == "agent-browser")
+    info = next(i for i in plugins.scan(CFG) if i.name == "h5i")
+    assert info.missing_bins == [_NATIVE]
+    registry = ToolRegistry(_REPO / "tools")
+    handle = plugins.PluginHandle(info)
+    plugins._register_tools(info, handle, registry)
+    assert handle.tool_names == ["browser.browse"]
+    tool = registry.get("browser.browse")
+    props = tool.to_openai_schema()["function"]["parameters"]["properties"]
+    assert tool.private and "navigate" in props["action"]["enum"]
+    assert "spec" not in props and "capture" not in props
+    assert not {"requests", "extract", "audit", "markdown"} & set(props["action"]["enum"])
+    monkeypatch.delenv("JAYNET_BROWSER_BIN")
+    assert "extract" in h5.BrowserBrowse().parameters["properties"]["action"]["enum"]
+
+
+def test_jaynet_read_gets_own_session_and_closes(monkeypatch):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    fake = _FakeH5i(monkeypatch)
+    result = _exe({"action": "read", "session": "ongoing", "url": "https://example.org"})
+    assert result.status == "ok" and result.result["output"] == "PAGE TEXT"
+    assert [argv[1] for _, argv, _ in fake.calls] == ["open", "snapshot", "close"]
+    _, start, _ = fake.calls[0]
+    assert "--new" in start and "--no-loopback" in start
+    assert start[-2:] == ["--", "https://example.org"]
+    assert all(binary == _NATIVE for binary, _, _ in fake.calls)
+    names = {argv[argv.index("--session") + 1] for _, argv, _ in fake.calls}
+    assert len(names) == 1 and "ongoing" not in names
+    failed = _FakeH5i(monkeypatch, out=None, err="offline")
+    assert _exe({"action": "read", "url": "https://example.org"}).status == "error"
+    assert [argv[1] for _, argv, _ in failed.calls] == ["open", "close"]
+
+
+def test_jaynet_navigation_scoped_and_legacy_verbs_refused(monkeypatch):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    fake = _FakeH5i(monkeypatch)
+    ctx = _ctx()
+    ctx.owner = "alice"
+    result = run(h5.BrowserBrowse().execute({"action": "navigate", "url": "https://docs.rs/"}, ctx))
+    assert result.status == "ok"
+    assert fake.calls[0][1] == ["browser", "navigate", "--session", h5._session({}, ctx),
+                                "--", "https://docs.rs/"]
+    assert _exe({"action": "navigate", "url": "http://localhost/"}).status == "error"
+    assert _exe({"action": "open", "url": "https://docs.rs", "allow": ["other.org"]}).status == "error"
+    for action in ("audit", "extract", "requests", "structured", "markdown"):
+        assert _exe({"action": action}).status == "error"
+    assert len(fake.calls) == 1
+
+
+def test_jaynet_cleanup_uses_same_binary_and_scoped_session(monkeypatch):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    monkeypatch.setenv("JAYNET_BROWSER_ALLOW_LOOPBACK", "1")
+    monkeypatch.setenv("TAVILY_API_KEY", "not-real")
+    calls = []
+    monkeypatch.setattr(_hh.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw)))
+    ctx = _ctx()
+    ctx.owner = "alice"
+    _hh.on_run_end({"request_id": ctx.request_id, "config": CFG, "owner": ctx.owner,
+                    "tools": ["browser.browse"]})
+    command, kwargs = calls[0]
+    assert command == [_NATIVE, "browser", "close", "--session", h5._session({}, ctx)]
+    assert "TAVILY_API_KEY" not in kwargs["env"]
+    assert "JAYNET_BROWSER_ALLOW_LOOPBACK" not in kwargs["env"]

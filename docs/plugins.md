@@ -183,7 +183,15 @@ against each other and over time; treat cross-leaderboard comparisons as
 approximate. Compose and test staging skips symlinks and escaping paths, and
 image references are validated.
 
-### h5i — the red-team browser
+### h5i — interactive browsing
+
+With `JAYNET_BROWSER_BIN` set, the plugin exposes a browser-only
+`browser.browse` tool. Use `read` for an independent snapshot or `open`,
+`snapshot`, `navigate` and `close` for a session. Form actions, scrolling,
+waits and screenshots use the same owner-scoped session. The run-end hook
+closes the default session. See the [plugin guide](../plugins/h5i/README.md).
+
+#### Legacy H5i 0.5.7 with JAYNET_BROWSER_BIN unset
 
 [h5i](https://github.com/h5i-dev/h5i) is a browser whose engine is also the
 HTTP client: the page the agent drives and the traffic it produces are one
@@ -408,7 +416,7 @@ requires_bins: [podman]        # executables features degrade without —
     "status", "owner", "tools": [used tool names], "config": <runtime.yaml dict>}`.
     For per-run cleanup that must not depend on the model remembering (the
     h5i plugin closes the run's browser session here, resolving the binary
-    from `plugins.h5i.binary` first). The fire runs through
+    from `JAYNET_BROWSER_BIN` first). The fire runs through
     `asyncio.to_thread`, so a blocking subprocess is allowed — still keep it
     short and best-effort.
   - `rag_excerpt(owner, pid, matches, projects_dir) -> str | None` — fired at

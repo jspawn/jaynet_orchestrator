@@ -912,4 +912,4 @@ when present. Each JS fetch and ordinary screenshot uses a fresh temporary
 home and closes its named session. JS fetch returns an accessibility snapshot.
 Use the Playwright backend for pages requiring additional origins. Evaluation
 runs, explicit viewport or readiness options, PDF output and DuckDuckGo
-browser retries keep the Playwright path. Interactive H5i sessions stay separate.
+browser retries keep the Playwright path. The h5i plugin uses the same JAYNET_BROWSER_BIN setting for interactive sessions.

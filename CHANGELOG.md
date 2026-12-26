@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.79.0 — 2026-12-26
+
+- **Interactive JayNet Browser.** The h5i plugin v0.4.0 uses the executable
+  named by `JAYNET_BROWSER_BIN` for `browser.browse`. Set the variable in the
+  service environment and restart JayNet. Leave it unset to use legacy H5i
+  0.5.7. Browser-only mode hides unsupported actions and legacy extensions.
+- **Session handling.** Use `open` to start a session and `navigate` to
+  change pages within its allowed origins. A one-shot `read` closes its
+  own session without disturbing interactive work. The run-end hook closes
+  the default session. Close explicitly named sessions yourself.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.78.0 — 2026-12-26
 
 - **Direct search.** The shipped settings send public queries to Mwmbl and

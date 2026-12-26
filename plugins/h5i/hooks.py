@@ -18,6 +18,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from plugins.h5i.backend import browser_env, jaynet_binary
+
 
 def _user_local_bin() -> str:
     """~/.local/bin/h5i when executable — the no-sudo install location the
@@ -38,7 +40,9 @@ def on_run_end(payload: dict) -> None:
     binary = ""
     cfg = ((payload or {}).get("config") or {})
     p = str(((cfg.get("plugins") or {}).get("h5i") or {}).get("binary") or "").strip()
-    if p:
+    if jaynet_binary():
+        binary = jaynet_binary()
+    elif p:
         binary = p                     # configured path wins, same as the tools
     else:
         binary = shutil.which("h5i") or ""
@@ -51,7 +55,7 @@ def on_run_end(payload: dict) -> None:
         from runtime.tool_base import scrub_env
         subprocess.run(
             [binary, "browser", "close", "--session", session_id(payload.get("owner"), rid)],
-            env=scrub_env(dict(os.environ)),
+            env=browser_env() if jaynet_binary() else scrub_env(dict(os.environ)),
             capture_output=True, timeout=10)
     except Exception:
         pass

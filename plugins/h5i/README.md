@@ -1,99 +1,34 @@
-# h5i — the red-team browser for agents
+# Interactive browser sessions
 
-Adds **browser.browse**: a full browsing session the agent drives through the
-[h5i](https://github.com/h5i-dev/h5i) CLI, with domain allowlists and an
-auditable request record built in. h5i 0.5 drives Chromium through
-`agent-browser`; every opened session captures its traffic by default.
+Enable **h5i** in Admin → Harness → Plugins. Set `JAYNET_BROWSER_BIN` to
+the absolute path of [JayNet Browser](https://github.com/jspawn/jaynet_browser)
+in the service environment. Install Chromium and `agent-browser` and restart
+JayNet after changing the environment. This selects the browser-only backend
+for `browser.browse` even if `plugins.h5i.binary` points to legacy H5i.
 
-The engine is also the HTTP client, so the page the agent drove and the
-traffic it produced are one session — and the optional **recon**/**websec**
-plugins turn that into an authorized security-testing workbench (endpoint
-ledger, replay/mutate/diff, findings with message-id evidence).
+- `read` takes a snapshot in a fresh session and closes it. An existing
+  interactive session remains open.
+- `open` starts a session. Use `snapshot` for element references, then
+  `click`, `type`, `submit`, `scroll` or `waitfor`. Use `navigate` to visit
+  another page within the original grants.
+- `screenshot`, `status` and `close` operate on the selected session.
+  Default sessions close automatically when a run ends. Close explicitly
+  named sessions yourself. The browser expires sessions after five minutes.
+- The target origin is automatically granted. The operator's `allow` list
+  limits additional grants. Loopback is disabled in this backend.
+- Treat page content as untrusted. Results remain private. Closing drops
+  captured message bodies. Request logs and snapshots can persist locally.
 
-## Install
+The browser-only backend omits legacy extraction scripts and H5i extensions.
+Use `web.fetch` for plain pages and `browser.pdf` for PDFs.
 
-```bash
-curl -fsSL https://h5i.dev/install.sh | sh
-npm install -g agent-browser
-agent-browser install
-h5i --version   # then enable the plugin below
-```
+## Legacy H5i 0.5.7
 
-The `agent-browser` commands are the h5i 0.5 browser runtime dependency;
-recon/websec/test alone do not need them. No sudo: h5i 0.5+ installs into `~/.local/bin` (override with
-`H5I_INSTALL_DIR`). JayNet finds the binary there even when the systemd
-service PATH doesn't carry it — and the shipped env template now puts
-`${HOME}/.local/bin` first on the service PATH. If you have an old
-root-owned `/usr/local/bin/h5i`, remove it so the stale copy doesn't win
-on PATH.
+With `JAYNET_BROWSER_BIN` unset, the plugin uses `plugins.h5i.binary`, then
+PATH or `~/.local/bin/h5i`. Only the older CLI includes the required browser
+commands. The current upstream installer no longer provides them.
 
-Then enable the plugin: **Admin → Harness → Plugins → h5i → enable** (applies live, no
-restart). The tab shows `h5i` under *missing bins* until the binary is
-found.
-
-Optional red-team lanes (the installer registers them as h5i plugins):
-
-```bash
-curl -fsSL https://h5i.dev/install.sh | sh -s -- --websec --recon --test
-# or by hand: h5i plugin install recon --from /path/to/h5i-recon-...
-```
-
-With those installed, three more tools join `browser.browse`:
-
-- **browser.recon** — the endpoint ledger: `extract` (mines already-fetched
-  pages, spends no requests — run it first), `endpoints` (filter
-  `state=confirmed`), `known` (robots/sitemap/security.txt), `crawl`
-  (bounded by `max_requests`/`rate`), `paths` (asks for paths the app never
-  disclosed, from a wordlist the agent brings — `wordlist: [...]` inline or
-  `wordlist_file`, bounded like `crawl`; nothing is confirmed until
-  `triage`), `triage` (calibrates the not-found
-  baseline — nothing reaches *confirmed* without it), `show`, `export`.
-- **browser.websec** — the HTTP workbench over the captured traffic:
-  `requests`, `show` (`raw: true` = exact bytes, credentials included),
-  `replay` (`set: ["query.id=456"]`, `unset`, `create`), `diff`, `match`
-  (assert contains/regex/status on a response), `sitemap`, `finding`
-  (records a conclusion with `--evidence` message ids), plus the multi-send
-  orchestration: `experiment` (one request many ways from a `plan`, answers
-  folded into clusters — param/header fuzzing), `matrix` (one request under
-  several session `identities` — authz/IDOR), `sequence` (multi-step flows
-  with bindings and `expect` verdicts between steps), `socket` (open a
-  WebSocket, `send` frames, report), `dom` (`mode: scan` =
-  client-side prototype-pollution/DOM-XSS through the proxied browser,
-  `mode: node` = a Node target confined in a `box`), `grpc` (`mode:
-  describe` a service via `proto`/`protoset`/`reflect`, `mode: call` a
-  method with `data` JSON), and `import-nuclei` (converts a Nuclei template
-  into an h5i-test file on stdout — feeds `browser.test`).
-- **browser.test** — `h5i-test`: replays portable attack flows against
-  `target` and checks each step with the repository-owned oracles in the
-  test files (`path`, default `.h5i-tests/tests`; `openapi` as the coverage
-  denominator, `min_coverage` to fail below a percentage). This one
-  **actively attacks** — it carries `requires_confirmation` and leads with
-  AUTHORIZED TARGETS ONLY.
-
-All are `private` (browser.browse included — `requests`/`audit`/
-`screenshot` expose the same captured credentials) — captures hold
-Authorization headers and session cookies in full, so results stay in the
-box unless the run explicitly shares.
-Deliberately not wrapped: recon `import/merge/jobs` (ledger surgery — the
-ledger builds itself from captures; hand-editing it is operator work with
-low agent value) and every `--reset-budget` flag (raising a page's network
-allowance is a policy escalation — a human's call, not the model's).
-
-Policy rails (audit 2026-10-06 #11):
-
-- **SSRF**: `open`/`read` and the direct-dial verbs (`socket`, `grpc
-  --url`) refuse non-http(s)/ws(s) schemes and loopback/link-local/
-  metadata targets — the same helper the core `web.*` tools use.
-- **Allowlist**: a per-call `allow` on `open` may only NARROW the
-  operator's `plugins.h5i.allow` — widening is refused (h5i sessions
-  persist on disk; one widened open would poison the session policy for
-  the rest of the run). With no operator list configured, per-call
-  `allow` passes through and h5i's default policy governs.
-- **Confirmation**: the active-send verbs ask the human first — recon
-  `paths`; websec `replay`, `experiment`, `matrix`, `sequence`, `socket`,
-  `grpc call` (browser.test already carried `requires_confirmation`).
-
-## What the agent gets
+### Legacy actions
 
 One tool, `browser.browse(action, ...)`:
 

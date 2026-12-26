@@ -199,6 +199,8 @@ def scan(config: dict[str, Any]) -> list[PluginInfo]:
         info.missing_bins = sorted(
             b for b in (str(x) for x in mf.get("requires_bins") or [])
             if not _bin_found(b))
+        if name == "h5i" and (browser := os.environ.get("JAYNET_BROWSER_BIN", "").strip()):
+            info.missing_bins = [b for b in ("agent-browser", browser) if not _bin_found(b)]
         readme = plugin_dir / "README.md"
         if readme.is_file():
             info.readme = readme.read_text(
@@ -263,6 +265,12 @@ def _register_tools(info: PluginInfo, handle: PluginHandle, registry) -> None:
         return
     try:
         handle.tool_names = registry.discover_extra(info.dir / "tools") or []
+        if info.name == "h5i" and os.environ.get("JAYNET_BROWSER_BIN", "").strip():
+            # The browser-only CLI has a separate registry and no H5i extensions.
+            for name in ("browser.recon", "browser.websec", "browser.test"):
+                if name in handle.tool_names:
+                    registry.unregister(name)
+                    handle.tool_names.remove(name)
     except Exception as e:
         log.error("Plugin %s tools failed to load: %s", info.name, e)
 
