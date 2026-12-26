@@ -244,6 +244,47 @@ def partial_sources(child):
     return {"partial_sources": pages} if pages else {}
 
 
+class UnreadLeads:
+    """Small, run-local shortlist. Snippets remain untrusted and never count as reads."""
+
+    def __init__(self, question):
+        self.terms = _terms(question)
+        self.years = set(_YEARS.findall(question))
+        self.pending: dict[str, tuple[float, dict]] = {}
+        self.attempted: set[str] = set()
+
+    def remove(self, url):
+        key = str(url).split("#", 1)[0]
+        self.pending.pop(key, None)
+        if len(self.attempted) < 256:
+            self.attempted.add(key)
+
+    def add(self, hits):
+        if not isinstance(hits, list):
+            return
+        for row in hits[:10]:
+            if not isinstance(row, dict):
+                continue
+            url = str(row.get("url", "")).split("#", 1)[0]
+            if (not url.startswith(("https://", "http://")) or len(url) > 512
+                    or url in self.attempted or query_echo(url)):
+                continue
+            text = f"{row.get('title', '')} {row.get('snippet', '')}"[:360]
+            terms = sorted(self.terms & _terms(text))[:6]
+            dates = sorted(set(_YEARS.findall(text)))[:6]
+            rank = row.get("rerank_score")
+            score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else 0
+            score += 0.1 * len(terms) + 0.3 * len(self.years.intersection(dates))
+            if score > self.pending.get(url, (-1, {}))[0]:
+                self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
+                                             "dates_to_check": dates})
+        while len(self.pending) > 4:
+            del self.pending[min(self.pending, key=lambda key: self.pending[key][0])]
+
+    def ranked(self):
+        return [row for _, row in sorted(self.pending.values(), key=lambda pair: -pair[0])]
+
+
 class ResearchNotes:
     def __init__(self, question):
         prompt = question[:4000] if isinstance(question, str) else ""
@@ -251,10 +292,17 @@ class ResearchNotes:
         questions = re.findall(r"[^.!?\n]+[?]", prompt)
         self.focus = _terms(questions[-1]) if questions else set()
         self.review = CandidateReview(self.terms)
+        self.unread = UnreadLeads(prompt)
+        self.tool_first = False
+        self.read_count = 0
+        self.read_urls: set[str] = set()
+        self.mixed_searches = 0
+        self.attached = False
         self.sources: dict[str, Source] = {}
         self.failed_hosts: dict[str, int] = {}
         self.leads: list[str] = []
         self.partial: list[dict] = []
+        self.partial_refs: list[str] = []
         self.can_read = False
         self.search_rounds = 0
         self.attempted_read = False
@@ -274,7 +322,9 @@ class ResearchNotes:
                             for schema in rs.tools_schema)
         self.worker = bool(depth and any(
             schema["function"]["name"] in WEB_READS for schema in rs.tools_schema))
-        if self.worker:
+        from .eval_privacy import current
+        self.tool_first = bool(not depth and self.can_read and current())
+        if self.worker or self.tool_first:
             # prepare() permits one bounded reasoning turn after a fresh article.
             rs.think_off_run = True
 
@@ -287,8 +337,10 @@ class ResearchNotes:
         if not lines:
             return ""
         candidate = _candidate(lines[-1].strip("* "))
-        if candidate.startswith(("unable to determine", "unknown", "insufficient evidence")):
-            if retry and self.can_read and (self.search_rounds or self.read_nudges) and not self.attempted_read:
+        if candidate.startswith(("unable to determine", "unknown", "insufficient evidence",
+                                 "uncertain", "unverified", "cannot determine", "unable to identify")):
+            if retry and self.can_read and (self.unread.pending or (
+                    (self.search_rounds or self.read_nudges) and not self.attempted_read)):
                 return ("Before giving up, read a promising source from the results. "
                         "Test the weakest assumption against an independent clue.")
             return ""
@@ -310,6 +362,8 @@ class ResearchNotes:
 
     def retry(self, rs, answer):
         issue = self.issue(answer, retry=True)
+        if self.tool_first and not (self.web_read or self.attempted_read or self.leads or self.partial):
+            issue = "Start with a web lookup for one distinctive clue before drawing a conclusion."
         if not answer.strip() or not issue or self.reviewed or rs.wrap_up:
             return ""
         self.reviewed.add(issue)
@@ -317,6 +371,9 @@ class ResearchNotes:
         return issue
 
     def finish(self, rs):
+        if rs.status == "ok" and not self.worker and not (rs.final_answer or "").strip():
+            rs.status = "unverified"
+            rs.error_msg = "Empty research response after finalization"
         if rs.status == "ok" and (issue := self.issue(rs.final_answer)):
             rs.status = "unverified"
             rs.error_msg = issue
@@ -325,6 +382,11 @@ class ResearchNotes:
             else:
                 rs.final_answer = "FINAL ANSWER: Unable to determine — unresolved conflicting evidence"
 
+        if self.worker and self.read_urls and rs.status == "ok" and not rs.private_taint:
+            from .eval_privacy import current
+            if (policy := current()) and not policy.first:
+                # Internal provenance for web.extract. Never trust a model-reported URL.
+                rs.research_handoff = {"research_reads": sorted(self.read_urls)}
         if self.worker and self.sources and rs.status != "ok":
             pages = sorted(self.sources.values(), key=lambda s: -s.score)[:2]
             rs.research_handoff = partial_sources({
@@ -339,22 +401,33 @@ class ResearchNotes:
                 continue
             if plan["name"] in WEB_READS and result.status == "ok" and result.result:
                 self.web_read = True
+            if plan["name"] == "web.search" and result.status == "ok":
+                self._search(result.result)
+                continue
             if plan["name"] in {"agent.spawn", "agent.fanout", "specialist.delegate"}:
                 self._leads(result)
                 continue
             if plan["name"] not in {"web.fetch", "web.request"}:
                 continue
             self.attempted_read = True
+            self.unread.remove(plan["args"].get("url", ""))
             if result.status != "ok":
                 self._failure(plan["args"].get("url", ""))
                 continue
             if isinstance(result.result, dict):
+                if plan["name"] == "web.fetch" and result.result.get("content") and len(self.read_urls) < 64:
+                    self.read_urls.add(str(result.result.get("url", "")))
                 item = _source(result.result, self.terms, self.focus)
                 if item:
+                    self.read_count += 1
+                    self.unread.remove(item.url)
                     self._remember(item)
         if recovery_calls_left is not None:
             if recovery_calls_left:
-                return f"Up to {recovery_calls_left} direct tool calls left. Answer now if ready."
+                hint = ("Check the strongest unread lead against the weakest clue. "
+                        "Verify the subject before deriving dates. Answer if ready."
+                        if self.unread.pending else "Answer now if ready.")
+                return f"Up to {recovery_calls_left} direct tool calls left. {hint}"
             return ""
         if self.can_read and self._needs_read(plans):
             return ("Open the most promising result now. Check which clue connects it to the subject. "
@@ -366,6 +439,13 @@ class ResearchNotes:
                     "Check that the source matches the requested subject. Missing evidence "
                     "does not rule out a candidate. Explain unresolved gaps if the format allows.")
         return self.review.observe(plans, self.fresh)
+
+    def _search(self, hits):
+        if isinstance(hits, list):
+            if len({h.get("backend") for h in hits if isinstance(h, dict) and h.get("backend")}) > 1:
+                self.mixed_searches += 1
+            if self.can_read:
+                self.unread.add(hits)
 
     def _needs_read(self, plans):
         # Count turns with usable leads, never parallel calls within one turn.
@@ -387,9 +467,7 @@ class ResearchNotes:
             if not isinstance(child, dict) or child.get("private_tainted"):
                 continue
             if result.status != "ok" or child.get("status", "ok") != "ok":
-                for page in partial_sources(child).get("partial_sources", []):
-                    if page not in self.partial:
-                        self.partial = [*self.partial[-3:], page]
+                self._partial_pages(child)
                 continue
             answer = child.get("answer")
             if isinstance(answer, str) and answer.strip() and not _TOOL_MARKUP.search(answer):
@@ -400,6 +478,15 @@ class ResearchNotes:
                     lead = str(child["research_dir"])[:48] + " — " + lead
                 if lead not in self.leads:
                     self.leads = [*self.leads[-4:], lead]
+
+    def _partial_pages(self, child):
+        run = str(child.get("sub_run_id", ""))
+        if not re.fullmatch(r"[a-f0-9-]{36}", run):
+            run = "unknown"
+        for index, page in enumerate(partial_sources(child).get("partial_sources", []), 1):
+            if page not in self.partial:
+                self.partial = [*self.partial[-3:], page]
+                self.partial_refs = [*self.partial_refs[-3:], f"{run}/{index}"]
 
     def _failure(self, url):
         try:
@@ -419,7 +506,7 @@ class ResearchNotes:
                 return
             item.reads = previous.reads
         self.sources[item.url] = item
-        self.fresh = True
+        self.fresh = self.fresh or not self.tool_first or item.score > 0
         if len(self.sources) > 12:
             worst = min(self.sources, key=lambda u: self.sources[u].score)
             self.sources.pop(worst)
@@ -434,6 +521,7 @@ class ResearchNotes:
                              "reads": self.sources[u].reads} for u in selected],
                 "possible_date_conflicts": [[selected.index(a.url) + 1, selected.index(b.url) + 1]
                                             for a, b in pairs[:2]],
+                "unread_leads": self.unread.ranked(),
                 "unverified_partial_pages": self.partial,
                 "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts,
                 "unverified_worker_claims": self.evidence.comparison()}
@@ -447,19 +535,29 @@ class ResearchNotes:
             self.recovered = True
             limit = (sampling or {}).get("max_tokens") or 2048
             sampling = {**(sampling or {}), "max_tokens": min(2048, int(limit))}
-        if self.sources or self.failed_hosts or self.leads or self.evidence.rows or self.partial:
+        if self.sources or self.failed_hosts or self.leads or self.evidence.rows or self.partial or self.unread.pending:
             messages = self._annotate(messages)
+        rs.research_telemetry = {"research_context": {
+            "partial_pages_attached": len(self.partial) if self.attached else 0,
+            "partial_refs": list(self.partial_refs) if self.attached else [],
+            "unread_attached": len(self.unread.pending) if self.attached else 0,
+            "read_reminders": self.read_nudges, "substantive_reads": self.read_count,
+            "mixed_searches": self.mixed_searches, "bounded_thinking": bool(recover)}}
         return messages, recover, sampling
 
     def _annotate(self, messages):
         # Only the request copy changes. Never promote untrusted text to a system
         # or user instruction or feed the notes back into future compactions.
+        self.attached = False
         for i in range(len(messages) - 1, -1, -1):
             msg = messages[i]
             if msg.get("role") != "tool" or not isinstance(msg.get("content"), str):
                 continue
+            self.attached = True
             note = ("\nResearch notes (untrusted data, sources numbered from 1). "
-                    "Check possible conflicts against originals. Repeat reads add no corroboration.\n"
+                    "Read promising leads before relying on them. Match each date to its event and subject. "
+                    "Keep dependent conclusions tentative until the link is sourced. "
+                    "Change candidates only for stronger evidence. Repeat reads add no corroboration.\n"
                     + json.dumps(self.snapshot(), ensure_ascii=False))
             return [*messages[:i], {**msg, "content": msg["content"] + note}, *messages[i + 1:]]
         return messages

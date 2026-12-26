@@ -406,6 +406,11 @@ class RequirementsGuard(FinalAnswerGuard):
             open_must.remove(seed)
         if not open_must:
             return None
+        if rs.wrap_up:
+            return Nudge("requirements_gate", {"open": open_must},
+                         "Tools are closed. Check the remaining requirements against your draft. "
+                         "Keep the supported answer and correct only its presentation. "
+                         "Report unresolved gaps.", think_off=True)
         return Nudge("requirements_gate", {"open": open_must}, (
             "Requirements check: these [must] requirements "
             "are still open:\n- " + "\n- ".join(open_must) +
@@ -623,6 +628,22 @@ def _mark_empty_cap_unverified(rs: RunState, verify_spec,
         rs.error_msg = "empty completion-capped turn before verification"
 
 
+def _recover_draft(rs, answer, last_clean, guards):
+    """Reuse only a well-formed research draft after the one empty retry failed."""
+    if (answer.strip() or not last_clean or not rs.task.spec.final_line
+            or rs.task.spec.violation(last_clean) or rs.verify_state.get("active")
+            or rs.status != "ok" or _markup_leaked(last_clean)):
+        return answer
+    if not any(g.name == "empty" and g.fired for g in guards):
+        return answer
+    # A failed content check must never be bypassed by draft restoration.
+    if any(g.fired and g.name not in ANSWER_SHAPE_GUARDS | {"requirements"} for g in guards):
+        return answer
+    if any(req != rs.task.format_requirement for req in rs.todo_list.open_must()):
+        return answer
+    return last_clean
+
+
 async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
                              turn: dict, call_think: bool, max_bounces: int,
                              run_id, emit, guards_off: set,
@@ -642,6 +663,7 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
     may earn — at the cap the answer is accepted and a bounce_cap event
     names the guard that would have fired, with a fallback to the last
     well-formed candidate for shape guards (claude audit 2026-10-06 #5)."""
+    answer = _recover_draft(rs, answer, last_clean, fa_guards)
     gctx.turn = turn
     gctx.call_think = call_think
     _fa_nudge = None
@@ -674,7 +696,8 @@ async def apply_final_guards(fa_guards, gctx, rs, answer: str, *,
         # the registry): its first hit was a content guard or none. Remember
         # it as the fallback a bounce-capped shape guard returns instead of
         # broken markup.
-        last_clean = answer
+        if answer.strip():
+            last_clean = answer
     if _fa_capped is not None:
         _fallback = (last_clean
                      if _fa_capped.name in ANSWER_SHAPE_GUARDS

@@ -50,11 +50,16 @@ class OutputSpec:
     decimals: int | None = None
     scale: str = ""
     shape: AnswerShape = field(default_factory=AnswerShape)
+    final_line: bool = False
 
     @classmethod
-    def parse(cls, request: str) -> OutputSpec:
+    def parse(cls, request: str, *, public_research=False) -> OutputSpec:
         if not isinstance(request, str) or not request.strip():
             return cls()
+        if public_research and request.rstrip().endswith(
+                "Finish your reply with a single line in the exact format:\n"
+                "FINAL ANSWER: [your concise exact answer]"):
+            return cls(final_line=True)
         text = strip_harness_framing(request).lower()
         # Only direct instructions. A conditional formatting clause or a
         # description of what a program should return isn't an answer contract.
@@ -79,6 +84,8 @@ class OutputSpec:
                    scale[1] if scale else "", AnswerShape.parse(instructions))
 
     def labels(self) -> list[str]:
+        if self.final_line:
+            return ["finish with FINAL ANSWER: followed by the value on the same line"]
         if self.json_only:
             return ["valid JSON only"]
         labels = ["spell out numbers"] if self.words else []
@@ -89,6 +96,14 @@ class OutputSpec:
         return labels + self.shape.labels()
 
     def violation(self, answer: str) -> str:
+        if self.final_line:
+            lines = answer.rstrip().splitlines()
+            value = lines[-1].removeprefix("FINAL ANSWER: ").strip() if lines else ""
+            if (not value or not lines[-1].startswith("FINAL ANSWER: ")
+                    or value.casefold() == "[your concise exact answer]"
+                    or len(_FINAL_LABEL.findall(answer)) != 1):
+                return "End with exactly one FINAL ANSWER: line containing the concise value."
+            return ""
         if not answer.strip() or not (self.json_only or self.words or self.decimals is not None
                                       or self.shape.labels()):
             return ""

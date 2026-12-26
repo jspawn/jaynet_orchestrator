@@ -30,7 +30,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from runtime import eval_integrity
+from runtime import eval_integrity, eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.web import direct_search, search_rank, search_services
 from tools.web.quality import query_echo, retrieval_error, search_page_error
@@ -156,7 +156,7 @@ _ALTERNATE_HINT = "Look for public metadata or another source for this document.
 def _binary_hint():
     from runtime.eval_privacy import current
     if current():
-        return "binary_response: no readable text. " + _ALTERNATE_HINT
+        return "binary_response: no readable text. For PDFs use web.fetch. " + _ALTERNATE_HINT
     return _BINARY_RESPONSE_ERROR
 
 
@@ -725,6 +725,26 @@ class WebSearch(Tool):
         return _parse_ddg_html(html, n)
 
 
+async def _pdf_result(url, body, cap, offset):
+    from . import pdf_text
+    try:
+        text, clipped = await asyncio.to_thread(pdf_text.extract, body)
+    except ValueError as exc:
+        return ToolResult("error", None, error=f"{exc} {_ALTERNATE_HINT}")
+    state = eval_integrity.ACTIVE.get()
+    if state and state.source(text):
+        state.blocked["pdf"] += 1
+        return eval_integrity.refusal("web.fetch")
+    chunk, more, hint = _page(text, cap, offset)
+    if not chunk.strip():
+        return ToolResult("error", None, error="No PDF text at this offset.")
+    result = {"url": url, "content": chunk, "via": "pdf", "offset": offset,
+              "truncated": more or clipped, "original_length": len(text)}
+    if hint or clipped:
+        result["hint"] = hint or "PDF extraction limit reached. Later pages may be missing."
+    return ToolResult("ok", result)
+
+
 class WebFetch(Tool):
     name = "web.fetch"
     read_only = True
@@ -823,6 +843,8 @@ class WebFetch(Tool):
             return ToolResult(status="error", result=None,
                               error=f"fetch failed: {type(e).__name__}: {e}")
 
+        if isinstance(html, bytes):
+            return await _pdf_result(url, html, cap, offset)
         # Check raw markup too: extraction can erase the only challenge marker.
         from runtime.eval_privacy import active_research, current
         if active_research() and (reason := retrieval_error(url, {"body": html})):
@@ -860,7 +882,7 @@ class WebFetch(Tool):
             result["hint"] = "Thin page. " + _ALTERNATE_HINT
         return ToolResult(status="ok", result=result)
 
-    async def _fetch_direct(self, url: str, timeout: int) -> str:
+    async def _fetch_direct(self, url: str, timeout: int) -> str | bytes:
         chunks: list[bytes] = []
         size = 0
         content_type = ""
@@ -882,7 +904,7 @@ class WebFetch(Tool):
                         continue
                     r.raise_for_status()
                     content_type = getattr(r, "headers", {}).get("content-type", "")
-                    if is_binary_response(content_type, b""):
+                    if is_binary_response(content_type, b"") and not eval_privacy.current():
                         raise BinaryResponse(_binary_hint())
                     # Stop reading past _MAX_FETCH_BYTES — a huge (or endless)
                     # body is never slurped fully into memory.
@@ -895,6 +917,10 @@ class WebFetch(Tool):
             else:
                 raise RuntimeError(f"too many redirects (>{_MAX_REDIRECTS})")
         body = b"".join(chunks)
+        if eval_privacy.current() and body.startswith(b"%PDF-"):
+            if size > _MAX_FETCH_BYTES:
+                raise BinaryResponse("PDF exceeds the 8 MiB research limit.")
+            return body
         if is_binary_response(content_type, body):
             raise BinaryResponse(_binary_hint())
         return body.decode("utf-8", "replace")

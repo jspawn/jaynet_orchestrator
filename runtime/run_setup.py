@@ -148,6 +148,8 @@ def detect_output_spec(user_message: str) -> str | None:
 def mechanical_format(request: str, spec) -> bool:
     """Only discharge seeds fully covered by the deterministic validator."""
     phrases = {p.lower() for p, _ in _match_output_specs(request)}
+    if spec.final_line:
+        return phrases == {"exact format"}
     if not (spec.json_only or spec.shape.numeric_only or spec.shape.unit == "line"):
         return False
     allowed = {"return only", "output only", "reply only", "reply with only"}

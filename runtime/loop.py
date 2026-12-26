@@ -2139,7 +2139,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Signal that the model call is starting — the UI shows a prefill
         # indicator so long prompts don't look hung.
         await emit("model_start", rs.budget.iterations,
-                   {"model": model, "stream": stream})
+                   {"model": model, "stream": stream, **rs.research_telemetry})
         if stream:
             turn = await self._model_turn_streaming(
                 call_messages, turn_tools,
@@ -2513,7 +2513,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if rs.task.enabled and isinstance(user_message, str):
             rs.task.bounds = required_bounds(user_message)
         if depth == 0 and st.output_spec_gate and isinstance(user_message, str):
-            rs.task.spec = OutputSpec.parse(user_message)
+            rs.task.spec = OutputSpec.parse(user_message, public_research=bool(eval_privacy.current()))
         _goal_criterion = (st.run_overrides.get("goal") or {}).get("criterion")
         if _goal_criterion:
             rs.ledger_goal = str(_goal_criterion)

@@ -1117,6 +1117,8 @@ class ParseArgsGate(DispatchGate):
         from runtime.argument_check import argument_issue
         tool = self.dctx.runtime.registry.get(name)
         if issue := argument_issue(getattr(tool, "parameters", None), args):
+            if name == "agent.fanout" and issue.startswith("Argument 'tasks["):
+                issue += ' Use strings only, e.g. {"tasks":["Check a source","Verify a date"]}.'
             plan["result"] = ToolResult(status="error", result=None, tool_name=name, error=issue)
             return True
         return False

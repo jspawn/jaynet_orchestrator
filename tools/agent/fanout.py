@@ -287,6 +287,7 @@ class AgentFanout(Tool):
                     "type": "array", "items": {"type": "string"},
                     "description": f"Independent subtasks, each a complete, "
                                    f"standalone instruction (max {_MAX_TASKS}). "
+                                   "Use plain strings, e.g. [\"Check source\", \"Verify date\"]. "
                                    "State per task what to return.",
                 },
                 "name": {

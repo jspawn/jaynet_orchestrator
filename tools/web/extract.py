@@ -11,10 +11,73 @@ invent values.
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 from runtime import eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
+from runtime.workspace_io import open_regular
 
 _TOOLS = ["web.fetch", "browser.screenshot", "code.run", "fs.write"]
+
+
+def _fields(schema):
+    """Recognize flat JSON examples and simple field lists. Leave prose alone."""
+    try:
+        obj = json.loads(schema)
+    except (ValueError, RecursionError):
+        obj = schema.strip(" []{}").split(",")
+    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+        obj = obj[0]
+    if isinstance(obj, dict):
+        return set(obj)
+    if isinstance(obj, list) and all(isinstance(k, str) and re.fullmatch(r"[\w-]+", k.strip()) for k in obj):
+        return {k.strip() for k in obj}
+    return set()
+
+
+def _present(value):
+    if isinstance(value, dict):
+        return any(_present(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_present(v) for v in value)
+    if isinstance(value, str):
+        return value.strip().casefold() not in {"", "null", "unknown", "n/a", "not found", "unverified"}
+    return value is not None
+
+
+def _validate_file(directory, output, schema):
+    target = directory / output
+    if (Path(output).is_absolute() or not target.resolve().is_relative_to(directory)
+            or target.is_symlink()):
+        raise ValueError("unsafe extraction path")
+    with open_regular(target) as handle:
+        raw = handle.read(1_048_577)
+    if len(raw) > 1_048_576:
+        raise ValueError("extraction too large")
+    obj = json.loads(raw)
+    rows = obj if isinstance(obj, list) else [obj]
+    fields = _fields(schema)
+    if fields:
+        return any(isinstance(row, dict) and any(_present(row.get(k)) for k in fields) for row in rows)
+    return _present(obj)
+
+
+def _public_output(policy, ctx, child, url, output, schema):
+    if (policy.first or child.get("private_tainted") or url not in child.get("research_reads", [])
+            or not policy.confined(ctx)):
+        return None
+    try:
+        directory = Path(ctx.work_root).resolve() / child["research_dir"]
+        if (directory not in policy.worker_roots or directory.resolve() != directory
+                or directory.parent != Path(ctx.work_root).resolve()):
+            return None
+        if _validate_file(directory, output, schema):
+            return str(Path(directory.name) / output)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+    return None
 
 
 class WebExtract(Tool):
@@ -129,6 +192,13 @@ class WebExtract(Tool):
         )
         child = await ctx.spawn(task, tools=_TOOLS, name="extractor")
         status = child.get("status")
+        if (policy := eval_privacy.current()) and status in ("ok", None):
+            saved = _public_output(policy, ctx, child, url, output, schema)
+            if not saved:
+                return ToolResult("error", None, tool_name=self.name,
+                                  error="Unverified extraction. No readable source or no usable requested "
+                                        "values in the saved JSON. Check the original document.")
+            output = saved
         return ToolResult(
             status="ok" if status in ("ok", None) else "error",
             tool_name=self.name,

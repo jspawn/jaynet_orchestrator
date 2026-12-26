@@ -280,6 +280,22 @@ needed. Workers stay non-admin. Only verified live identities receive
 requests. If none qualify, fanout uses the default route. Disable the
 setting to use only already running replicas.
 
+The public research brain starts with thinking disabled when it has a
+page reader. A new article with question terms or dates permits one
+reasoning pass, capped at 2,048 tokens or the lower configured limit.
+A search snippet alone cannot trigger this pass. The prompt retains up
+to four unread links with matching terms and dates as untrusted tool data.
+An early abstention can prompt a single source check within the existing
+review budget. Sources disappear from the shortlist after an attempted read.
+
+For a verified public question requesting the standard trailing
+`FINAL ANSWER:` line, JayNet checks that the last line contains the marker
+and a nonempty value. Correct formatting can close only its generated
+format requirement. The grader still decides correctness. Tool-free
+wrap-up does not request ledger calls. After an empty retry the runtime
+can reuse a well-formed draft if no intervening tools, active verifier,
+unrelated requirements or failed content checks prevent it.
+
 Web workers start with thinking disabled. One fresh article permits a
 single reasoning turn of at most 2,048 tokens within the configured cap.
 A worker claiming findings without a successful web lookup gets one
@@ -302,6 +318,33 @@ A matching contradictory claim or an explicit rejection of the selected
 name in the answer prompts one review. A disputed choice that persists
 without a supporting citation is marked unverified. Name and citation
 matching are heuristics and cannot establish factual correctness.
+
+The `research_context` field on `model_start` reports cumulative substantive
+reads, mixed-backend result sets and read reminders. It also reports
+whether this turn uses bounded thinking, unread and partial page counts,
+and references in the form `child-run-id/page-number` (one-based within
+the screened handoff). Counts reflect notes attached to the request copy.
+They cannot establish which excerpts the model relied on.
+
+### Public PDF and extraction checks
+
+Verified public `web.fetch` reads PDF text layers on Linux with bubblewrap
+(`bwrap`, user namespaces and `--disable-userns` support) and the optional
+`pypdf` package (7.4.2 or later). Install the tools lock with `scripts/setup.sh --with-tools`
+and install bubblewrap separately on the host. The reader runs without
+network or workspace access under an 8 MiB input limit, 512 MiB address
+space limit, five CPU seconds and eight seconds of wall time. It returns
+at most 80 pages and 160,000 characters through ordinary fetch pagination.
+Encrypted or image-only documents, missing isolation and parser failures
+produce errors. There is no unsandboxed fallback. Ordinary fetches keep
+their binary download policy.
+
+Public `web.extract` checks the requested URL against the child's fetches
+and reads the saved JSON from the registered worker directory (1 MiB
+maximum). Include a flat JSON example or a comma-separated field list
+to require a usable value for at least one requested field. Without a
+recognizable schema the check looks for any populated value. This check
+cannot verify the factual accuracy of a value.
 
 After two reasoning cutoffs, fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.

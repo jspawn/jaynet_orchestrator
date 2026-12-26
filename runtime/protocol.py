@@ -94,6 +94,7 @@ EVENTS: dict[str, EventSpec] = {
     # ---- model traffic ----
     "model_start": EventSpec(
         required={"model": (str,), "stream": (bool,)},
+        optional={"research_context": (dict,)},
         doc="a model call is starting (UI prefill indicator)"),
     "model_turn": EventSpec(
         required={"model": (str,), "content": _StrOpt, "tool_calls": (list,)},
