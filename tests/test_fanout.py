@@ -464,6 +464,7 @@ def test_public_research_auto_swarm_uses_live_replicas_and_keeps_tool_scope(monk
     assert result.result["models"] == [r["target"] for r in replicas]
     assert [c["model"] for c in calls] == [replicas[i]["target"] for i in (0, 1, 0)]
     assert all(set(c["tools"]) == {"web.search", "web.fetch", "fs.write"} for c in calls)
+    assert all(c["research_swarm"] for c in calls)
     assert result.result["children"][1]["research_dir"] == "worker-2"
     calls.clear()
     asyncio.run(AgentFanout().execute({"tasks": ["a", "b"], "tools": ["web.fetch"]}, ctx))
@@ -472,6 +473,7 @@ def test_public_research_auto_swarm_uses_live_replicas_and_keeps_tool_scope(monk
     calls.clear()
     asyncio.run(AgentFanout().execute({"tasks": ["a", "b"]}, ctx))
     assert len(calls) == 2 and all(c["model"] is None for c in calls)
+    assert all("research_swarm" not in c for c in calls)
     assert all(set(c["tools"]) == {"web.search", "web.fetch", "fs.write"} for c in calls)
 
 

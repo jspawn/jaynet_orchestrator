@@ -280,6 +280,18 @@ needed. Workers stay non-admin. Only verified live identities receive
 requests. If none qualify, fanout uses the default route. Disable the
 setting to use only already running replicas.
 
+Verified public web workers automatically routed to swarm replicas get
+`eval.public_swarm_iterations` turns each (default 32). Explicit child
+budgets take priority. Ordinary subagents and fallback routes keep their
+existing budgets. Parent token, cost and time limits still apply.
+
+By default, workers can research for up to 30 turns. Six search turns
+without a new result URL or fresh article also trigger early reporting.
+Parallel searches count as one turn. The worker gets a tool-free report
+turn and one retry for an empty reply, tool call or tool markup. A usable
+first report ends the run immediately. Check `research_context` in the
+trace for `iteration_limit`, `dry_searches` and the first `report_turn`.
+
 The public research brain starts with thinking disabled when it has a
 page reader. A new article with question terms or dates permits one
 reasoning pass, capped at 2,048 tokens or the lower configured limit.

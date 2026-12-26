@@ -133,6 +133,8 @@ class RunState:
     stuck_fired: bool = False
     web_calls: int = 0
     research_worker: bool = False
+    research_swarm: bool = False
+    swarm_report_turn: int = 0
     research_handoff: dict = field(default_factory=dict)
     research_telemetry: dict = field(default_factory=dict)
     research_synthesis_nudged: bool = False

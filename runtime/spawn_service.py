@@ -303,11 +303,14 @@ class SpawnService:
         child["child_id"] = cid
 
     async def _reserve_budget(
-        self, pb, req: dict,
+        self, pb, req: dict, *, research_swarm: bool = False,
     ) -> tuple[dict | None, float, int, dict | None]:
         """Atomically carve and reserve a sub-budget from remaining allowance."""
         db = {**(self.agent_cfg.get("default_budget") or {}),
               **(self.run_overrides.get("sub_budget") or {})}
+        if research_swarm:
+            limit = (self.run_config.get("eval") or {}).get("public_swarm_iterations", 32)
+            db.setdefault("max_iterations", limit if type(limit) is int and limit > 0 else 32)
         async with self._budget_lock:
             rem_cost = max(0.0, pb.max_cost_usd - pb.cost_usd - self._reserved_cost)
             rem_tok = max(0, pb.max_total_tokens - pb.total_tokens - self._reserved_tokens)
@@ -417,7 +420,7 @@ class SpawnService:
                     vision: bool | None = None,
                     tool_expansion: bool = False,
                     tool_ceiling: list[str] | None = None,
-                    resume_id: str | None = None) -> dict:
+                    resume_id: str | None = None, research_swarm: bool = False) -> dict:
         from runtime.preset_store import alias_allowed
         policy = eval_privacy.current()
         eff_model = model or getattr(self.runtime, "model", None)
@@ -471,8 +474,10 @@ class SpawnService:
         # the parent's cost or token ceilings; unused reservation is released
         # unconditionally in `finally` when the child returns, errors, or cancels.
         pb = budget_obj
+        # Internal fanout routing decision. Never accepted from model-supplied budget fields.
+        research_swarm = bool(policy and research_swarm)
         child_overrides, res_cost, res_tok, budget_err = await self._reserve_budget(
-            pb, budget or {})
+            pb, budget or {}, research_swarm=research_swarm)
         if budget_err is not None or child_overrides is None:
             return budget_err or {"status": "error", "answer": "", "error": "budget refused"}
 
@@ -524,6 +529,8 @@ class SpawnService:
             child_run_overrides = {
                 k: self.run_overrides[k] for k in ("tools_patch", "config_patch")
                 if k in (self.run_overrides or {})}
+            if research_swarm:
+                child_run_overrides["_research_swarm"] = True
             if policy:
                 router_controls = {"disable_fallbacks": True}
             if sampling or router_controls:

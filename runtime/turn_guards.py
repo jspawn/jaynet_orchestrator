@@ -271,7 +271,9 @@ class BudgetPressureGuard(PreTurnGuard):
             return None
         rs.budget_warned = True
         return PreTurnAction(
-            message=_budget_warning(pr, dim, rs.budget.elapsed_s),
+            message=("Research budget running low. Check the strongest lead only, then report "
+                     "findings and gaps directly. Skip file writing and handoff notes."
+                     if rs.research_swarm else _budget_warning(pr, dim, rs.budget.elapsed_s)),
             events=[("budget_warning",
                      {"pressure": round(pr, 2), "dimension": dim,
                       "elapsed_s": round(rs.budget.elapsed_s, 1)})])
@@ -332,7 +334,9 @@ class ContextPressureGuard(PreTurnGuard):
         rs.context_warned = True
         cpr = rs.last_prompt_tokens / t.ctx_tokens
         return PreTurnAction(
-            message=_context_warning(cpr, t.ctx_tokens),
+            message=("Context nearly full. Return your evidence and unresolved clues directly. "
+                     "Skip repeat lookups and file writing."
+                     if rs.research_swarm else _context_warning(cpr, t.ctx_tokens)),
             events=[("context_warning",
                      {"pressure": round(cpr, 2),
                       "context_tokens": t.ctx_tokens,
@@ -471,6 +475,12 @@ class WrapUpGuard(PreTurnGuard):
         if not rs.wrap_up or rs.wrap_up_noted:
             return None
         rs.wrap_up_noted = True
+        if rs.swarm_report_turn:
+            return PreTurnAction(
+                message=("Research is complete. Tools are disabled. Return a concise text report now. "
+                         "Use one line per finding: candidate | clue | confirmed, contradicted or "
+                         "unverified | source URL and evidence or gap. Do not write files or call tools."),
+                events=[("progress", {"label": "Research swarm synthesis, tools off", "type": "guard"})])
         if rs.recovery_calls_left == 0:
             return PreTurnAction(
                 message=("The research verification limit is reached. Tools are disabled. "

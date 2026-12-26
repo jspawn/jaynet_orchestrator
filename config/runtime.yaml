@@ -311,6 +311,8 @@ eval:
   search_control_interval: 5  # two failed controls skip the group, 0 disables
   # One placement attempt per verified case, using spare GPU or CPU capacity only.
   public_auto_swarm: true
+  # Per verified web swarm worker. The last two turns are tool-free.
+  public_swarm_iterations: 32
   # Verified public research only. On empty or irrelevant results retry the configured
   # SearXNG endpoint with these engines. Set to "" to keep server defaults.
   public_search_fallback_engines: "bing,yahoo"

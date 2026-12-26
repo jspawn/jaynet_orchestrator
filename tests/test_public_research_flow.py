@@ -195,3 +195,76 @@ async def test_public_pdf_uses_magic_and_refuses_oversize(monkeypatch, public):
     monkeypatch.setattr(search_fetch, "_MAX_FETCH_BYTES", 9)
     out = await fetch.execute({"url": URL}, SimpleNamespace(config={}))
     assert out.status == "error" and "exceeds" in out.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit, bad, expected", [(32, 1, "ok"), (5, 0, "ok"), (5, 2, "unverified")])
+async def test_swarm_reserves_tool_free_report(monkeypatch, public, limit, bad, expected):
+    search = search_fetch.WebSearch()
+    calls = []
+    monkeypatch.setattr(search, "execute", AsyncMock(side_effect=[
+        ToolResult("ok", [{"url": f"{URL}/{i}", "title": f"Museum {i}"}]) for i in range(limit)]))
+    rt, _ = _runtime(_Registry([], real={"web.search": search}), [])
+    rt.config["loop_guard"] = {"near_dup_threshold": 0}
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        calls.append(bool(tools_schema))
+        n = len(calls)
+        if n <= limit - 2 or (bad and n == limit - 1):
+            reply = _tc("web.search", json.dumps({"query": f"museum {n}"}))
+        elif bad == 2:
+            reply = _final("<tool_call>search</tool_call>")
+        else:
+            reply = _final(f"Ada | {URL}/0 | unverified | date unknown")
+        return {"message": reply, "usage": {}}
+
+    rt._model_turn = model
+    out = await rt.run("Find the artist", depth=1, owner="_eval", work_root=str(public.worker_root(public.root)),
+                       tools=["web.search"], run_overrides={"_research_swarm": True},
+                       budget_overrides={"max_iterations": limit}, think=True)
+    assert out["status"] == expected, str(out)[:500]
+    assert calls == [True] * (limit - 2) + [False] * (2 if bad else 1)
+    assert search.execute.await_count == limit - 2
+
+
+def test_swarm_stale_search_turns(public):
+    from runtime.budget import Budget
+    rs = RunState(budget=Budget(32, 0, 0, 0), tools_schema=[{"function": {"name": "web.search"}}])
+    notes = ResearchNotes("Who founded the museum?")
+    notes.start(rs, 1, swarm=True)
+    plan = {"name": "web.search", "args": {"query": "artist"}, "result": ToolResult("ok", [])}
+    for _ in range(5):
+        notes.observe([plan, plan])
+    assert notes.dry_searches == 5
+    plan["result"] = ToolResult("ok", [{"url": URL}])
+    notes.observe([plan])
+    assert not notes.dry_searches
+    for _ in range(6):
+        notes.observe([plan])
+    rs.budget.iterations = 13
+    notes.before_turn(rs)
+    assert rs.wrap_up and rs.swarm_report_turn == 13
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swarm, default, override, request_limit, expected", [
+    (False, None, None, None, 16), (True, None, None, None, 25),
+    (True, 12, None, None, 12), (True, 12, 9, None, 9), (True, 12, 9, 5, 5),
+])
+async def test_swarm_budget_precedence(swarm, default, override, request_limit, expected):
+    import asyncio
+
+    from runtime.budget import Budget
+    from runtime.spawn_service import SpawnService
+
+    def limits(n):
+        return {"max_iterations": n} if n else {}
+
+    service = SimpleNamespace(
+        agent_cfg={"default_budget": limits(default)}, run_overrides={"sub_budget": limits(override)},
+        run_config={"eval": {"public_swarm_iterations": 25}}, parent_ctx=None,
+        _budget_lock=asyncio.Lock(), _reserved_cost=0, _reserved_tokens=0)
+    child, cost, tokens, error = await SpawnService._reserve_budget(
+        service, Budget(40, 120, 2, 10000), limits(request_limit), research_swarm=swarm)
+    assert not error and child["max_iterations"] == expected
+    assert 0 < cost <= 2 and 0 < tokens <= 10000 and 0 < child["max_wall_clock_s"] <= 105

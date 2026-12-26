@@ -409,6 +409,7 @@ class AgentFanout(Tool):
                     model=tgt,
                     name=entry["name"],
                     budget=per_budget or None,
+                    **({"research_swarm": True} if swarm else {}),
                     **({"base_system": worker_base} if worker_base else {}),
                     **({"sampling": {"fallbacks": [{tgt: fb}]}}
                        if tgt and fb else {}),

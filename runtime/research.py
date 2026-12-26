@@ -233,6 +233,10 @@ _TOOL_MARKUP = re.compile(r"<(?:tool_call\b|function\s*=|\|tool_call\|>)", re.I)
 _BAD_REPORT = "Worker returned an empty reply or tool markup. Write a short text report with evidence or gaps."
 
 
+def invalid_report(answer):
+    return not (answer or "").strip() or bool(_TOOL_MARKUP.search(answer))
+
+
 def partial_sources(child):
     """Only forward screened page excerpts from an isolated, untainted worker."""
     from .eval_integrity import ACTIVE
@@ -294,6 +298,9 @@ class ResearchNotes:
         self.review = CandidateReview(self.terms)
         self.unread = UnreadLeads(prompt)
         self.tool_first = False
+        self.swarm = False
+        self.search_urls: set[str] = set()
+        self.dry_searches = 0
         self.read_count = 0
         self.read_urls: set[str] = set()
         self.mixed_searches = 0
@@ -317,13 +324,15 @@ class ResearchNotes:
         self.disputed: set[str] = set()
         self.reviewed: set[str] = set()
 
-    def start(self, rs, depth):
+    def start(self, rs, depth, *, swarm=False):
         self.can_read = any(schema["function"]["name"] in {"web.fetch", "web.request"}
                             for schema in rs.tools_schema)
         self.worker = bool(depth and any(
             schema["function"]["name"] in WEB_READS for schema in rs.tools_schema))
         from .eval_privacy import current
         self.tool_first = bool(not depth and self.can_read and current())
+        self.swarm = bool(self.worker and swarm and current())
+        rs.research_swarm = self.swarm
         if self.worker or self.tool_first:
             # prepare() permits one bounded reasoning turn after a fresh article.
             rs.think_off_run = True
@@ -332,7 +341,7 @@ class ResearchNotes:
         if self.worker and not self.web_read:
             return "No successful web lookup. Use an available web tool before reporting findings."
         if self.worker:
-            return _BAD_REPORT if not (answer or "").strip() or _TOOL_MARKUP.search(answer) else ""
+            return _BAD_REPORT if invalid_report(answer) else ""
         lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
         if not lines:
             return ""
@@ -395,6 +404,8 @@ class ResearchNotes:
 
     def observe(self, plans, recovery_calls_left=None):
         self.fresh = False
+        if self.swarm:
+            self._search_progress(plans)
         for plan in plans:
             result = plan["result"]
             if plan.get("blocked") or result.private or not isinstance(plan.get("args"), dict):
@@ -439,6 +450,26 @@ class ResearchNotes:
                     "Check that the source matches the requested subject. Missing evidence "
                     "does not rule out a candidate. Explain unresolved gaps if the format allows.")
         return self.review.observe(plans, self.fresh)
+
+    def _search_progress(self, plans):
+        """Count search turns without a new URL. Parallel calls share a turn."""
+        searched = fresh = False
+        for plan in plans:
+            result = plan["result"]
+            if plan["name"] != "web.search" or plan.get("blocked") or result.private:
+                continue
+            searched = True
+            if result.status != "ok" or not isinstance(result.result, list):
+                continue
+            for row in result.result[:10]:
+                if isinstance(row, dict) and row.get("url"):
+                    key = str(row["url"]).split("#", 1)[0][:512]
+                    if key not in self.search_urls:
+                        fresh = True
+                        if len(self.search_urls) < 512:
+                            self.search_urls.add(key)
+        if searched:
+            self.dry_searches = 0 if fresh else self.dry_searches + 1
 
     def _search(self, hits):
         if isinstance(hits, list):
@@ -506,6 +537,7 @@ class ResearchNotes:
                 return
             item.reads = previous.reads
         self.sources[item.url] = item
+        self.dry_searches = 0
         self.fresh = self.fresh or not self.tool_first or item.score > 0
         if len(self.sources) > 12:
             worst = min(self.sources, key=lambda u: self.sources[u].score)
@@ -543,7 +575,28 @@ class ResearchNotes:
             "unread_attached": len(self.unread.pending) if self.attached else 0,
             "read_reminders": self.read_nudges, "substantive_reads": self.read_count,
             "mixed_searches": self.mixed_searches, "bounded_thinking": bool(recover)}}
+        if self.swarm:
+            rs.research_telemetry["research_context"].update(
+                iteration_limit=rs.budget.max_iterations, report_turn=rs.swarm_report_turn,
+                dry_searches=self.dry_searches)
         return messages, recover, sampling
+
+    def before_turn(self, rs):
+        from .eval_privacy import active_research
+        research = active_research()
+        if research and research.blocked and not rs.wrap_up:
+            rs.wrap_up = True
+            rs.messages.append({"role": "system", "content": (
+                "Privacy stopped research. Finish now without tools or questions. "
+                "Use only existing evidence and state any uncertainty.")})
+            rs.wrap_up_noted = True
+        if self.swarm and not rs.wrap_up:
+            limit = rs.budget.max_iterations
+            # Preserve a first lookup even under a tiny explicit budget.
+            due = limit >= 2 and rs.budget.iterations >= max(2, limit - 1)
+            if due or self.dry_searches >= 6:
+                rs.swarm_report_turn = rs.budget.iterations
+                rs.wrap_up = True
 
     def _annotate(self, messages):
         # Only the request copy changes. Never promote untrusted text to a system

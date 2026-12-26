@@ -826,6 +826,56 @@ def _user_prompt_additions(*, owner: str | None, run_overrides: dict,
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
+async def _apply_pre_turn_guards(rs, pre_turn_guards, emit, research_notes):
+    """Preserve guard order and the interleaving of messages and events."""
+    if research_notes:
+        research_notes.before_turn(rs)
+    for _pg in pre_turn_guards:
+        _act = await _pg.check(rs)
+        if _act is None:
+            continue
+        if _act.message is not None:
+            rs.messages.append({"role": "system",
+                                "content": _act.message})
+        for _ev, _data in _act.events:
+            await emit(_ev, rs.budget.iterations, _data)
+        # Telemetry (audit P2 step 4): one uniform guard_fired
+        # event per guard application, IN ADDITION to the
+        # guard's own legacy events above — gives each rail a
+        # fire rate in trace analysis.
+        await emit("guard_fired", rs.budget.iterations,
+                   {"name": _pg.name, "phase": "pre_turn",
+                    "turn": rs.budget.iterations})
+
+
+def _wrap_up_rejected(rs, msg, tool_calls):
+    if not rs.wrap_up:
+        return False
+    if rs.swarm_report_turn:
+        from .research import invalid_report
+        if not tool_calls and not invalid_report(msg.get("content")):
+            return False
+        # Discard malformed assistant history, especially unmatched tool IDs.
+        rs.messages.pop()
+        if rs.swarm_report_turn == rs.budget.iterations and (not rs.budget.max_iterations or
+                                                            rs.budget.iterations < rs.budget.max_iterations):
+            rs.messages.append({"role": "user", "content": (
+                "One final text reply only. Give the strongest finding, source URL and any gap. "
+                "No tool calls or markup.")})
+            return True
+        rs.status = "unverified"
+        rs.error_msg = "No usable swarm report within the synthesis allowance."
+        rs.final_answer = "No usable worker report."
+        return True
+    if not tool_calls:
+        return False
+    rs.status = "stuck"
+    rs.error_msg = "loop guard: the model kept re-issuing blocked calls even with tools disabled"
+    rs.final_answer = (msg.get("content") or "").strip() or (
+        "[Run stopped: the model kept re-issuing blocked tool calls instead of answering]")
+    return True
+
+
 class AgentRuntime(ModelClientMixin, VerifyMixin):
     def __init__(self, config_path: str | Path | None = None,
                  config_overrides: dict | None = None,
@@ -1558,7 +1608,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         from runtime.run_tree import RunTree
         research_notes = ResearchNotes(user_message) if eval_privacy.active_research() else None
         if research_notes:
-            research_notes.start(rs, depth)
+            research_notes.start(rs, depth, swarm=_ro.get("_research_swarm", False))
+            if rs.research_swarm:
+                final_synthesis_on = False
             rs.research_worker = research_notes.worker
         ctx = ToolContext(
             run_tree=_run_tree or RunTree(run_config), run_depth=depth,
@@ -1808,37 +1860,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # In-place transcript compaction (opt-in, cadence-gated to
                 # amortize the prompt-cache break): _maybe_compact.
                 await self._maybe_compact(rs, st, emit)
-                # Pre-turn guards: the rail-style checks that fire at turn
-                # start (budget/context pressure nudges, stall ladder,
-                # deliverable early warning, loop-guard wrap-up
-                # announcement), iterated in their historical firing order —
-                # ORDER IS LOAD-BEARING — D011 (see runtime/turn_guards.py).
-                # A fired guard returns an action; the loop appends its
-                # message and emits its events here so the message/event
-                # interleaving stays exactly as the inline era.
-                for _pg in pre_turn_guards:
-                    _act = await _pg.check(rs)
-                    if _act is None:
-                        continue
-                    if _act.message is not None:
-                        rs.messages.append({"role": "system",
-                                            "content": _act.message})
-                    for _ev, _data in _act.events:
-                        await emit(_ev, rs.budget.iterations, _data)
-                    # Telemetry (audit P2 step 4): one uniform guard_fired
-                    # event per guard application, IN ADDITION to the
-                    # guard's own legacy events above — gives each rail a
-                    # fire rate in trace analysis.
-                    await emit("guard_fired", rs.budget.iterations,
-                               {"name": _pg.name, "phase": "pre_turn",
-                                "turn": rs.budget.iterations})
-                # ---- Model turn (streaming if a UI wants live tokens) ----
-                research = eval_privacy.active_research()
-                if research and research.blocked and not rs.wrap_up:
-                    rs.wrap_up = True
-                    rs.messages.append({"role": "system", "content": (
-                        "Privacy stopped research. Finish now without tools or questions. "
-                        "Use only existing evidence and state any uncertainty.")})
+                await _apply_pre_turn_guards(rs, pre_turn_guards, emit, research_notes)
                 _turn_tools = [] if rs.wrap_up else (focus or rs.tools_schema)
                 focus = []
                 _turn_tools = ResearchRecoveryGate.schemas(repeats.schemas(_turn_tools), rs)
@@ -1859,16 +1881,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     emit, emit_token, emit_cost,
                     model=eff_model, sampling=call_sampling, stream=stream)
 
-                # The wrap-up turn ran with tools OFF but the model still tried
-                # to call tools — cut the run rather than re-enter the guard
-                # ping-pong the escalation was meant to break.
-                if rs.wrap_up and tool_calls:
-                    rs.status = "stuck"
-                    rs.error_msg = ("loop guard: the model kept re-issuing blocked "
-                                 "calls even with tools disabled")
-                    rs.final_answer = (msg.get("content") or "").strip() or (
-                        "[Run stopped: the model kept re-issuing blocked tool "
-                        "calls instead of answering]")
+                if _wrap_up_rejected(rs, msg, tool_calls):
+                    if rs.status == "ok":
+                        continue
                     break
 
                 # ---- Termination: no tool calls = final answer ----

@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.82.0 — 2026-12-27
+
+- **Research swarm budget.** Verified public web swarm workers now get
+  32 turns by default through `eval.public_swarm_iterations`. Explicit
+  child budgets and parent resource limits still apply.
+- **Worker reports.** Workers reserve the last two turns for a report
+  without tools, retrying once after an empty reply or tool call.
+  Six search turns without a new URL or fresh article trigger early
+  reporting. Parallel searches count as one turn.
+- **Trace diagnostics.** Research traces include the iteration limit,
+  the number of search turns without progress and the first report turn.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The audit reported CVE-2026-137940 with no fixed
+  version listed.
+
 ## 1.81.0 — 2026-12-26
 
 - **Public research finalization.** JayNet checks the explicit trailing

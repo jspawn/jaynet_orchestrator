@@ -288,6 +288,8 @@ async def test_parallel_public_workers_preserve_both_reports(official, tmp_path,
             return await original(message, **kwargs)
         directory = Path(kwargs["work_root"])
         name = message.splitlines()[0]
+        assert kwargs["budget_overrides"]["max_iterations"] == 32
+        assert kwargs["run_overrides"]["_research_swarm"] is True
         calls.append((directory, kwargs["model"], message))
         (directory / "FINDINGS.md").write_text(name)
         await asyncio.sleep(0)
