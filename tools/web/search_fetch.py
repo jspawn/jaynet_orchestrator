@@ -33,7 +33,7 @@ import httpx
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.web import direct_search, search_rank, search_services
-from tools.web.quality import query_echo, search_page_error
+from tools.web.quality import query_echo, retrieval_error, search_page_error
 
 try:
     import trafilatura
@@ -148,6 +148,23 @@ _BINARY_RESPONSE_ERROR = (
     "use web.request(save_path=...) to download it "
     "(for PDFs, download with save_path and read with doc.read, or use browser.pdf)"
 )
+
+
+_ALTERNATE_HINT = "Look for public metadata or another source for this document."
+
+
+def _binary_hint():
+    from runtime.eval_privacy import current
+    if current():
+        return "binary_response: no readable text. " + _ALTERNATE_HINT
+    return _BINARY_RESPONSE_ERROR
+
+
+def _status_hint(code):
+    from runtime.eval_privacy import current
+    if code in (403, 406) and current():
+        return _ALTERNATE_HINT
+    return _STATUS_HINTS.get(code)
 
 
 class _ExcludedSource(Exception):
@@ -475,6 +492,43 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
     return rows
 
 
+def _compare_provider(rows, query):
+    """Only expand weak or single-host research leads. Respect targeted searches."""
+    if re.search(r"(?i)\bsite:", query):
+        return False
+    if len(rows) == 1:
+        score = rows[0].get("rerank_score")
+        if score is not None and 0 <= score <= 1:
+            return score < 0.5
+        return rows[0].get("matched_terms", 0) < 3 and len(query.split()) >= 4
+    return len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
+
+
+def _merge_hits(first, second, limit):
+    # Both lists already passed integrity and relevance checks. Preserve provider
+    # ordering on ties and fall back to lexical overlap if one rerank failed.
+    candidates = first + second
+    semantic = all("rerank_score" in r for r in candidates)
+    bounded = semantic and all(0 <= r["rerank_score"] <= 1 for r in candidates)
+
+    def score(row):
+        if not semantic:
+            return row["matched_terms"]
+        value = row["rerank_score"]
+        return min(99, int(value * 100)) if bounded else value
+
+    unique = {}
+    for row in sorted(candidates, key=score, reverse=True):
+        unique.setdefault(row["url"].split("#", 1)[0], row)
+    rows = list(unique.values())
+    if limit > 1 and len(rows) > limit:
+        host = urlparse(rows[0]["url"]).hostname
+        other = next((i for i, row in enumerate(rows) if urlparse(row["url"]).hostname != host), None)
+        if other is not None and other >= limit and score(rows[other]) == score(rows[limit - 1]):
+            rows[limit - 1] = rows[other]
+    return rows[:limit]
+
+
 class WebSearch(Tool):
     shares_search = True
     name = "web.search"
@@ -536,7 +590,11 @@ class WebSearch(Tool):
         ttl = min(600, int(cfg.get("search_cache_s", 0)))
         backends = self._backends(query, n, cfg, endpoint, ctx, pool, state)
         errors: list[str] = []
+        held: list[dict] = []
         for backend, search in backends:
+            # At most one extra local metasearch attempt, never a paid or browser call.
+            if held and not backend.startswith("searxng"):
+                break
             try:
                 key = (backend, query, cfg["_source"], ctx.private_taint, str(ctx.owner),
                        cfg.get("mwmbl_enabled"),
@@ -545,15 +603,22 @@ class WebSearch(Tool):
                 rows = await state.get(key, search, ttl)
                 if rows:
                     rows = await _select_hits(rows, query, backend, ctx, rank_url)
-                    if not rows:
-                        errors.append(f"{backend}: no relevant results")
-                        continue
-                    return rows[:n], errors
-                errors.append(f"{backend}: no relevant results" if backend == "direct"
-                              else f"{backend}: 0 results")
+                    if rows:
+                        if held:
+                            return _merge_hits(held, rows, n), errors
+                        if cfg.get("research_relevance") and _compare_provider(rows, query):
+                            held = rows
+                            continue
+                        return rows[:n], errors
+                    errors.append(f"{backend}: no relevant results")
+                else:
+                    errors.append(f"{backend}: no relevant results" if backend == "direct"
+                                  else f"{backend}: 0 results")
             except Exception as e:
                 errors.append(f"{backend}: {type(e).__name__}: {e}")
-        return None, errors
+            if held:
+                break
+        return held[:n] or None, errors
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         query = args["query"]
@@ -749,7 +814,7 @@ class WebFetch(Tool):
                 except Exception:
                     rest_url = None
             if not rest_url:
-                hint = _STATUS_HINTS.get(code)
+                hint = _status_hint(code)
                 error = f"fetch failed: HTTP {code} for {url}"
                 if hint:
                     error += f" — {hint}"
@@ -759,9 +824,10 @@ class WebFetch(Tool):
                               error=f"fetch failed: {type(e).__name__}: {e}")
 
         # Check raw markup too: extraction can erase the only challenge marker.
-        from runtime.eval_privacy import active_research
-        if active_research() and (reason := search_page_error(html)):
-            return ToolResult(status="error", result=None, error=f"Unusable research response ({reason})")
+        from runtime.eval_privacy import active_research, current
+        if active_research() and (reason := retrieval_error(url, {"body": html})):
+            return ToolResult(status="error", result=None,
+                              error=f"Unusable research response ({reason}). Try an independent source.")
 
         # trafilatura main-content extraction first (drops the nav/footer/
         # sidebar boilerplate a tag-strip sends to the model); fall back to
@@ -790,6 +856,8 @@ class WebFetch(Tool):
             result["hint"] = _THIN_HINT
             result["thin"] = True      # machine-readable: the loop's per-host
                                        # diminishing-returns guard counts these
+        if result.get("thin") and current():
+            result["hint"] = "Thin page. " + _ALTERNATE_HINT
         return ToolResult(status="ok", result=result)
 
     async def _fetch_direct(self, url: str, timeout: int) -> str:
@@ -815,7 +883,7 @@ class WebFetch(Tool):
                     r.raise_for_status()
                     content_type = getattr(r, "headers", {}).get("content-type", "")
                     if is_binary_response(content_type, b""):
-                        raise BinaryResponse(_BINARY_RESPONSE_ERROR)
+                        raise BinaryResponse(_binary_hint())
                     # Stop reading past _MAX_FETCH_BYTES — a huge (or endless)
                     # body is never slurped fully into memory.
                     async for chunk in r.aiter_bytes():
@@ -828,7 +896,7 @@ class WebFetch(Tool):
                 raise RuntimeError(f"too many redirects (>{_MAX_REDIRECTS})")
         body = b"".join(chunks)
         if is_binary_response(content_type, body):
-            raise BinaryResponse(_BINARY_RESPONSE_ERROR)
+            raise BinaryResponse(_binary_hint())
         return body.decode("utf-8", "replace")
 
 

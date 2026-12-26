@@ -213,7 +213,8 @@ adding failed measurements. Offline file fixtures can still run.
 
 For verified public research, `eval.public_search_fallback_engines` allows
 a second request to the configured SearXNG endpoint when its normal engines
-fail or return no usable hits. The shipped setting requests Bing and Yahoo
+fail, return no usable hits or provide weak or concentrated leads.
+The shipped setting requests Bing and Yahoo
 through SearXNG. Set it to an empty string to disable. Ordinary chats retain
 their configured search providers. Public probes and workers keep browser
 search and Tavily disabled.
@@ -244,8 +245,18 @@ the unit interval only change ordering. Search tries the next allowed
 backend if nothing qualifies. Each hit reports the backend, term count and originating engine
 when supplied. This lexical check can miss synonyms.
 
+For automatic public searches, a lone hit below 0.5 or a list from one host
+can trigger one extra request to the next configured SearXNG backend.
+Without a bounded score, a singleton matching fewer than three terms in
+a query of four or more words qualifies. Explicit sources and site filters
+stay scoped. JayNet merges screened results by URL, preferring a second
+host on a tie at the result limit. If the comparison fails, the initial
+hits remain available.
+
 Research evals reject anonymous reads that return HTTP errors, recognizable
-challenge pages or empty search results. Each run retains up to twelve
+challenge pages, empty search results, recognizable empty application
+shells or HTML in place of a requested PDF. Short factual pages remain
+readable. Each run retains up to twelve
 public article excerpts outside transcript compaction and presents up to
 six as untrusted tool data. Repeated URLs count as one source. Overlapping
 subjects with different dates prompt review. These checks are heuristic.
@@ -273,6 +284,12 @@ Web workers start with thinking disabled. One fresh article permits a
 single reasoning turn of at most 2,048 tokens within the configured cap.
 A worker claiming findings without a successful web lookup gets one
 retry and otherwise finishes as unverified. Its answer is withheld.
+Empty reports and leaked tool markup also fail validation, including
+during wrap-up. When all fanout workers fail, the tool reports their
+statuses in task order. In isolated public research, a stalled, unverified
+or budget-limited worker can return up to two screened page excerpts.
+The parent retains up to four such pages as unverified tool data,
+separate from its own sources. Private workers cannot contribute excerpts.
 
 Web workers receive instructions to test the original clues independently.
 They report each candidate, clue, status and source or gap on one line
@@ -295,6 +312,11 @@ the allowance across turns. Excess calls get refusals, and the next turn
 requests a final answer with tools disabled. The agent cannot launch new
 workers during this phase. Existing budget, stall and privacy limits can
 end recovery earlier.
+
+Three successful search turns without a fresh article can prompt a read
+when a page reader is available. This reminder fires at most twice.
+A parent about to give up after searches with no read attempt can use its
+single evidence review to check a source. Recovery and wrap-up limits apply.
 
 Repeated search terms can trigger up to two reminders per research run to
 test another candidate against the weakest clue. The check tracks word

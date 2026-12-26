@@ -2378,6 +2378,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             "files_changed": sorted(rs.files_touched),
             "tools_used": rs.tools_used,
             "private_tainted": bool(rs.private_taint),
+            **rs.research_handoff,
         }
 
 

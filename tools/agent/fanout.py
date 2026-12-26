@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import math
 
+from runtime.research import partial_sources
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.agent.spawn import _resolve_spawn_model
 from tools.llm.cloud_models import valid_model_names
@@ -249,6 +250,13 @@ async def _fallbacks(ctx, strength, targets):
     return chains
 
 
+def _failure_reason(child):
+    if child.get("private_tainted"):
+        return "private"
+    status = child.get("status")
+    return status if status in {"stuck", "unverified", "budget_exceeded", "cancelled"} else "error"
+
+
 class AgentFanout(Tool):
     name = "agent.fanout"
     description = (
@@ -412,6 +420,10 @@ class AgentFanout(Tool):
                          answer=child.get("answer"),
                          files_changed=child.get("files_changed") or [],
                          sub_run_id=child.get("run_id"))
+            if child.get("research_dir") and child.get("status") != "ok":
+                # Mixed batches serialize children too. Never promote unfinished model text.
+                entry["answer"] = None
+                entry.update(partial_sources(child))
             if child.get("private_tainted"):
                 entry["private_tainted"] = True
             if child.get("research_dir"):
@@ -459,9 +471,11 @@ class AgentFanout(Tool):
             routed_str = ", ".join(unique_models)
             result["routed"] = f"strength '{strength}' → {routed_str}"
         if failed == len(children):
-            return ToolResult(status="error", result=result,
-                              tool_name=self.name,
-                              error="every child failed — see children[].error")
+            # Error messages alone reach the model. Keep arbitrary child errors out.
+            reasons = ", ".join(_failure_reason(c) for c in children)
+            return ToolResult(status="error", result=result, tool_name=self.name,
+                              error=f"every child failed (in task order: {reasons}). "
+                                    "Try a narrower task or check the source directly.")
         # Partial failure is signal, not a tool error: the brain merges what
         # succeeded and sees per-child errors inline.
         return ToolResult(status="ok", tool_name=self.name, result=result)

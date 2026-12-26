@@ -27,6 +27,7 @@ Guarantees worth knowing:
 
 from __future__ import annotations
 
+from runtime.research import partial_sources
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.llm.cloud_models import resolve_model_alias, valid_model_names
 
@@ -256,6 +257,7 @@ class AgentSpawn(Tool):
             "status": child.get("status"),
             "verified": child.get("verified"),          # True/False/None (no check)
             "files_changed": child.get("files_changed") or [],
+            **partial_sources(child),
             **({"research_dir": child["research_dir"]} if child.get("research_dir") else {}),
             **({"private_tainted": True} if child.get("private_tainted") else {}),
             "answer": answer,

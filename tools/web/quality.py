@@ -40,6 +40,28 @@ def search_page_error(text: str, *, search: bool = False) -> str:
     return ""
 
 
+def _document_error(path, data, text):
+    sample = text[:32000].strip()
+    html = ("html" in str(data.get("content_type", "")).lower()
+            or re.match(r"<(?:!doctype\s+html|html|head|body)\b", sample, re.I))
+    if path.lower().endswith(".pdf") and html:
+        return "expected PDF but received HTML, seek document metadata or another copy"
+    if data.get("offset") or data.get("truncated"):
+        return ""
+    if html:
+        # Ignore scripts and styles when checking for a title-only application shell.
+        visible = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1>", " ", sample)
+        visible = " ".join(re.sub(r"<[^>]*>", " ", visible).split())
+        if not visible and len(text) <= 32000 and re.search(r"<script\b", sample, re.I):
+            return "empty application shell"
+    else:
+        visible = sample
+    if visible.casefold().strip(".… ") in {"dspace", "loading", "please enable javascript",
+                                         "you need to enable javascript to run this app"}:
+        return "application shell without document content"
+    return ""
+
+
 def retrieval_error(url: str, data: dict) -> str:
     """Only called on anonymous research GETs. Preserve generic HTTP semantics elsewhere."""
     status = data.get("status_code", 200)
@@ -63,4 +85,4 @@ def retrieval_error(url: str, data: dict) -> str:
         return ""
     if search and "<rss" in text[:500] and "</rss>" in text and "<item" not in text:
         return "empty search feed"
-    return search_page_error(text, search=search)
+    return search_page_error(text, search=search) or _document_error(parts.path, data, text)

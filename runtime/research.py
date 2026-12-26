@@ -42,7 +42,8 @@ def worker_task(task, privacy, name, tools):
             "against the same subject before confirming a match. A failed lookup or blocked page "
             "is unverified. Only cite a contradiction if a source explicitly conflicts. "
             "Return one line per clue using candidate | clue | confirmed, contradicted or unverified "
-            "| URL and evidence or gap. Include other plausible candidates.")
+            "| URL and evidence or gap. Read the source linking each candidate to the original "
+            "clues before marking it confirmed. Keep derived dates conditional on that link.")
 
 
 def _terms(text):
@@ -228,6 +229,21 @@ def _acknowledged_conflict(text, candidate):
     return False
 
 
+_TOOL_MARKUP = re.compile(r"<(?:tool_call\b|function\s*=|\|tool_call\|>)", re.I)
+_BAD_REPORT = "Worker returned an empty reply or tool markup. Write a short text report with evidence or gaps."
+
+
+def partial_sources(child):
+    """Only forward screened page excerpts from an isolated, untainted worker."""
+    from .eval_integrity import ACTIVE
+    state = ACTIVE.get()
+    if (not state or not state.privacy.public or state.privacy.first or child.get("private_tainted")
+            or child.get("status") not in {"unverified", "budget_exceeded", "stuck"}):
+        return {}
+    pages = [p for p in child.get("partial_sources", [])[:2] if not state.source(p)]
+    return {"partial_sources": pages} if pages else {}
+
+
 class ResearchNotes:
     def __init__(self, question):
         prompt = question[:4000] if isinstance(question, str) else ""
@@ -238,6 +254,11 @@ class ResearchNotes:
         self.sources: dict[str, Source] = {}
         self.failed_hosts: dict[str, int] = {}
         self.leads: list[str] = []
+        self.partial: list[dict] = []
+        self.can_read = False
+        self.search_rounds = 0
+        self.attempted_read = False
+        self.read_nudges = 0
         self.evidence = WorkerEvidence()
         self.comparison_sent = False
         self.recovered = False
@@ -249,22 +270,29 @@ class ResearchNotes:
         self.reviewed: set[str] = set()
 
     def start(self, rs, depth):
+        self.can_read = any(schema["function"]["name"] in {"web.fetch", "web.request"}
+                            for schema in rs.tools_schema)
         self.worker = bool(depth and any(
             schema["function"]["name"] in WEB_READS for schema in rs.tools_schema))
         if self.worker:
             # prepare() permits one bounded reasoning turn after a fresh article.
             rs.think_off_run = True
 
-    def issue(self, answer):
+    def issue(self, answer, *, retry=False):
         if self.worker and not self.web_read:
             return "No successful web lookup. Use an available web tool before reporting findings."
         if self.worker:
-            return ""
+            return _BAD_REPORT if not (answer or "").strip() or _TOOL_MARKUP.search(answer) else ""
         lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
         if not lines:
             return ""
         candidate = _candidate(lines[-1].strip("* "))
-        if not candidate or candidate.startswith(("unable to determine", "unknown")):
+        if candidate.startswith(("unable to determine", "unknown", "insufficient evidence")):
+            if retry and self.can_read and (self.search_rounds or self.read_nudges) and not self.attempted_read:
+                return ("Before giving up, read a promising source from the results. "
+                        "Test the weakest assumption against an independent clue.")
+            return ""
+        if not candidate:
             return ""
         rows = self.evidence.rows.get(candidate, [])
         if _acknowledged_conflict(answer, candidate):
@@ -281,7 +309,7 @@ class ResearchNotes:
         return ""
 
     def retry(self, rs, answer):
-        issue = self.issue(answer)
+        issue = self.issue(answer, retry=True)
         if not answer.strip() or not issue or self.reviewed or rs.wrap_up:
             return ""
         self.reviewed.add(issue)
@@ -292,8 +320,16 @@ class ResearchNotes:
         if rs.status == "ok" and (issue := self.issue(rs.final_answer)):
             rs.status = "unverified"
             rs.error_msg = issue
-            rs.final_answer = ("No successful web lookup." if self.worker else
-                               "FINAL ANSWER: Unable to determine — unresolved conflicting evidence")
+            if self.worker:
+                rs.final_answer = "No usable worker report." if issue == _BAD_REPORT else "No successful web lookup."
+            else:
+                rs.final_answer = "FINAL ANSWER: Unable to determine — unresolved conflicting evidence"
+
+        if self.worker and self.sources and rs.status != "ok":
+            pages = sorted(self.sources.values(), key=lambda s: -s.score)[:2]
+            rs.research_handoff = partial_sources({
+                "status": rs.status, "private_tainted": bool(rs.private_taint),
+                "partial_sources": [{"url": s.url, "excerpt": s.excerpt} for s in pages]})
 
     def observe(self, plans, recovery_calls_left=None):
         self.fresh = False
@@ -308,6 +344,7 @@ class ResearchNotes:
                 continue
             if plan["name"] not in {"web.fetch", "web.request"}:
                 continue
+            self.attempted_read = True
             if result.status != "ok":
                 self._failure(plan["args"].get("url", ""))
                 continue
@@ -319,6 +356,10 @@ class ResearchNotes:
             if recovery_calls_left:
                 return f"Up to {recovery_calls_left} direct tool calls left. Answer now if ready."
             return ""
+        if self.can_read and self._needs_read(plans):
+            return ("Open the most promising result now. Check which clue connects it to the subject. "
+                    "Keep inferred dates and names tentative until a source establishes the link. "
+                    "If the link fails, switch clues and record what remains unresolved.")
         if not self.comparison_sent and len(self.evidence.rows) > 1:
             self.comparison_sent = True
             return ("Compare the candidates against each original clue before choosing. "
@@ -326,15 +367,32 @@ class ResearchNotes:
                     "does not rule out a candidate. Explain unresolved gaps if the format allows.")
         return self.review.observe(plans, self.fresh)
 
+    def _needs_read(self, plans):
+        # Count turns with usable leads, never parallel calls within one turn.
+        if self.fresh:
+            self.search_rounds = 0
+        elif any(p["name"] == "web.search" and not p.get("blocked") and not p["result"].private
+                 and p["result"].status == "ok" and p["result"].result for p in plans):
+            self.search_rounds += 1
+            if self.search_rounds >= 3 and self.read_nudges < 2:
+                self.search_rounds = 0
+                self.read_nudges += 1
+                return True
+        return False
+
     def _leads(self, result):
-        if result.status != "ok" or not isinstance(result.result, dict):
+        if not isinstance(result.result, dict):
             return
         for child in result.result.get("children") or [result.result]:
-            if (not isinstance(child, dict) or child.get("private_tainted")
-                    or child.get("status", "ok") != "ok"):
+            if not isinstance(child, dict) or child.get("private_tainted"):
+                continue
+            if result.status != "ok" or child.get("status", "ok") != "ok":
+                for page in partial_sources(child).get("partial_sources", []):
+                    if page not in self.partial:
+                        self.partial = [*self.partial[-3:], page]
                 continue
             answer = child.get("answer")
-            if isinstance(answer, str) and answer.strip():
+            if isinstance(answer, str) and answer.strip() and not _TOOL_MARKUP.search(answer):
                 text = answer.strip()
                 self.evidence.add(text, child.get("research_dir"))
                 lead = text if len(text) <= 380 else text[:190] + " … " + text[-180:]
@@ -376,6 +434,7 @@ class ResearchNotes:
                              "reads": self.sources[u].reads} for u in selected],
                 "possible_date_conflicts": [[selected.index(a.url) + 1, selected.index(b.url) + 1]
                                             for a, b in pairs[:2]],
+                "unverified_partial_pages": self.partial,
                 "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts,
                 "unverified_worker_claims": self.evidence.comparison()}
 
@@ -388,7 +447,7 @@ class ResearchNotes:
             self.recovered = True
             limit = (sampling or {}).get("max_tokens") or 2048
             sampling = {**(sampling or {}), "max_tokens": min(2048, int(limit))}
-        if self.sources or self.failed_hosts or self.leads or self.evidence.rows:
+        if self.sources or self.failed_hosts or self.leads or self.evidence.rows or self.partial:
             messages = self._annotate(messages)
         return messages, recover, sampling
 

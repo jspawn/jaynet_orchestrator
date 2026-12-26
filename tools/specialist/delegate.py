@@ -56,6 +56,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from runtime.research import partial_sources
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from runtime.worker_prompt import CONTEXT_TOOLS as _CONTEXT_TOOLS
 from runtime.worker_prompt import DIRECT_TOOLS as _DIRECT_TOOLS
@@ -1291,6 +1292,7 @@ class SpecialistDelegate(Tool):
                          else child.get("verified")),   # True/False/None
             "verify_command": child.get("verify_command"),
             "files_changed": child.get("files_changed") or [],
+            **partial_sources(child),
             **({"research_dir": child["research_dir"]} if child.get("research_dir") else {}),
             **({"private_tainted": True} if child.get("private_tainted") else {}),
             "answer": run.answer,

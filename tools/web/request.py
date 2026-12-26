@@ -31,9 +31,9 @@ import httpx
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult, resolve_in_roots, work_roots
 from tools.web.search_fetch import (
-    _BINARY_RESPONSE_ERROR,
     _MAX_REDIRECTS,
     SsrfRefused,
+    _binary_hint,
     default_ua_for,
     is_binary_response,
     refusal_text,
@@ -96,7 +96,7 @@ async def _response_result(tool_name: str, *, url: str, method: str,
         })
     if is_binary_response(ctype, response_body):
         return ToolResult(status="error", result=None, tool_name=tool_name,
-                          error=_BINARY_RESPONSE_ERROR)
+                          error=_binary_hint())
 
     text = response_body.decode("utf-8", "replace")
     result = {
