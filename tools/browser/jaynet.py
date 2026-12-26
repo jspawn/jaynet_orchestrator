@@ -14,6 +14,15 @@ from tools.browser import session
 _MAX_BYTES = 4 * 1024 * 1024
 
 
+def browser_path() -> str:
+    """Find user-installed agent-browser even when the child gets a temporary HOME."""
+    paths = [entry for entry in os.environ.get("PATH", os.defpath).split(os.pathsep) if entry]
+    local = str(Path.home() / ".local" / "bin")
+    if local not in paths:
+        paths.append(local)
+    return os.pathsep.join(paths)
+
+
 def resolve(cfg, bcfg, args):
     mode = cfg.get("backend", "playwright")
     if mode not in ("auto", "jaynet", "playwright"):
@@ -54,7 +63,7 @@ async def _command(binary, env, verb, *args):
 
 async def snapshot(binary, bcfg, url, timeout_ms, selector, wait_ms, *, screenshot=False, full=False):
     with tempfile.TemporaryDirectory(prefix="jaynet-render-") as home:
-        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home,
+        env = {"PATH": browser_path(), "HOME": home,
                "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": home}
         chromium = session.system_chromium(bcfg)
         if chromium:

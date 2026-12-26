@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
+from tools.browser.jaynet import browser_path
 from tools.browser.session import system_chromium
 
 
@@ -17,8 +17,7 @@ def browser_env() -> dict[str, str]:
     # Never pass service credentials or inherited browser launch overrides.
     env = {k: os.environ[k] for k in ("HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "LANG")
            if os.environ.get(k)}
-    env["PATH"] = os.pathsep.join((os.environ.get("PATH", os.defpath),
-                                  str(Path.home() / ".local" / "bin")))
+    env["PATH"] = browser_path()
     if chromium := system_chromium({}):
         env["AGENT_BROWSER_EXECUTABLE_PATH"] = chromium
     return env

@@ -194,3 +194,25 @@ async def test_remaining_monthly_allowance(paid):
     assert await search_services.budget_status(ctx.config) == {"reserved": 1, "limit": 2, "remaining": 1}
     await WebSearch().execute({"query": "museum"}, context(tavily_monthly_credits=0))
     assert paid.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_browser_temp_home_preserves_user_local_agent_browser(tmp_path, monkeypatch):
+    import shutil
+
+    from plugins.h5i.backend import browser_env
+
+    agent = tmp_path / ".local" / "bin" / "agent-browser"
+    agent.parent.mkdir(parents=True)
+    agent.touch(mode=0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    command = AsyncMock(return_value="snapshot")
+    monkeypatch.setattr(jaynet, "_command", command)
+    await jaynet.snapshot("jaynet-browser", {}, HIT["url"], 1000, None, 0)
+    for call in command.await_args_list:
+        env = call.args[1]
+        assert env["HOME"] != str(tmp_path)
+        assert env["PATH"] == browser_env()["PATH"]
+        assert env["PATH"].startswith("/usr/bin:/bin:")
+        assert shutil.which("agent-browser", path=env["PATH"]) == str(agent)
