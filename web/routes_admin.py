@@ -59,7 +59,7 @@ async def _sidecar_services(config: dict, seen_urls: set, probe) -> list[dict]:
     out = []
     web_tools = (config.get("tools", {}).get("web", {}) or {})
     searx = str(web_tools.get("search_endpoint") or "").strip()
-    if searx and searx not in seen_urls:
+    if web_tools.get("searxng_enabled", True) and searx and searx not in seen_urls:
         out.append({"name": "searXNG (tools.web.search_endpoint)",
                     "url": searx, **await probe(searx)})
     jev_cfg = ((config.get("plugins") or {}).get("jev") or {})
@@ -1281,6 +1281,7 @@ def register(app, s):
                                 "size_bytes": Path(p).stat().st_size})
 
         from runtime import preset_store as _ps
+        from tools.web.search_services import budget_status
         brain_preset = _ps.slot_preset_name(runtime.config, "brain")
         return {
             "process": {
@@ -1297,6 +1298,7 @@ def register(app, s):
             },
             "services": services,
             "search_health": search_health(),
+            "tavily": await budget_status(runtime.config),
             # Successful LiteLLM fallbacks otherwise hide the backend error.
             # Expose only aliases/timestamp — never the eval attribution tag.
             "model_fallbacks": [

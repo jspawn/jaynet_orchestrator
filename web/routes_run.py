@@ -482,7 +482,9 @@ def register(app, s):
                         max_wall_clock_s=float(bcfg.get("max_wall_clock_s") or 0),
                         max_cost_usd=float(bcfg.get("max_cost_usd") or 1.0),
                         max_total_tokens=int(bcfg.get("max_total_tokens") or 100000))
+        from runtime.run_tree import RunTree
         ctx = ToolContext(request_id=run_id, config=runtime.config, budget=budget,
+                          run_tree=RunTree(runtime.config),
                           owner=owner, is_admin=is_admin,
                           work_root=str(_wr) if _wr else None,
                           project_id=project_id,

@@ -385,6 +385,7 @@ class ToolContext:
     # Internal state shared by nested runs, separate from model overrides.
     run_tree: Any = None
     run_depth: int = 0
+    search_state: Any = None  # standalone tool calls without a run tree
 
 
 # ----------------------------------------------------------------------------

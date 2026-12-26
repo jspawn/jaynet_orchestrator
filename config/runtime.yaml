@@ -1213,29 +1213,35 @@ tools:
   # content before fs.write overwrites and fs.edit (append chunks stay exempt).
   fs:
     compile_check: true
-  web:    # Search backend priority (local first): SearxNG (if search_endpoint
-    # set) -> Tavily (if TAVILY_API_KEY set) -> DuckDuckGo -> browser SERP scrape.
-    # Falls through on failure AND on zero results (a bot-blocked/quota-dead
-    # backend returning nothing counts as degraded, not as "no sources").
-    tavily_enabled: true    # set false to ignore TAVILY_API_KEY even if present
-    tavily_depth: basic     # "basic" (1 credit) or "advanced" (2 credits, deeper)
-    browser_search: true    # last resort: DDG through the headless browser —
-                            # passes bot checks plain HTTP fails; slow
+  web:
+    # A configured SearXNG can be disabled without removing its URL.
+    searxng_enabled: true
+    mwmbl_enabled: true      # keyless general web index
+    direct_search: true      # public reference and publication APIs
+    search_cache_s: 300      # successful results shared only inside one task
+    ddg_enabled: true
+    browser_search: false    # optional DuckDuckGo browser retry
+    tavily_enabled: true     # requires TAVILY_API_KEY
+    tavily_last: true
+    tavily_depth: basic
+    tavily_monthly_credits: 950
+    tavily_task_credits: 3
     # Self-hosted SearXNG (e.g. a LAN container) — uncomment and point at yours.
     # Needs "json" in search.formats in the container's settings.yml, else it
     # 403s the API requests.
     # search_endpoint: http://<your-searxng-host>:8888/search
-    # Use only a numeric loopback tools.rag.rerank_url for SearXNG snippets.
+    # Use only a numeric loopback tools.rag.rerank_url for search snippets.
     local_rerank: true
     fetch_timeout_s: 15
     max_content_chars: 50000
     trafilatura_enabled: true   # main-content extraction for web.fetch (drops
                                 # nav/footer/cookie boilerplate); false = plain tag-strip
     # web.render: headless-browser fetch for JS-rendered pages (SPAs, dashboards,
-    # geoportals) that web.fetch can't read. Requires playwright + a chromium
-    # binary on the host; the tool returns an actionable error if either is
-    # missing. Defaults below work without this block.
+    # geoportals) that plain web.fetch can't read. Auto detects jaynet-browser
+    # on PATH or JAYNET_BROWSER_BIN. Playwright handles explicit readiness
+    # controls, evaluation integrity checks and remote browser endpoints.
     render:
+      backend: auto  # auto | jaynet | playwright
       enabled: true
       headless: true
       wait_until: networkidle   # load | domcontentloaded | networkidle

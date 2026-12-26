@@ -327,8 +327,8 @@ trust on a real repo and one you have to babysit.
 
 An honest escalation ladder:
 
-1. `web.search` — SearxNG if you self-host it, Tavily if you pay, DuckDuckGo
-   HTML always. Works with zero keys.
+1. `web.search` — [direct public indexes](#search-providers), optional SearXNG,
+   DuckDuckGo and budgeted Tavily. Works without an API key.
 2. `web.fetch` — direct GET, main-content extraction via trafilatura (drops
    the nav/footer/cookie boilerplate a tag-strip would bill you tokens for,
    while preserving newlines and indentation inside `<pre>` blocks),
@@ -868,3 +868,48 @@ with every brain swap.
 `docs/architecture.md` (layout + subsystems), `docs/plugins.md` (plugin
 authoring), `LEARNING_GUIDE.md` (theory), `handoffs/` (briefings for
 extending each layer).*
+
+## Search providers
+
+The shipped `tools.web` settings send ordinary public searches to Mwmbl and
+English Wikipedia/Wikidata. Scholarly queries use OpenAlex and Crossref with
+Mwmbl. These are external requests even with a local model. For one provider
+only, pass `source` as `wikipedia`, `wikidata`, `crossref`, `openalex` or
+`mwmbl`. An explicit provider never falls through to another provider.
+Disable all direct queries with `direct_search: false`, or just the general
+index with `mwmbl_enabled: false`. The [keyless Mwmbl API](https://developer.mwmbl.org/)
+has per-IP quotas. Workers in the same process pace calls and skip busy slots.
+
+Automatic search tries the configured SearXNG endpoint after a direct miss.
+Set `searxng_enabled: false` to bypass it while retaining the endpoint.
+`ddg_enabled` controls DuckDuckGo. Its optional Playwright retry
+(`browser_search`) defaults off. A successful search is a lead. Check
+the underlying article before citing it.
+
+The cache holds up to 64 successful provider responses in one task tree.
+It shares in-flight lookups with workers, stores no queries on disk and
+expires entries after `search_cache_s` seconds (300 by default, 0 disables).
+A new turn gets a fresh cache. Evaluation screening runs again on cache hits.
+
+Tavily requires `TAVILY_API_KEY` and `tavily_enabled`. It runs last by default.
+Private-tainted turns and evaluation runs skip it. JayNet reserves one credit
+for basic search or two for advanced before dispatch. Timeouts and errors
+stay charged locally. `tavily_task_credits` defaults to 3 across parent and
+children. `tavily_monthly_credits` defaults to 950 per UTC calendar month.
+A zero limit disables spending. Only monthly counts persist in
+`$JAYNET_DATA/search_credits.db`. Admin Overview shows local reservations
+and remaining allowance. Other clients and earlier usage are invisible to
+this ledger. Keep provider-side paid overages disabled for a free-only account.
+
+### JayNet Browser
+
+Build the separate JayNet Browser project with `cargo build --release --locked`.
+Install agent-browser and Chromium. Put `jaynet-browser` on the service PATH
+or set `JAYNET_BROWSER_BIN` to its absolute path in the service environment.
+`tools.web.render.backend` accepts `auto`, `jaynet` and `playwright`. Auto
+prefers a configured Playwright endpoint and otherwise uses JayNet Browser
+when present. Each JS fetch and ordinary screenshot uses a fresh temporary
+home and closes its named session. JS fetch returns an accessibility snapshot.
+Use the Playwright backend for pages requiring additional origins. Evaluation
+runs, explicit viewport or readiness options, PDF output and DuckDuckGo
+browser retries keep the Playwright path. Interactive H5i sessions stay separate.

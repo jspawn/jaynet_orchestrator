@@ -1,14 +1,7 @@
 """Web search and fetch tools.
 
-Search backend priority (local first, cloud if necessary):
-  1. Self-hosted SearxNG (if tools.web.search_endpoint configured) — free, local.
-  2. Tavily API (if TAVILY_API_KEY is set) — LLM-oriented search with extracted
-     snippets. Paid external API; leaves your network.
-  3. DuckDuckGo HTML (always available) — free fallback, no key.
-  4. Browser SERP scrape (tools.web.browser_search, default on) — DDG through
-     the headless browser, which passes bot checks plain HTTP fails. Slow,
-     last resort; skipped when no browser is available.
-
+Optional SearXNG, direct references, DuckDuckGo and budgeted Tavily.
+Explicit direct-source queries stay on their requested provider.
 A backend returning ZERO results counts as degraded, not as "no sources":
 the chain falls through, and if everything comes back empty the tool errors
 loudly instead of letting the model hallucinate from a silent ok+[].
@@ -39,7 +32,7 @@ import httpx
 
 from runtime import eval_integrity
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.web import search_rank
+from tools.web import direct_search, search_rank, search_services
 from tools.web.quality import query_echo, search_page_error
 
 try:
@@ -467,21 +460,23 @@ def _searx_rows(data, n):
 async def _select_hits(rows, query, backend, ctx, rank_url):
     research = ctx.config.get("tools", {}).get("web", {}).get("research_relevance", False)
     semantic = False
-    if rank_url and backend.startswith("searxng"):
+    if backend.startswith(("searxng", "direct", "tavily")):
         screened = eval_integrity.screen_result("web.search", ToolResult("ok", rows))
         if screened.status != "ok":
             return []
         rows = screened.result
+    if rank_url and backend.startswith(("searxng", "direct", "tavily")):
         model = ctx.config["tools"]["rag"].get("rerank_model", "reranker")
         ranked = await search_rank.rerank(rank_url, model, query, rows, research=research)
         if ranked is not None:
             rows, semantic = ranked, True
-    if research:
+    if research or backend == "direct":
         return _research_results(query, rows, backend, semantic=semantic)
     return rows
 
 
 class WebSearch(Tool):
+    shares_search = True
     name = "web.search"
     read_only = True
     description = (
@@ -495,42 +490,67 @@ class WebSearch(Tool):
         "type": "object",
         "properties": {
             "query": {"type": "string", "description": "Search query, 1-6 words ideal."},
+            "source": {"type": "string", "enum": ["auto", *direct_search.SOURCES],
+                       "description": "Optional single reference or publication index. Default auto."},
             "max_results": {"type": "integer", "default": 5, "minimum": 1, "maximum": 10},
         },
         "required": ["query"],
     }
 
+    def _backends(self, query, n, cfg, endpoint, ctx, pool, state):
+        selected = cfg.get("_source", "auto")
+        if cfg.get("direct_search", False) and not ctx.private_taint:
+            providers = direct_search.sources(query, selected, cfg.get("mwmbl_enabled", False))
+            if providers:
+                yield "direct", lambda: direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
+        if endpoint and selected == "auto":
+            yield "searxng", lambda: self._search_searxng(endpoint, query, pool)
+            engines = cfg.get("searxng_fallback_engines")
+            if engines:
+                yield "searxng fallback", lambda: self._search_searxng(
+                    endpoint, query, pool, engines=engines)
+        if selected != "auto":
+            return
+        paid = (cfg.get("tavily_enabled", True) and not ctx.private_taint
+                and eval_integrity.ACTIVE.get() is None and _tavily_key())
+        async def tavily():
+            return await self._search_tavily(query, 10, {**cfg, "_state": state})
+        if paid and not cfg.get("tavily_last", False):
+            yield "tavily", tavily
+        if cfg.get("ddg_enabled", True):
+            yield "ddg", lambda: self._search_ddg(query, n)
+            if cfg.get("browser_search", True):
+                yield "browser", lambda: self._search_browser(query, n, ctx)
+        if paid and cfg.get("tavily_last", False):
+            yield "tavily", tavily
+
     async def _try_backends(
         self, query: str, n: int, cfg: dict, endpoint: str | None, ctx: ToolContext,
     ) -> tuple[list[dict] | None, list[str]]:
-        # Keep backends lazy. An isolated search must never start a browser or use
-        # paid credentials merely because another backend produced weak results.
-        backends = []
         rank_url = search_rank.local_endpoint(ctx.config)
         pool = search_rank.POOL if rank_url or cfg.get("research_relevance") else n
-        if endpoint:
-            backends.append(("searxng", lambda: self._search_searxng(endpoint, query, pool)))
-            engines = cfg.get("searxng_fallback_engines")
-            if engines:
-                backends.append(("searxng fallback", lambda: self._search_searxng(
-                    endpoint, query, pool, engines=engines)))
-        if cfg.get("tavily_enabled", True) and _tavily_key():
-            backends.append(("tavily", lambda: self._search_tavily(query, n, cfg)))
-        backends.append(("ddg", lambda: self._search_ddg(query, n)))
-        if cfg.get("browser_search", True):
-            backends.append(("browser", lambda: self._search_browser(query, n, ctx)))
-
+        scope = ctx.run_tree or ctx
+        if scope.search_state is None:
+            scope.search_state = search_services.SearchState()
+        state = scope.search_state
+        ttl = min(600, int(cfg.get("search_cache_s", 0)))
+        backends = self._backends(query, n, cfg, endpoint, ctx, pool, state)
         errors: list[str] = []
         for backend, search in backends:
             try:
-                rows = await search()
+                key = (backend, query, cfg["_source"], ctx.private_taint, str(ctx.owner),
+                       cfg.get("mwmbl_enabled"),
+                       endpoint, str(cfg.get("searxng_fallback_engines")), cfg.get("tavily_depth"),
+                       n if backend in ("ddg", "browser") else pool if backend.startswith("searxng") else 10)
+                rows = await state.get(key, search, ttl)
                 if rows:
                     rows = await _select_hits(rows, query, backend, ctx, rank_url)
                     if not rows:
                         errors.append(f"{backend}: no relevant results")
                         continue
                     return rows[:n], errors
-                errors.append(f"{backend}: 0 results")
+                errors.append(f"{backend}: no relevant results" if backend == "direct"
+                              else f"{backend}: 0 results")
             except Exception as e:
                 errors.append(f"{backend}: {type(e).__name__}: {e}")
         return None, errors
@@ -539,7 +559,13 @@ class WebSearch(Tool):
         query = args["query"]
         n = min(int(args.get("max_results", 5)), 10)
         cfg = ctx.config.get("tools", {}).get("web", {})
-        endpoint = cfg.get("search_endpoint")
+        source = args.get("source", "auto")
+        if source != "auto" and (source not in direct_search.SOURCES or
+                                 not cfg.get("direct_search") or ctx.private_taint or
+                                 (source == "mwmbl" and not cfg.get("mwmbl_enabled"))):
+            return ToolResult("error", None, error="Direct source unavailable for this request.")
+        cfg = {**cfg, "_source": source}
+        endpoint = cfg.get("search_endpoint") if cfg.get("searxng_enabled", True) else None
 
         res, errors = await self._try_backends(query, n, cfg, endpoint, ctx)
         if res:
@@ -575,6 +601,7 @@ class WebSearch(Tool):
             "search_depth": cfg.get("tavily_depth", "basic"),  # "basic" | "advanced"
             "include_answer": False,
         }
+        await search_services.reserve(cfg, cfg["_state"])
         headers = {"Authorization": f"Bearer {_tavily_key()}"}
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post(_TAVILY_SEARCH, json=body, headers=headers)

@@ -29,7 +29,7 @@ from runtime.outputs import OutputTooLarge, stage_and_bundle
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.web.search_fetch import refusal_text, ssrf_refusal
 
-from . import session
+from . import jaynet, session
 
 
 def _slug(url: str, ext: str) -> str:
@@ -146,11 +146,19 @@ class BrowserScreenshot(Tool):
         viewport = {"width": int(args.get("width", 1280)), "height": int(args.get("height", 800))}
         async with session.LOCK:
             try:
-                data, title = await session.capture(
-                    bcfg, args["url"], kind="screenshot",
-                    wait_until=args.get("wait_until", "networkidle"), nav_timeout_ms=nav_ms,
-                    wait_selector=args.get("wait_selector"), wait_ms=int(args.get("wait_ms") or 0),
-                    full_page=bool(args.get("full_page", True)), viewport=viewport)
+                cfg = ctx.config.get("tools", {}).get("web", {}).get("render", {})
+                binary = jaynet.resolve(cfg, bcfg, args)
+                if binary:
+                    title = ""
+                    data = await jaynet.snapshot(
+                        binary, bcfg, args["url"], nav_ms, args.get("wait_selector"),
+                        int(args.get("wait_ms") or 0), screenshot=True, full=bool(args.get("full_page", True)))
+                else:
+                    data, title = await session.capture(
+                        bcfg, args["url"], kind="screenshot",
+                        wait_until=args.get("wait_until", "networkidle"), nav_timeout_ms=nav_ms,
+                        wait_selector=args.get("wait_selector"), wait_ms=int(args.get("wait_ms") or 0),
+                        full_page=bool(args.get("full_page", True)), viewport=viewport)
             except RuntimeError as e:          # browser/playwright unavailable
                 return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
             except Exception as e:             # navigation/timeout/etc.

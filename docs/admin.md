@@ -16,11 +16,19 @@ behind the links at the end of each section.
 
 Health at a glance: service version/uptime/active runs, the LiteLLM proxy
 state, database sizes, and RAM/VRAM/temps per GPU. The service probe list
-auto-includes configured sidecars — a searXNG from
+auto-includes configured sidecars — an enabled SearXNG from
 `tools.web.search_endpoint` and a local jev backend — so "configured but
 unreachable" shows up here without duplicating entries into
 `web.services`. This is the first stop
-when something feels off. The JayNet web console and the LiteLLM proxy
+when something feels off.
+
+When Tavily is enabled and its key is present, Overview shows reserved
+credits and the remaining local allowance for the UTC month. This count
+includes timeouts. Usage outside this JayNet data directory is invisible
+to it. Configure [search providers and limits](playbook.md#search-providers)
+under Tools → web & browser.
+
+The JayNet web console and the LiteLLM proxy
 rows carry a **restart** button (whitelisted user units; a console
 self-restart drops the page — reload after a few seconds). The **Updates**
 card compares the installed versions of the external components (h5i,

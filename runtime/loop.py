@@ -404,6 +404,7 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=
             tool_ceiling=tool_ceiling,
             model=model,
             depth=1,
+            _run_tree=getattr(parent_ctx, "run_tree", None),
             budget_overrides=overrides,
             owner=owner,
             is_admin=is_admin,

@@ -147,7 +147,8 @@ scripts/orch --doctor    # env file, paths, ports, proxy, DBs, GPU, linger
 
 Optional pieces: cloud API keys in the env file (for `llm.call` escalation,
 strength-ranked cloud specialists, or cloud brains in **All models** chats),
-`firejail` (code sandbox), a SearXNG container (`web.search`), system
+`firejail` (code sandbox), an optional SearXNG fallback (`web.search`),
+[JayNet Browser](playbook.md#jaynet-browser) for JS reads and screenshots, system
 Chromium or a Playwright CDP container (`browser.*`), ROCm/CUDA drivers.
 Reverse proxy for remote access:
 [manual_installation.md → Reverse proxy](manual_installation.md#reverse-proxy-optional-for-remote-access).

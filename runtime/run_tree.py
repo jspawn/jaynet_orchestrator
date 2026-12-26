@@ -60,6 +60,7 @@ class RunTree:
         self.pending: set[bytes] = set()
         self.failures: dict = {}
         self.failed_reads: dict[bytes, float] = {}
+        self.search_state = None
         self.active = 0
         self.concurrent = (config.get("agent") or {}).get("max_active_children", 20)
         self.children = 0
@@ -100,7 +101,9 @@ class RunTree:
             return await tool.execute(args, ctx)
         key = _digest((name, args))
         enabled = self.cooldown > 0 and self.threshold > 0
-        if enabled and (key in self.pending or self._blocked(endpoint)
+        sharing = endpoint == "search" and getattr(tool, "shares_search", False) and (
+            ctx.config.get("tools", {}).get("web", {}).get("search_cache_s", 0) > 0)
+        if enabled and ((key in self.pending and not sharing) or self._blocked(endpoint)
                         or self.failed_reads.get(key, 0) > time.monotonic()):
             return ToolResult(status="error", result=None, tool_name=name,
                               error="Duplicate read in progress or source temporarily paused "
@@ -180,6 +183,7 @@ class SearchControl:
 
         tools = dict(self.config.get("tools") or {})
         web = dict(tools.get("web") or {})
+        web["tavily_enabled"] = False  # readiness probes never consume credits
         if self.public:
             web.update(public_web_config(self.config))
         tools["web"] = web

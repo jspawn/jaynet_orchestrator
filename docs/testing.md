@@ -100,7 +100,8 @@ The tables below highlight the anchor suites by subsystem (not every single
 | File | What it pins |
 |---|---|
 | `test_web_fetch_guards.py` · `test_web_request.py` | SSRF guards: loopback/link-local rejected, redirect hops re-checked |
-| `test_web_search.py` | backend order (SearXNG → Tavily → DDG → browser) and empty/error fall-through |
+| `test_web_search.py` | legacy backend order and empty/error fall-through |
+| `test_search_services.py` | direct APIs, task sharing, concurrent credit limits and isolated browser dispatch |
 | `test_web_extract.py` · `test_browser.py` | extraction & bounded crawl sub-agent, video-host tarpit guard, shared browser session |
 | `test_arxiv_coverage.py` · `test_research.py` · `test_docs_summarize.py` | arxiv parsing; research.* state spine; docs.summarize rollups |
 
@@ -216,6 +217,12 @@ fail or return no usable hits. The shipped setting requests Bing and Yahoo
 through SearXNG. Set it to an empty string to disable. Ordinary chats retain
 their configured search providers. Public probes and workers keep browser
 search and Tavily disabled.
+
+With direct search enabled, the probe uses the same direct indexes as workers.
+A direct source may return encyclopedia pages while missing the official host.
+Those hits still fail the readiness check. All readiness probes and eval cases
+exclude Tavily. JS rendering in evals stays on Playwright for per-request
+integrity checks. See [search settings](playbook.md#search-providers).
 
 SearXNG entity summaries and official links appear alongside ordinary
 results. JayNet removes duplicate URLs and keeps the summary on its

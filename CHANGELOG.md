@@ -5,6 +5,28 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.78.0 — 2026-12-26
+
+- **Direct search.** The shipped settings send public queries to Mwmbl and
+  either Wikipedia and Wikidata or OpenAlex and Crossref. These are external
+  requests. Set `tools.web.direct_search` to false to disable them. A configured
+  SearXNG endpoint remains available as a fallback. Use `web.search` with
+  `source` to restrict a lookup to one direct provider.
+- **Shared search cache.** Workers in one task share in-flight searches and
+  reuse successful provider responses for five minutes by default. The cache
+  holds up to 64 entries in memory and expires with the task.
+- **Tavily limits.** JayNet reserves up to three credits per task and 950 per
+  UTC month by default. Admin Overview shows the local allowance. Timeouts
+  count toward it, and other clients' spending is outside this ledger.
+  Evaluations, readiness probes and private-tainted turns skip Tavily.
+- **JayNet Browser.** For JavaScript fetches and screenshots, put the separate
+  `jaynet-browser` executable on the service PATH or set `JAYNET_BROWSER_BIN`.
+  Each call uses a temporary home. Evaluations retain Playwright's request
+  interception for benchmark integrity.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The release audit reported [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  and listed no fixed version.
+
 ## 1.77.0 — 2026-12-25
 
 - **SearXNG results.** JayNet reads entity summaries and official links from

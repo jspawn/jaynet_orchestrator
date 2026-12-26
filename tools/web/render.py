@@ -19,7 +19,7 @@ from __future__ import annotations
 from urllib.parse import urlparse
 
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.browser import session
+from tools.browser import jaynet, session
 
 from .search_fetch import (
     _BOT_WALL_RE,
@@ -90,6 +90,8 @@ class WebRender(Tool):
         # How to *get* a browser lives in tools.browser (shared with browser.*);
         # render-specific knobs (timeouts, readiness) stay here.
         bcfg = session.browser_cfg(ctx.config)
+        if not bcfg.get("enabled", True):
+            return ToolResult("error", None, error="Browser tools are disabled.")
         cap = min(int(args.get("max_chars", 20000)), web_cfg.get("max_content_chars", 50000))
         offset = max(0, int(args.get("offset", 0) or 0))
         nav_timeout_ms = int(cfg.get("nav_timeout_s", 30)) * 1000
@@ -106,20 +108,28 @@ class WebRender(Tool):
 
         async with session.LOCK:
             try:
-                html, title = await session.render_html(
-                    bcfg, url, wait_until=wait_until, nav_timeout_ms=nav_timeout_ms,
-                    wait_selector=args.get("wait_selector"), wait_ms=wait_ms)
+                binary = jaynet.resolve(cfg, bcfg, args)
+                if binary:
+                    text = await jaynet.snapshot(binary, bcfg, url, nav_timeout_ms,
+                                                 args.get("wait_selector"), wait_ms)
+                    title, html = "", ""
+                else:
+                    html, title = await session.render_html(
+                        bcfg, url, wait_until=wait_until, nav_timeout_ms=nav_timeout_ms,
+                        wait_selector=args.get("wait_selector"), wait_ms=wait_ms)
+                    text = html_to_text(html)
             except RuntimeError as e:        # playwright / browser not available
                 return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
             except Exception as e:           # navigation/timeout/etc.
                 return ToolResult(status="error", result=None, tool_name=self.name,
                                   error=f"render failed: {type(e).__name__}: {e}")
 
-        text = html_to_text(html)
         chunk, truncated, page_hint = _page(text, cap, offset)
         result = {"url": url, "title": title, "content": chunk,
                   "truncated": truncated, "original_length": len(text),
                   "via": "render"}
+        if binary:
+            result["backend"] = "jaynet"
         if vh:
             result["note"] = (f"{vh} is a video platform — page text is "
                               "player chrome; the video content itself is "

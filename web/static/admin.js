@@ -189,6 +189,8 @@ async function loadStatus(){
   $("#stats").innerHTML=[
     ["version","v"+p.version],["uptime",dur(p.uptime_s)],["active runs",p.active_runs],["tools",p.tools],
     ["users",p.users],["brain model",p.model],
+    ...(d.tavily ? [["Tavily credits reserved (UTC month)", d.tavily.unavailable ? "ledger unavailable" :
+      d.tavily.reserved+"/"+d.tavily.limit+" · "+d.tavily.remaining+" left"]] : []),
     ...(d.search_health?.calls ? [["searches with results (last 50 in 15 min)",
       d.search_health.with_results+"/"+d.search_health.calls]] : [])
   ].map(([k,v])=>`<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join("");
