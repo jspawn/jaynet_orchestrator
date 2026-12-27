@@ -52,6 +52,8 @@ def parse_conf(path: str) -> dict[str, str]:
             if not sep or not key.strip() or key.strip().startswith("#"):
                 continue
             val = val.split("#", 1)[0].strip()
+            if len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]:
+                val = val[1:-1]
             for var in ("${ORCH_MODELS}", "$ORCH_MODELS",
                         "${JAYNET_MODELS}", "$JAYNET_MODELS"):
                 val = val.replace(var, models)
@@ -716,6 +718,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device-env", default="")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", default="8080")
+    ap.add_argument("--parallel", default="")
     ap.add_argument("--gpu", default="")
     ap.add_argument("--alias", default="")
     ap.add_argument("--dry-run", action="store_true")
@@ -723,6 +726,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         conf = parse_conf(args.conf)
+        if args.parallel:
+            if not args.parallel.isdecimal() or int(args.parallel) < 1:
+                raise ValueError("--parallel requires a positive integer")
+            conf["MAX_NUM_SEQS"] = args.parallel
         cmd, env, warns = build_argv(
             args.backend, conf, binary=args.binary,
             device_env=args.device_env, host=args.host, port=args.port,

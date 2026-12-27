@@ -17,7 +17,7 @@ Most self-hosted AI stacks split chat UI, GPU model swapping, agent orchestratio
 regularly bug/security-audited). Author's dual-GPU box:
 [docs/my-setup.md](docs/my-setup.md) · Full gallery: [screenshots/](screenshots/).*
 
-Status: **v1.84.0** (semver, [changelog](CHANGELOG.md)) · License: MIT
+Status: **v1.84.1** (semver, [changelog](CHANGELOG.md)) · License: MIT
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ![The chat console running a parallel swarm — the brain fans out 4 workers on the local swarm model and merges their reports into a comparison table, with full timing, token counts and action controls](screenshots/chat-hero.png)
@@ -88,9 +88,12 @@ Things to play with when you try it:
   scheduler knows what fits: each preset carries its measured per-GPU
   footprint (`model.measure` writes it), so models co-load on a card whenever
   the real numbers allow — eviction is the fallback, not the default. For me
-  it's Saber TP2 brains and specialists (`Qwen4-35B-A3B` W4A8+PLE+DFlash2 with
-  native vision, `Occamy 1.0` W4A8+MTP, `Looped Qwen3.8 Flash-Next` and
-  `Kolibri-1 78B-A3.5B` — with prebuilt Qwen4 and Occamy packs published under
+  it's [Saber JayNet](https://github.com/jspawn/saber-jaynet) TP2/TP1 brains
+  and specialists (`Qwen4-35B-A3B` native FITQ + D-Flash 2 and legacy
+  W4A8+PLE with native vision, `NemoChonk-Nano-95B` native FITQ EP=2/TP=2,
+  dense 27B FITQ with `SABER_DENSE_FITQ=1`, `Occamy 1.0` W4A8+MTP,
+  `Looped Qwen3.8 Flash-Next` and `Kolibri-1 78B-A3.5B` — with prebuilt Qwen4
+  and Occamy packs published under
   [`jaynet-orch`](https://huggingface.co/jaynet-orch) on Hugging Face),
   a dedicated local swarm pool (`Voltron 1.1 Mini`), single-GPU llama.cpp
   specialists for security, OSINT, bugtrace and creative writing, plus
@@ -216,8 +219,11 @@ Things to play with when you try it:
   omnivoice.cpp; pair it with the `read-aloud` chain for expressive,
   mood-tagged readings), pageindex (vectorless tree index for long PDFs — the
   agent navigates structure and page ranges instead of similarity chunks),
-  h5i (a red-team browser — recon, websec and fast browsing with
-  domain allowlists, human confirmation on active-send verbs), jev (a
+  h5i (interactive browsing powered by the standalone
+  [JayNet Browser](https://github.com/jspawn/jaynet_browser) CLI via
+  `JAYNET_BROWSER_BIN` — routing one-shot reads between a patched Rust Markdown
+  renderer and isolated Chromium sessions with visual inspection and domain
+  allowlists — with legacy H5i 0.5.7 fallback for recon/websec/test), jev (a
   decision-model routing experiment — calibrated probabilities in one forward
   pass, served locally via a jevify-style backend), or clm (a contrastive
   decision model for judging and ranking — the sidecar that supersedes the
@@ -290,10 +296,12 @@ in the same clone: `scripts/build_tools.sh llama` (Vulkan default;
 builds upstream source trees, downloads pinned+checksummed patches where
 forks need them, and — only for the opt-in `vllm rocm` target without a
 system Rust — pipes rustup (`curl … | sh -s -- -y`) into `$HOME`; every
-step echoes what it runs. JayNet can also launch Saber, vLLM and radiance presets
+step echoes what it runs. JayNet can also launch [Saber JayNet](https://github.com/jspawn/saber-jaynet), vLLM and radiance presets
 directly (backend-typed presets — [docs/models.md](docs/models.md)), and
 `build_tools.sh` has opt-in `saber rocm`, `vllm rocm`, `radiance rocm` and
-`strata rocm` targets for those ROCm engines.
+`strata rocm` targets for those ROCm engines. For standalone local browsing
+without legacy H5i, build [JayNet Browser](https://github.com/jspawn/jaynet_browser)
+and point `JAYNET_BROWSER_BIN` at it ([docs/plugins.md](docs/plugins.md)).
 
 Prefer to let an AI assistant drive the whole thing? Hand
 **[docs/ai_assisted_setup.md](docs/ai_assisted_setup.md)** to your coding
@@ -568,6 +576,15 @@ shaped this way? **[LEARNING_GUIDE.md](LEARNING_GUIDE.md)** explains the
 theory in one sitting — stateless models, tool calls as structured output,
 budgets and privacy gates, token economics — with pointers to where each
 idea is visible in the running product.
+
+## Companion repositories
+
+JayNet pairs with two dedicated companion projects maintained alongside the orchestrator:
+
+| Repository | Role | Integration point |
+|---|---|---|
+| [**Saber JayNet**](https://github.com/jspawn/saber-jaynet) | JayNet-oriented Rust/HIP inference fork of [GGZ14/saber-engine](https://github.com/GGZ14/saber-engine) for AMD RDNA4 (`gfx1201`) — native FITQ (`Qwen4-35B-A3B`, `NemoChonk-Nano-95B`, dense 27B), EXL3 v2, MACaQ/MXFP4 W4A8, Occamy 1.0 W4A8+MTP, Looped Flash-Next, DaisyRose-27B, Inkling 2 Mini, and Kolibri-1 | Backend type `saber` via `scripts/saber-serve.sh` and `runtime/launch_argv.py` ([docs/models.md](docs/models.md#backend-typed-presets)) |
+| [**JayNet Browser**](https://github.com/jspawn/jaynet_browser) | Standalone local Rust browser CLI with origin allowlists, public-only loopback defaults, automatic routing between a patched Rust Markdown reader and isolated Chromium (`agent-browser`) sessions, and visual screenshot inspection | `JAYNET_BROWSER_BIN` (optional `JAYNET_RENDERER_BIN`) for `browser.browse` in the `h5i` plugin and one-shot web reads ([docs/plugins.md](docs/plugins.md)) |
 
 ## Documentation
 

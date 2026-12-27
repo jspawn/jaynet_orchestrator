@@ -162,7 +162,7 @@ async def _sync_openai_completion(task, run_id: str, cid: str, created: int,
         http_code = 429 if "budget" in status else 500
         return _openai_error_response(
             http_code, err_msg, err_type="server_error", code=status)
-    tk = (result or {}).get("tokens") or {}
+    tk = ((result or {}).get("budget") or {}).get("tokens") or (result or {}).get("tokens") or {}
     ptok = int(tk.get("prompt") or 0)
     ctok = int(tk.get("completion") or 0)
     return {
@@ -267,6 +267,13 @@ def register(app, s) -> None:
             user_msg, history, extra_sys = _split_openai_messages(msgs)
             model_name = str(body.get("model") or "jaynet").strip() or "jaynet"
             target = _resolve_v1_target(model_name, _owner(request), runtime)
+            if target["extra_ro"].get("chat_mode"):
+                from runtime.chat_mode import live_chat_preset
+                chat = await live_chat_preset(runtime.config)
+                if not chat or not chat.get("target"):
+                    return _openai_error_response(409, "No loaded local chat model",
+                                                  err_type="invalid_request_error", code="model_unavailable")
+                target["model_override"] = chat["target"]
         except _OpenAIError as exc:
             return _openai_error_response(
                 exc.status_code, exc.message, err_type=exc.err_type, code=exc.code)

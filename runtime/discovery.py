@@ -247,7 +247,7 @@ class Discovery:
                      "Give each worker a distinct task and limit its tools to the web reads it needs.")
         if rs.wrap_up:
             hint += " Tools are closed. Answer now."
-        if self.last_action != action:
+        if self.last_action != action or rs.wrap_up:
             rs.messages.append({"role": "system", "content": f"Research {_PHASES[self.stage]}. {hint}"})
             self.last_action = action
             self.pivots += int(action == "pivot")

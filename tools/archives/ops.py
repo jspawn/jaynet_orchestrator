@@ -266,6 +266,11 @@ class ArchivesCreate(Tool):
         total = 0
         for s in srcs:
             for fp, arc in _iter(s):
+                if out.exists() and fp.samefile(out):
+                    if s.is_dir():
+                        continue
+                    return ToolResult(status="error", result=None, tool_name=self.name,
+                                      error="archive output cannot also be an input")
                 sz = fp.stat().st_size
                 if sz > max_file:
                     return ToolResult(status="error", result=None, tool_name=self.name,

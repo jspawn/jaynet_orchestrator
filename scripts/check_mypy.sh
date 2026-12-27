@@ -44,7 +44,12 @@ if ! command -v "$MYPY" >/dev/null 2>&1; then
     exit 1
 fi
 
-raw="$("$MYPY" --explicit-package-bases $SCOPE 2>&1)"
+rc=0
+raw="$("$MYPY" --explicit-package-bases $SCOPE 2>&1)" || rc=$?
+if (( rc > 1 )) || { (( rc == 1 )) && [[ "$raw" != *": error:"* ]]; }; then
+    printf '%s\n' "$raw" >&2
+    exit "$rc"
+fi
 summary="$(printf '%s\n' "$raw" | grep -E '^Found [0-9]+ error' || true)"
 # import-not-found/import-untyped are environment noise, not code signals:
 # the CI install set (requirements.lock) deliberately lacks the optional

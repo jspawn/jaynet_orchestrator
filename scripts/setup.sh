@@ -249,7 +249,7 @@ cp "$SCRIPT_DIR"/systemd/{jaynet-web,litellm-proxy,jaynet-backup}.service \
 # The unit templates ship /srv/orchestrator paths; fix them when cloned elsewhere
 # (ExecStart/WorkingDirectory can't read env vars, so the paths must be literal).
 if [[ "$SCRIPT_DIR" != "$DEFAULT_ORCH_HOME" ]]; then
-    sed -i "s|$(sed_esc "$DEFAULT_ORCH_HOME")|$(sed_esc "$SCRIPT_DIR")|g" "$HOME"/.config/systemd/user/*.service
+    sed -i "s|$(sed_esc "$DEFAULT_ORCH_HOME")|$(sed_esc "$SCRIPT_DIR")|g" "$HOME"/.config/systemd/user/{jaynet-web,litellm-proxy,jaynet-backup}.service
     log "Adjusted unit WorkingDirectory/ExecStart paths to $SCRIPT_DIR"
 fi
 systemctl --user daemon-reload

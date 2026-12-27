@@ -91,7 +91,7 @@ async def test_admin_preset_order_exact_set_and_runtime_layer(web_app, web_clien
         assert r.status_code == 200, r.text
         assert [p["name"] for p in r.json()["presets"]] == ordered
         assert list(app.state.runtime.config["models"]["presets"]) == ordered
-        assert "proxy" not in r.json()
+        assert r.json()["proxy"]
 
         for names in (ordered[:-1], ordered + ["ghost"], ordered[:-1] + [ordered[0]]):
             assert (await c.put("/api/admin/preset-order",

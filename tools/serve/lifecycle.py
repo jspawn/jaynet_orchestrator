@@ -89,7 +89,7 @@ class ServeStart(Tool):
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Short handle for this server (e.g. 'fast-llm', 'embedder')."},
-            "preset": {"type": "string", "description": "Preset name passed to the serve dispatcher."},
+            "preset": {"type": "string", "description": "Preset name or materialized configuration path passed to the serve dispatcher."},
             "command": {"type": "string", "description": "Explicit launch command (advanced; overrides preset)."},
             "kind": {"type": "string", "enum": ["llm", "embedding", "rerank"], "description": "Server role. Default llm."},
             "gpu": {"type": "string", "description": "HIP_VISIBLE_DEVICES value. Default '1'."},
@@ -119,9 +119,11 @@ class ServeStart(Tool):
 
         # Remote presets are served by another LAN box — nothing to launch here.
         preset_arg = args.get("preset")
+        presets = (ctx.config.get("models") or {}).get("presets") or {}
+        from runtime.preset_store import catalog_preset
+        preset_name = catalog_preset(ctx.config, preset_arg)
         if preset_arg:
-            cp = ((ctx.config.get("models") or {}).get("presets") or {}).get(
-                str(preset_arg))
+            cp = presets.get(preset_name)
             if cp and (cp.get("remote_host") or "").strip():
                 return ToolResult(
                     status="error", result=None,
@@ -198,7 +200,7 @@ class ServeStart(Tool):
         try:
             from runtime.preset_store import PresetStore, db_path_for
             _p = ((ctx.config.get("models") or {}).get("presets") or {}).get(
-                str(preset_arg or ""))
+                str(preset_name or ""))
             if _p:
                 _, device_env = PresetStore(db_path_for(ctx.config)).binary_for(_p)
                 device_env = device_env or "HIP_VISIBLE_DEVICES"
@@ -215,7 +217,7 @@ class ServeStart(Tool):
             env_setup=cfg.get("env_setup"), env_extra=launch_env,
             device_env=device_env)
 
-        entry = {"name": name, "kind": kind, "model": args.get("preset") or "custom",
+        entry = {"name": name, "kind": kind, "model": preset_name or "custom",
                  "served_model_id": None, "gpu": launch["gpus"], "port": port,
                  "host": host, "base_url": base_url, "pid": launch["pid"],
                  "pid_start": launch.get("pid_start"),

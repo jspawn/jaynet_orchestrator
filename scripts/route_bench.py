@@ -47,7 +47,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS_DIR = ROOT / "evals"
-CUSTOM_DIR = Path("/srv/data/custom/evals")
+CUSTOM_DIR = Path(os.getenv("JAYNET_DATA") or os.getenv("ORCH_DATA") or Path.home() / "jaynet-data") / "custom/evals"
 
 GENERAL = "general"
 

@@ -284,7 +284,9 @@ class WebRequest(Tool):
                 # payload are invisible to the loop's failure tracking, and
                 # the model re-issues the identical call forever (live:
                 # gaia-46719c30, five identical Semantic Scholar 429s).
+                original_method, original_kwargs = method, kwargs.copy()
                 for attempt in range(2):
+                    method, kwargs = original_method, original_kwargs.copy()
                     url, headers = orig_url, dict(base_headers)
                     kwargs["headers"] = headers
                     # Manual redirect following: re-check every hop against the

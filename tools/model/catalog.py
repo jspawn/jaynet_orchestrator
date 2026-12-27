@@ -28,7 +28,7 @@ import os
 import time
 
 from runtime import serving as S
-from runtime.preset_store import internal_preset_alias, route_target
+from runtime.preset_store import catalog_preset, internal_preset_alias, route_target
 from runtime.tool_base import Tool, ToolContext, ToolResult
 from tools.serve.lifecycle import S_slug, ServeStart, _cfg, _state_dir
 
@@ -998,7 +998,7 @@ async def plan_eviction(ctx: ToolContext, p: dict,
         if hit and s.get("name") not in seen_serves:
             seen_serves.add(s.get("name"))
             records.append({"kind": "serve", "name": s.get("name"),
-                            "preset": s.get("model"), "gpu": s.get("gpu"),
+                            "preset": catalog_preset(ctx.config, s.get("model")), "gpu": s.get("gpu"),
                             "port": s.get("port"),
                             "alias": s.get("litellm_alias")})
 

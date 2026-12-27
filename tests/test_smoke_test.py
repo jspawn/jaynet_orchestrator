@@ -117,8 +117,9 @@ async def test_test_in_project_reaches_loop(web_app, web_client, record_run,
     app = web_app()
     seen = record_run(app)
     async with web_client(app) as c:
+        pid = (await c.post("/api/projects", json={"name":"Audit project"})).json()["id"]
         r = await c.post("/api/chat", json={"message": "test",
-                                            "project_id": "no-such-project"})
+                                            "project_id": pid})
         assert r.status_code == 200
         for _ in range(100):
             if seen:

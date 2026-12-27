@@ -43,7 +43,7 @@ def resolve(cfg, bcfg, args):
 async def _command(binary, env, verb, *args):
     proc = await asyncio.create_subprocess_exec(
         binary, "browser", verb, "--session", "page", *args,
-        env=env, cwd=env["HOME"], stdin=asyncio.subprocess.DEVNULL,
+        env=env, cwd=env["HOME"], start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
         data = bytearray()
@@ -55,10 +55,12 @@ async def _command(binary, env, verb, *args):
             raise RuntimeError(f"JayNet Browser {verb} failed")
         return data.decode("utf-8", errors="replace")
     finally:
-        if proc.returncode is None:
+        if proc.returncode is None or not proc.stdout.at_eof():
+            import signal
             with suppress(ProcessLookupError):
-                proc.kill()
-            await proc.communicate()
+                os.killpg(proc.pid, signal.SIGKILL)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(proc.communicate(), 5)
 
 
 async def snapshot(binary, bcfg, url, timeout_ms, selector, wait_ms, *, screenshot=False, full=False):

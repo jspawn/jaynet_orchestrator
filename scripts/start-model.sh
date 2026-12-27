@@ -215,7 +215,7 @@ if [[ "$_LAUNCH_TYPE" == "vllm" || "$_LAUNCH_TYPE" == "radiance" || "$_LAUNCH_TY
         --conf "$_PRESET_FILE" --type "$_LAUNCH_TYPE" \
         --binary "$LLAMA_BIN" --device-env "$_DEVICE_ENV" \
         --host "$HOST" --port "$PORT" --gpu "$_GPU" --alias "$_ALIAS" \
-        "${_DRY[@]}"
+        --parallel "$_CLI_PARALLEL" "${_DRY[@]}"
 fi
 
 # -- Validate model --------------------------------------------------------------
@@ -331,7 +331,8 @@ _SPLIT_MULTI=""
 if [[ "$GPU_LAYERS" != "0" ]] && { [[ -n "$_GPU" && "$_GPU" == *,* ]] || { [[ -z "$_GPU" ]] && [[ "$MODE" != "name" ]]; }; }; then
     _SPLIT_MULTI="$SPLIT_MODE"
     if [[ "$_SPLIT_MULTI" == "none" ]]; then
-        if "$LLAMA_BIN" --help 2>&1 | grep -q "split-mode.*tensor"; then
+        _LLAMA_HELP="$("$LLAMA_BIN" --help 2>&1 || true)"
+        if grep -q "split-mode.*tensor" <<< "$_LLAMA_HELP"; then
             _SPLIT_MULTI="tensor"
         else
             _SPLIT_MULTI="layer"
@@ -380,7 +381,8 @@ ALIAS_FLAGS=(--alias "$_ALIAS")
 # — probe the binary's help once at launch.
 MMAP_FLAGS=()
 if [[ "$MMAP" == "off" ]]; then
-    if "$LLAMA_BIN" --help 2>&1 | grep -q -- "--load-mode"; then
+    _LLAMA_HELP="${_LLAMA_HELP:-$("$LLAMA_BIN" --help 2>&1 || true)}"
+    if grep -q -- "--load-mode" <<< "$_LLAMA_HELP"; then
         MMAP_FLAGS=(--load-mode none)
     else
         MMAP_FLAGS=(--no-mmap)
@@ -440,7 +442,11 @@ cleanup() {
         # Grace first: SIGTERM lets llama.cpp release VRAM cleanly; SIGKILL only
         # via a 5s background watchdog, cancelled if the server exits in time.
         kill -TERM "$LLAMA_PID" 2>/dev/null || true
-        ( sleep 5; kill -KILL "$LLAMA_PID" 2>/dev/null ) &
+        ( for ((i=0; i<50; i++)); do
+              kill -0 "$LLAMA_PID" 2>/dev/null || exit 0
+              sleep 0.1
+          done
+          kill -KILL "$LLAMA_PID" 2>/dev/null || true ) &
         local _wd=$!
         wait "$LLAMA_PID" 2>/dev/null || true
         kill "$_wd" 2>/dev/null || true; wait "$_wd" 2>/dev/null || true

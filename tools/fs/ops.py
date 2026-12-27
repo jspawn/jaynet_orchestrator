@@ -639,6 +639,8 @@ class FsEdit(Tool):
             p = _resolve(ctx, args["path"], write=True)
         except (PermissionError, FileNotFoundError) as e:
             return ToolResult(status="error", result=None, error=str(e))
+        if p.is_dir():
+            return ToolResult(status="error", result=None, tool_name=self.name, error="Path is a directory")
         text = p.read_text(encoding="utf-8", errors="replace")
         old, new = args["old_str"], args["new_str"]
         note = None

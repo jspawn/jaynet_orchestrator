@@ -168,6 +168,11 @@ def _claim_status(status, detail):
     return status
 
 
+def _final_candidate(answer):
+    lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
+    return _candidate(lines[-1].strip("* ")) if lines else ""
+
+
 def _candidate(value):
     # Collapse dated display qualifiers while retaining disambiguators like (UK).
     return _name(re.sub(r"\s+\([^()]*\b(?:19|20)\d{2}\b[^()]*\)\s*$", "", value))
@@ -352,7 +357,9 @@ class ResearchNotes:
         self.worker = False
         self.web_read = False
         self.disputed: set[str] = set()
+        self.tool_first_nudged = False
         self.reviewed: set[str] = set()
+        self.conflict_reviews: set[str] = set()
 
     def start(self, rs, depth, *, swarm=False):
         self.can_read = any(schema["function"]["name"] in {"web.fetch", "web.request"}
@@ -375,10 +382,7 @@ class ResearchNotes:
             return "No successful web lookup. Use an available web tool before reporting findings."
         if self.worker:
             return _BAD_REPORT if invalid_report(answer) else ""
-        lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
-        if not lines:
-            return ""
-        candidate = _candidate(lines[-1].strip("* "))
+        candidate = _final_candidate(answer)
         if candidate.startswith(("unable to determine", "unknown", "insufficient evidence",
                                  "uncertain", "unverified", "cannot determine", "unable to identify")):
             if retry and self.can_read and (self.unread.pending or (
@@ -391,7 +395,7 @@ class ResearchNotes:
         rows = self.evidence.rows.get(candidate, [])
         if _acknowledged_conflict(answer, candidate):
             self.disputed.add(candidate)
-        elif self.reviewed and any(
+        elif candidate in self.conflict_reviews and any(
                 src.url in answer and f" {candidate} " in f" {_name(src.excerpt)} "
                 for src in self.sources.values()):
             # An independently retrieved page can outweigh a worker's assessment.
@@ -403,12 +407,20 @@ class ResearchNotes:
         return ""
 
     def retry(self, rs, answer):
-        issue = self.issue(answer, retry=True)
-        if self.tool_first and not (self.web_read or self.attempted_read or self.leads or self.partial):
-            issue = "Start with a web lookup for one distinctive clue before drawing a conclusion."
-        if not answer.strip() or not issue or self.reviewed or rs.wrap_up:
+        if not answer.strip() or rs.wrap_up:
             return ""
-        self.reviewed.add(issue)
+        if self.tool_first and not (self.web_read or self.attempted_read or self.leads or self.partial):
+            if self.tool_first_nudged:
+                return ""
+            self.tool_first_nudged = True
+            issue = "Start with a web lookup for one distinctive clue before drawing a conclusion."
+        else:
+            issue = self.issue(answer, retry=True)
+            if not issue or issue in self.reviewed:
+                return ""
+            self.reviewed.add(issue)
+            if issue.startswith("This choice has an explicit conflicting clue"):
+                self.conflict_reviews.add(_final_candidate(answer))
         rs.think_off_next = True
         return issue
 

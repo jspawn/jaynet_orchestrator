@@ -90,7 +90,7 @@ def _set_preset_order(store, names) -> None:
         raise HTTPException(400, str(e)) from e
 
 
-def _register_preset_order_route(app, store, runtime, payload) -> None:
+def _register_preset_order_route(app, store, runtime, payload, rerender) -> None:
     from runtime import preset_store as ps
 
     @app.put("/api/admin/preset-order")
@@ -98,7 +98,9 @@ def _register_preset_order_route(app, store, runtime, payload) -> None:
         body = await request.json()
         _set_preset_order(store(), body.get("names"))
         ps.load_into_config(runtime.config)
-        return await asyncio.to_thread(payload)
+        out = await asyncio.to_thread(payload)
+        out["proxy"] = await rerender()
+        return out
 
 
 # One measurement at a time, box-wide (model.measure hibernates EVERY model).
@@ -673,7 +675,9 @@ def register(app, s):
             raise HTTPException(409, str(e))
         _BIN_HELP_CACHE.clear()   # paths may have changed — drop stale --help
         ps.load_into_config(runtime.config)
-        return await asyncio.to_thread(_presets_payload)
+        out = await asyncio.to_thread(_presets_payload)
+        out["proxy"] = await _rerender_local_aliases()
+        return out
 
     # ---- admin: cloud models (DB-backed; runtime/cloud_store) ----
     import os as _os
@@ -763,7 +767,7 @@ def register(app, s):
     async def admin_presets_get():
         return await asyncio.to_thread(_presets_payload)
 
-    _register_preset_order_route(app, _store, runtime, _presets_payload)
+    _register_preset_order_route(app, _store, runtime, _presets_payload, _rerender_local_aliases)
 
     @app.post("/api/admin/presets")
     async def admin_presets_create(request: Request):

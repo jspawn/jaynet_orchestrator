@@ -350,6 +350,15 @@ def resolve_slot(config: dict, name: str) -> dict:
     return presets.get(slots.get(name, name)) or {}
 
 
+def catalog_preset(config: dict, identifier):
+    """Normalize older serve records containing a materialized config path."""
+    presets = (config.get("models") or {}).get("presets") or {}
+    if not identifier or identifier in presets:
+        return identifier
+    return next((name for name, row in presets.items() if isinstance(row, dict)
+                 and row.get("preset") == identifier), identifier)
+
+
 def slot_preset_name(config: dict, name: str) -> str:
     """Name of the preset currently serving slot `name` ("" when unset).
     Unlike resolve_slot this is the identity of what's loaded — eval rows
@@ -822,9 +831,11 @@ class PresetStore:
         try:
             b = (r["binary"] or "").strip()
             if b:
-                btype = str(((binaries if binaries is not None
-                              else self.get_binaries()).get(b) or {}).get("type")
-                            or "")
+                build = (binaries if binaries is not None else self.get_binaries()).get(b) or {}
+                btype = str(build.get("type") or "")
+                device = build.get("device_env")
+                if device and device != DEFAULT_DEVICE_ENV:
+                    lines.append(f"DEVICE_ENV={device}")
         except Exception:
             btype = ""
         if btype and btype != "llama":

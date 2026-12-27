@@ -483,12 +483,8 @@ def write_rendered(config: dict, out: str | None = None) -> str:
     text = render(config)
     p = Path(out)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    # Owner-only like the rest of the data dir (readiness audit DB-7: the
-    # rendered proxy config was the one 0644 file in a 0600 world).
-    os.chmod(tmp, 0o600)
-    tmp.replace(p)
+    from runtime.user_library import atomic_write_text
+    atomic_write_text(p, text)
     return str(p)
 
 

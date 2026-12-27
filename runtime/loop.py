@@ -1502,6 +1502,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                                        history_hint=_history_hint(
                                            run_config, history) or None,
                                        mode=tool_mode)
+        rs.selector_diag = getattr(self.selector, "_diag", None)
         # Brain-only: under tools.code.brain_mode=verify with a coding
         # specialist present, swap code.run/execute/patch for code.check —
         # implementation routes through specialist.delegate mechanically. The same
@@ -1564,7 +1565,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # distinguish tools never called from tools absent from the run.
             "available": [s["function"]["name"] for s in rs.tools_schema],
             "count": len(rs.tools_schema),
-            "diag": getattr(self.selector, "_diag", None),
+            "diag": rs.selector_diag,
         })
 
         # Message assembly runs after tool selection so fixed/restricted
@@ -2865,7 +2866,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # prefill + first-token latency. Only downgrades think=True → False;
         # an explicit think=False upstream (voice, UI toggle) is already off.
         if think and ((run_config or self.config).get("orchestrator") or {}).get("adaptive_thinking"):
-            if (getattr(self.selector, "_diag", None) or {}).get("trivial"):
+            if (rs.selector_diag or {}).get("trivial"):
                 think = False
                 await emit("progress", 0, {"label": "thinking: off (trivial request)",
                                            "type": "thinking"})
@@ -3759,6 +3760,8 @@ def _can_run_parallel(eff_parallel: object, pending: list[dict],
         return False
     for p in pending:
         name = p.get("name")
+        if name == "llm.call" and (not isinstance(p.get("args"), dict) or p["args"].get("images")):
+            return False
         if name in _GPU_EXCLUSIVE_TOOLS:
             return False
         if registry is not None and name:

@@ -43,7 +43,7 @@ class ManagedProcess:
     restart_delay: float = 5.0
     start_delay: float = 0.0      # delay before first launch (stagger GPU loads)
     max_restarts: int = 20
-    kill_signal: int = signal.SIGKILL
+    kill_signal: int = signal.SIGTERM
     max_log_lines: int = 2000
 
     # Runtime state
@@ -66,7 +66,7 @@ class ProcessManager:
             restart: bool = True,
             restart_delay: float = 5.0,
             start_delay: float = 0.0,
-            kill_signal: int = signal.SIGKILL,
+            kill_signal: int = signal.SIGTERM,
             max_log_lines: int = 2000) -> None:
         existing = self._procs.get(name)
         if existing and ((existing.proc and existing.proc.returncode is None)

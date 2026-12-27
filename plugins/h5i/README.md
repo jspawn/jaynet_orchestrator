@@ -1,6 +1,6 @@
 # Interactive browser sessions
 
-Enable **h5i** in Admin → Harness → Plugins. Set `JAYNET_BROWSER_BIN` to
+Enable **h5i** in Admin → Studio → Plugins. Set `JAYNET_BROWSER_BIN` to
 the absolute path of [JayNet Browser](https://github.com/jspawn/jaynet_browser)
 in the service environment. Install Chromium and `agent-browser` and restart
 JayNet after changing the environment. This selects the browser-only backend
@@ -23,8 +23,9 @@ for `browser.browse` even if `plugins.h5i.binary` points to legacy H5i.
   named sessions yourself. The browser expires sessions after five minutes.
 - The target origin is automatically granted. The operator's `allow` list
   limits additional grants. Loopback is disabled in this backend.
-- Treat page content as untrusted. Results remain private. Closing drops
-  captured message bodies. Request logs and snapshots can persist locally.
+- Treat page content as untrusted. Results remain private. The proxy logs
+  request metadata only and does not store HTTP message bodies; session
+  records, action logs, and snapshots can persist locally.
 
 The browser-only backend omits legacy extraction scripts and H5i extensions.
 Use `web.fetch` for plain pages and `browser.pdf` for PDFs.

@@ -255,6 +255,10 @@ async def test_model_switcher_and_openai_v1_api(env_app, monkeypatch):
         assert body["object"] == "chat.completion"
         assert body["choices"][0]["message"]["role"] == "assistant"
 
+        # A chat request may not silently use the orchestrator model.
+        async def live_chat(config):
+            return {"target": "local-chat"}
+        monkeypatch.setattr("runtime.chat_mode.live_chat_preset", live_chat)
         # Streaming SSE completion
         st = await raw.post("/v1/chat/completions", headers=hdrs, json={
             "model": "jaynet-chat",

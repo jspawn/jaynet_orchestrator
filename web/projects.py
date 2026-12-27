@@ -44,7 +44,31 @@ def owner_dir(projects_dir: str | Path, owner: str | None) -> Path:
 
 
 def _proj_dir(projects_dir, owner, pid) -> Path:
-    return owner_dir(projects_dir, owner) / pid
+    if not valid_project_id(pid) or (owner and (Path(owner).name != owner or owner in (".", ".."))):
+        raise ValueError("Invalid project id")
+    base = owner_dir(projects_dir, owner)
+    root = base / pid
+    if (base.resolve().parent != Path(projects_dir).resolve() or base.is_symlink()
+            or root.resolve().parent != base.resolve() or root.is_symlink()
+            or (root / "files").is_symlink() or (root / "project.json").is_symlink()):
+        raise ValueError("Unsafe project path")
+    return root
+
+
+def valid_project_id(pid) -> bool:
+    return isinstance(pid, str) and 0 < len(pid) <= 128 and all(
+        c.isalnum() or c in "-_" for c in pid)
+
+
+def require_project(projects_dir, owner, pid):
+    from fastapi import HTTPException
+    if pid:
+        try:
+            root = files_root(projects_dir, owner, pid)
+        except (ValueError, OSError, RuntimeError):
+            root = None
+        if root is None or not root.is_dir():
+            raise HTTPException(404, "Project not found")
 
 
 def files_root(projects_dir, owner, pid) -> Path | None:

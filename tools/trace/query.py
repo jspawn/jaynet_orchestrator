@@ -120,12 +120,6 @@ class TraceQuery(Tool):
         if not Path(path).expanduser().exists():
             return ToolResult(status="ok", result={"note": "no trace DB yet (no runs recorded)"},
                               tool_name=self.name)
-        try:
-            conn = _connect_ro(path)
-        except sqlite3.Error as e:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"cannot open trace DB read-only: {e}")
-
         view = args.get("view", "runs")
         limit, limit_err = _bounded_int(args, "limit", 20, 1, 100)
         if limit_err is not None or limit is None:
@@ -136,6 +130,12 @@ class TraceQuery(Tool):
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=clip_err)
         all_owners = bool(args.get("all_owners"))
+        try:
+            conn = _connect_ro(path)
+        except sqlite3.Error as e:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=f"cannot open trace DB read-only: {e}")
+
         try:
             if view == "runs":
                 frag, params = runs_clause(ctx, all_owners)

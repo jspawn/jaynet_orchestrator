@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 
 from runtime.proc import spawn_background
@@ -31,7 +30,10 @@ def _sched_work_root(entry: dict, owner: str | None, chat_id: str | None,
                      projects_dir, scratch_root) -> tuple:
     pid = entry.get("project_id")
     if pid and owner and projects_dir is not None:
-        wr = PJ.files_root(projects_dir, owner, os.path.basename(str(pid)))
+        try:
+            wr = PJ.files_root(projects_dir, owner, pid)
+        except (ValueError, RuntimeError, OSError):
+            wr = None
         if wr is not None:
             return wr, ""
         return scratch_root(owner, chat_id), "project missing, used scratch — "
@@ -42,7 +44,7 @@ def _run_outcome(out) -> tuple[str, str, int | None]:
     if not isinstance(out, dict):
         return "error", "", None
     return ((out.get("status") or "error"), str(out.get("answer", "")),
-            out.get("total_tokens"))
+            ((out.get("budget") or {}).get("tokens") or {}).get("total", out.get("total_tokens")))
 
 
 class _ScheduleConfirm:
@@ -75,9 +77,9 @@ def _is_admin_planted(entry: dict) -> bool:
 def _tighter_budget(key: str, cur, new):
     if cur is None or new is None:
         return new if cur is None else cur
-    if key == "max_wall_clock_s" and cur == 0:
+    if cur == 0:
         return new
-    if key == "max_wall_clock_s" and new == 0:
+    if new == 0:
         return cur
     return min(cur, new)
 
@@ -223,6 +225,8 @@ class ScheduledRunner:
             return
         auto_approved = (entry.get("auto_approve_tools") or []
                          if self.config.get("auto_confirm", True) and is_admin else [])
+        pid = entry.get("project_id") if owner and self.projects_dir and not fire_note else None
+        meta = PJ.read_meta(self.projects_dir, owner, pid) if pid else None
         task = asyncio.create_task(self.runtime.run(
             "This is a SCHEDULED run the user set up earlier. Do what the task "
             "says, then give a short, direct report — it lands in the user's "
@@ -230,7 +234,8 @@ class ScheduledRunner:
             run_id=run_id, on_event=on_event, owner=owner,
             is_admin=is_admin,
             work_root=str(wr) if wr else None,
-            scratch_key=run_id,
+            scratch_key=run_id, project_id=pid,
+            run_overrides={"project_instructions": (meta or {}).get("instructions", "")},
             # Never bypass the provider wholesale: it approves only the tools
             # named on this schedule; legacy/empty lists deny every gated call.
             auto_confirm=False,

@@ -251,7 +251,22 @@ async def _restore_vision_evicted(ctx: ToolContext, evicted: list[dict],
     return notes, failed
 
 
-async def _call_local_vision_on_demand(
+def _vision_lock():
+    # One transaction per event loop, including restoration after the call.
+    loop = asyncio.get_running_loop()
+    lock = getattr(loop, "_jaynet_vision_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        setattr(loop, "_jaynet_vision_lock", lock)
+    return lock
+
+
+async def _call_local_vision_on_demand(*args, **kwargs):
+    async with _vision_lock():
+        return await _vision_transaction(*args, **kwargs)
+
+
+async def _vision_transaction(
     task: str, payload: str | None, system: str | None, want_json: bool,
     think: bool | None, ctx: ToolContext, images: list[str],
     *, strength: str | None = None,

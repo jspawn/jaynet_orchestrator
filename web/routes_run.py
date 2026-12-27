@@ -340,6 +340,111 @@ def _maybe_quick_reply(quick_reply, req: ChatRequest, u: dict) -> str | None:
     return quick_reply.match(req.message, u.get("username", ""))
 
 
+def _requires_goal_admin(goal, user):
+    return goal.get("check") and not user.get("is_admin")
+
+
+def _evaluate_goal(username, owner, u, command, project_id, runtime, users, chats, _goal_kick):
+    import time as _t
+    if username == "_token":
+        answer = "goals are user-bound — log in to use /goal."
+    else:
+        gcfg = goals_mod.config(runtime)
+        parsed = goals_mod.parse(command)
+        act = parsed["action"]
+        goal = users.get_goal(username)
+        if act == "error":
+            answer = "**error** — " + parsed["error"]
+        elif act == "status":
+            answer = goals_mod.format_status(goal, gcfg["max_turns"])
+        elif act == "stop":
+            had = bool(goal.get("objective"))
+            users.set_goal(username, None)
+            answer = "goal stopped and cleared." if had else "no goal was set."
+        elif act == "pause":
+            if goal.get("status") == "active":
+                goal["status"] = "paused"
+                users.set_goal(username, goal)
+                answer = "goal paused — `/goal resume` continues."
+            else:
+                answer = "no active goal to pause."
+        elif act == "resume":
+            if _requires_goal_admin(goal, u):
+                raise HTTPException(403, "goal checks require an administrator")
+            if not goal.get("objective"):
+                answer = "no goal to resume — start one with `/goal <objective>`."
+            elif goal.get("status") == "active":
+                answer = "the goal is already running."
+            else:
+                goal["status"] = "active"
+                # A deliberate resume grants one fresh attempt before quiet
+                # no-progress detection can pause the goal again.
+                goal["progress_fingerprint"] = ""
+                goal["quiet_streak"] = 0
+                users.set_goal(username, goal)
+                _goal_kick(username)
+                answer = "goal resumed — the next turn launches now."
+        else:                                       # start
+            if _requires_goal_admin(parsed, u):
+                # `| check:` runs its command via the shell as the service
+                # user (web/goals.py _run_check) — a non-admin check is
+                # arbitrary code execution as that user (audit #1).
+                answer = ("**refused** — deterministic `| check:` commands "
+                          "run as the service user and are admin-only. Set "
+                          "the goal without one; the judge checks the "
+                          "'done when' criterion instead.")
+                return answer
+            goal = {"objective": parsed["objective"],
+                    "criterion": parsed["criterion"], "status": "active",
+                    "turn": 0, "tokens_total": 0,
+                    "started_at": _t.strftime("%Y-%m-%dT%H:%M:%S"), "log": []}
+            if parsed.get("fresh"):
+                goal["fresh"] = True
+            if parsed.get("check"):
+                goal["check"] = parsed["check"]
+            if project_id:
+                goal["project_id"] = project_id
+            users.set_goal(username, goal)
+            if not ((chats.get_current(owner) or {}).get("chat") or {}).get("turns"):
+                # No live chat snapshot: create one so goal turns have
+                # somewhere visible to land on every device.
+                chats.set_current(owner, {
+                    "id": None, "cid": uuid.uuid4().hex,
+                    "title": ("🔄 " if parsed.get("fresh") else "🎯 ")
+                             + parsed["objective"][:60],
+                    "saved": False, "turns": []})
+            _goal_kick(username)
+            where = (f"in project `{project_id}` — every turn works there.\n"
+                     if project_id else "")
+            if parsed.get("fresh"):
+                answer = (f"loop set {where}— iteration 1/{gcfg['max_turns']} "
+                          "launches now.\n"
+                          f"**{parsed['objective']}**\n"
+                          f"done when: {parsed['criterion']}\n"
+                          "Every iteration starts with a FRESH context — "
+                          "STATE.md in the workspace carries the memory "
+                          "between iterations.\n"
+                          "`/goal` shows status · `/goal stop` ends it. Any "
+                          "message you send pauses it; `/goal resume` "
+                          "continues.")
+            else:
+                answer = (f"goal set {where}— turn 1/{gcfg['max_turns']} launches now.\n"
+                          f"**{parsed['objective']}**\n"
+                          f"done when: {parsed['criterion']}\n"
+                          "`/goal` shows status · `/goal stop` ends it. Any "
+                          "message you send pauses it; `/goal resume` continues.")
+    return answer
+
+
+def _goal_outcome(evaluate):
+    try:
+        return evaluate(), "ok"
+    except HTTPException as exc:
+        return str(exc.detail), "error"
+    except Exception:
+        return "Unable to process goal command.", "error"
+
+
 def register(app, s):
     runtime = s.runtime
     bus = s.bus
@@ -1009,103 +1114,12 @@ def register(app, s):
         await emit("run_start", {"message": command})
         await emit("tool_selection", {
             "mode": "slash", "count": 0, "selected": [], "diag": {"via": "goal"}})
-        if username == "_token":
-            answer = "goals are user-bound — log in to use /goal."
-        else:
-            gcfg = goals_mod.config(runtime)
-            parsed = goals_mod.parse(command)
-            act = parsed["action"]
-            goal = users.get_goal(username)
-            if act == "error":
-                answer = "**error** — " + parsed["error"]
-            elif act == "status":
-                answer = goals_mod.format_status(goal, gcfg["max_turns"])
-            elif act == "stop":
-                had = bool(goal.get("objective"))
-                users.set_goal(username, None)
-                answer = "goal stopped and cleared." if had else "no goal was set."
-            elif act == "pause":
-                if goal.get("status") == "active":
-                    goal["status"] = "paused"
-                    users.set_goal(username, goal)
-                    answer = "goal paused — `/goal resume` continues."
-                else:
-                    answer = "no active goal to pause."
-            elif act == "resume":
-                if goal.get("check") and not u.get("is_admin"):
-                    raise HTTPException(403, "goal checks require an administrator")
-                if not goal.get("objective"):
-                    answer = "no goal to resume — start one with `/goal <objective>`."
-                elif goal.get("status") == "active":
-                    answer = "the goal is already running."
-                else:
-                    goal["status"] = "active"
-                    # A deliberate resume grants one fresh attempt before quiet
-                    # no-progress detection can pause the goal again.
-                    goal["progress_fingerprint"] = ""
-                    goal["quiet_streak"] = 0
-                    users.set_goal(username, goal)
-                    _goal_kick(username)
-                    answer = "goal resumed — the next turn launches now."
-            else:                                       # start
-                if parsed.get("check") and not u.get("is_admin"):
-                    # `| check:` runs its command via the shell as the service
-                    # user (web/goals.py _run_check) — a non-admin check is
-                    # arbitrary code execution as that user (audit #1).
-                    answer = ("**refused** — deterministic `| check:` commands "
-                              "run as the service user and are admin-only. Set "
-                              "the goal without one; the judge checks the "
-                              "'done when' criterion instead.")
-                    await emit("model_turn", {"model": "goal", "content": answer,
-                                              "tool_calls": []})
-                    await emit("run_finish", {
-                        "status": "ok", "answer": answer, "iterations": 0,
-                        "cost_usd": 0, "total_tokens": 0,
-                        "latency_ms": int((_t.time() - t0) * 1000)})
-                    return
-                goal = {"objective": parsed["objective"],
-                        "criterion": parsed["criterion"], "status": "active",
-                        "turn": 0, "tokens_total": 0,
-                        "started_at": _t.strftime("%Y-%m-%dT%H:%M:%S"), "log": []}
-                if parsed.get("fresh"):
-                    goal["fresh"] = True
-                if parsed.get("check"):
-                    goal["check"] = parsed["check"]
-                if project_id:
-                    goal["project_id"] = project_id
-                users.set_goal(username, goal)
-                if not ((chats.get_current(owner) or {}).get("chat") or {}).get("turns"):
-                    # No live chat snapshot: create one so goal turns have
-                    # somewhere visible to land on every device.
-                    chats.set_current(owner, {
-                        "id": None, "cid": uuid.uuid4().hex,
-                        "title": ("🔄 " if parsed.get("fresh") else "🎯 ")
-                                 + parsed["objective"][:60],
-                        "saved": False, "turns": []})
-                _goal_kick(username)
-                where = (f"in project `{project_id}` — every turn works there.\n"
-                         if project_id else "")
-                if parsed.get("fresh"):
-                    answer = (f"loop set {where}— iteration 1/{gcfg['max_turns']} "
-                              "launches now.\n"
-                              f"**{parsed['objective']}**\n"
-                              f"done when: {parsed['criterion']}\n"
-                              "Every iteration starts with a FRESH context — "
-                              "STATE.md in the workspace carries the memory "
-                              "between iterations.\n"
-                              "`/goal` shows status · `/goal stop` ends it. Any "
-                              "message you send pauses it; `/goal resume` "
-                              "continues.")
-                else:
-                    answer = (f"goal set {where}— turn 1/{gcfg['max_turns']} launches now.\n"
-                              f"**{parsed['objective']}**\n"
-                              f"done when: {parsed['criterion']}\n"
-                              "`/goal` shows status · `/goal stop` ends it. Any "
-                              "message you send pauses it; `/goal resume` continues.")
+        answer, status = _goal_outcome(lambda: _evaluate_goal(
+            username, owner, u, command, project_id, runtime, users, chats, _goal_kick))
         await emit("model_turn", {"model": "goal", "content": answer,
                                   "tool_calls": []})
         await emit("run_finish", {
-            "status": "ok", "answer": answer, "iterations": 0,
+            "status": status, "answer": answer, "iterations": 0,
             "cost_usd": 0, "total_tokens": 0,
             "latency_ms": int((_t.time() - t0) * 1000)})
 
@@ -1123,6 +1137,7 @@ def register(app, s):
             cloud_gate.chat_scope.reset(token)
 
     async def _chat_with_scope(req: ChatRequest, request: Request):
+        PJ.require_project(projects_dir, _owner(request), req.project_id)
         prewarmer.cancel()
         run_id = uuid.uuid4().hex
         u = _user(request)

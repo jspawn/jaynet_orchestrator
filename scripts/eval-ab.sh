@@ -13,14 +13,14 @@
 # docs/clm-bakeoff.md; set RESTORE_FLAG=true to end with the flag on).
 # Scope is the single agent.state_file flag: the yaml path, arm semantics and
 # the summary title are all hardcoded to it, this is not a generic A/B driver.
-# Results land in $OUT_DIR (default /srv/data/eval-ab/<timestamp>/):
+# Results land in $OUT_DIR (default $JAYNET_DATA/eval-ab/<timestamp>/):
 # <arm>-rep<N>.json per suite plus summary.md at the end.
 set -euo pipefail
 ENV_FILE="${JAYNET_ENV_FILE:-$HOME/.config/jaynet.env}"
 ADMIN="${JAYNET_ADMIN:-http://127.0.0.1:8071}"
-LIVE_YAML="${LIVE_YAML:-/srv/jaynet-orchestrator/config/runtime.yaml}"
+LIVE_YAML="${LIVE_YAML:-${JAYNET_HOME:?set JAYNET_HOME or LIVE_YAML}/config/runtime.yaml}"
 REPS="${REPS:-3}"
-OUT="${OUT_DIR:-/srv/data/eval-ab/$(date +%Y%m%d-%H%M%S)}"
+OUT="${OUT_DIR:-${JAYNET_DATA:?set JAYNET_DATA or OUT_DIR}/eval-ab/$(date +%Y%m%d-%H%M%S)}"
 IDS=("$@")
 if [[ ${#IDS[@]} -eq 0 ]]; then
     # Core: cases where a state file should help. Controls: must stay neutral.

@@ -125,11 +125,6 @@ class TraceMine(Tool):
         top = int(args.get("top", 15))
         since_ts = (time.time() - float(args["since_days"]) * 86400) if args.get("since_days") else None
 
-        try:
-            conn = sqlite3.connect(f"file:{_db_path(ctx)}?mode=ro", uri=True)
-        except Exception as e:
-            return ToolResult(status="error", result=None, tool_name=self.name,
-                              error=f"cannot open trace.db read-only: {e}")
         # Owner scoping (audit S2): default to the caller's runs. An explicit
         # `owner` may only ever NARROW (admin on all_owners, or the ownerless
         # CLI path) — a web caller can never pivot to another user's runs.
@@ -143,6 +138,11 @@ class TraceMine(Tool):
             frag, params = " AND owner = ?", [explicit]
         else:
             frag, params = runs_clause(ctx, all_owners)
+        try:
+            conn = sqlite3.connect(f"file:{_db_path(ctx)}?mode=ro", uri=True)
+        except Exception as e:
+            return ToolResult(status="error", result=None, tool_name=self.name,
+                              error=f"cannot open trace.db read-only: {e}")
         try:
             seqs = _sequences(conn, since_ts, frag, params)
         finally:

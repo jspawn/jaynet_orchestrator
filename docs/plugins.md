@@ -183,14 +183,16 @@ against each other and over time; treat cross-leaderboard comparisons as
 approximate. Compose and test staging skips symlinks and escaping paths, and
 image references are validated.
 
-### h5i — interactive browsing
+### h5i — interactive browsing (JayNet Browser / legacy H5i)
 
-With `JAYNET_BROWSER_BIN` set, the plugin exposes a browser-only
-`browser.browse` tool. Use `read` for automatic Markdown or Chromium extraction, `read` with
-`return_image=true` for visual inspection, or `open`,
-`snapshot`, `navigate` and `close` for a session. Form actions, scrolling,
-waits and screenshots use the same owner-scoped session. The run-end hook
-closes the default session. See the [plugin guide](../plugins/h5i/README.md).
+With `JAYNET_BROWSER_BIN` set to
+[**JayNet Browser**](https://github.com/jspawn/jaynet_browser), the plugin
+exposes a browser-only `browser.browse` tool. Use `read` for automatic Rust
+Markdown or Chromium extraction, `read` with `return_image=true` for visual
+inspection, or `open`, `snapshot`, `navigate` and `close` for a session. Form
+actions, scrolling, waits and screenshots use the same owner-scoped session.
+The run-end hook closes the default session. See the
+[plugin guide](../plugins/h5i/README.md).
 
 #### Legacy H5i 0.5.7 with JAYNET_BROWSER_BIN unset
 

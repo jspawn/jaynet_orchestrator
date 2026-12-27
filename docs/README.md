@@ -68,3 +68,12 @@ own one-line audience header under the title.*
   is history; Part 1 is current design).
 - [handoffs/](../handoffs/) — task-type briefings (web UI, skills, chains,
   tools) with the key paths and verification steps.
+
+## Companion repositories
+
+- [Saber JayNet](https://github.com/jspawn/saber-jaynet) — RDNA4 (`gfx1201`)
+  Rust/HIP inference engine fork launched via `scripts/saber-serve.sh`
+  ([models.md](models.md#backend-typed-presets)).
+- [JayNet Browser](https://github.com/jspawn/jaynet_browser) — standalone local
+  Rust Markdown + isolated Chromium CLI selected via `JAYNET_BROWSER_BIN`
+  ([plugins.md](plugins.md)).

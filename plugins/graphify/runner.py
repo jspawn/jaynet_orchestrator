@@ -57,11 +57,15 @@ def _now() -> str:
 
 
 def graph_root(projects_dir: str | Path, owner: str | None, pid: str) -> Path:
-    return Path(projects_dir) / (owner or "_token") / pid / GRAPH_DIRNAME
+    root = project_dir(projects_dir, owner, pid) / GRAPH_DIRNAME
+    if root.is_symlink():
+        raise ValueError("Invalid graph directory")
+    return root
 
 
 def project_dir(projects_dir: str | Path, owner: str | None, pid: str) -> Path:
-    return Path(projects_dir) / (owner or "_token") / pid
+    from web.projects import _proj_dir
+    return _proj_dir(projects_dir, owner, pid)
 
 
 def read_status(projects_dir: str | Path, owner: str | None, pid: str) -> dict[str, Any]:

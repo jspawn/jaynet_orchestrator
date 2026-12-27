@@ -650,8 +650,9 @@ async def test_goal_slash_start_with_project(web_app, web_client, monkeypatch):
     app.state.runtime.complete = judge
 
     async with web_client(app) as c:
+        pid = (await c.post("/api/projects", json={"name":"Audit project"})).json()["id"]
         r = await c.post("/api/chat", json={
-            "message": "/goal build the thing", "project_id": "proj1"})
+            "message": "/goal build the thing", "project_id": pid})
         assert r.status_code == 200
         g = {}
         for _ in range(200):
@@ -660,7 +661,7 @@ async def test_goal_slash_start_with_project(web_app, web_client, monkeypatch):
                 break
             await asyncio.sleep(0.05)
         assert g["status"] == "done"
-        assert g["project_id"] == "proj1"               # bound at /goal time
+        assert g["project_id"] == pid               # bound at /goal time
 
 
 @pytest.mark.asyncio

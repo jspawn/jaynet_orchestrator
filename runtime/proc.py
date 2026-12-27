@@ -46,9 +46,9 @@ _OUTPUT_CAP = 8 * 1024 * 1024
 _TRUNCATED_MARK = b"\n[output truncated by proc.run at %d bytes]"
 
 
-async def _read_capped(stream, cap: int) -> bytes:
+async def _read_capped(stream, cap: int, out_buf: bytearray | None = None) -> bytes:
     """Drain a stream fully, keeping only the first `cap` bytes."""
-    buf = bytearray()
+    buf = out_buf if out_buf is not None else bytearray()
     total = 0
     while True:
         chunk = await stream.read(65536)
@@ -105,7 +105,7 @@ async def communicate_capped(
             return b""
         if keep_tail:
             return await _read_capped_tail(stream, cap, buf)
-        return await _read_capped(stream, cap)
+        return await _read_capped(stream, cap, buf)
 
     def _cap_bytes(raw: bytes | None) -> bytes:
         data = raw or b""

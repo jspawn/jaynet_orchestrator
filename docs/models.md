@@ -290,8 +290,9 @@ set with the binary dropdown; nothing is rewritten or lost.
 
 ### Saber on R9700
 
-The unified development checkout is `/srv/saber-jaynet-dev` (branch
-`jaynet-integration`). Every Saber preset sets `SABER_REPO` there; model packs
+The companion inference fork is [**Saber JayNet**](https://github.com/jspawn/saber-jaynet)
+(unified local checkout `/srv/saber-jaynet-dev`, branch `jaynet-integration`).
+Every Saber preset sets `SABER_REPO` there; model packs
 and checkpoints stay under `/srv/models/saber-models` or their documented
 legacy paths. `scripts/saber-serve.sh` raises `ulimit -Sn 65536` (needed by
 multi-shard checkpoints such as Flash-Next's 131-shard pack), dispatches each
@@ -301,8 +302,9 @@ loopback by default.
 
 | Family | `SABER_MODEL` | Unified launcher | Notes |
 |---|---|---|---|
-| Qwen3.8 27B | unset/`27b` | `tools/serve_27b_native.sh` | TP1 and TP2 pack layouts are separate |
-| Qwen4 35B-A3B | `qwen4` | `tools/serve_qwen4_native.sh` | TP2 MXFP4 W4A8 or MACaQ W4A8-iu8 + PLE + native BF16 vision + DFlash2 + `--moe-topk 16 --moe-eq4`, 262K ctx |
+| Qwen3.8 27B / Dense 27B FITQ | unset/`27b` | `tools/serve_27b_native.sh` | TP1 and TP2 pack layouts are separate; set `SABER_DENSE_FITQ=1` (with empty `MTP_MODEL`) for native `gfx1201` target-only dense 27B FITQ checkpoints (e.g. Hemmingway 1.5) |
+| Qwen4 35B-A3B | `qwen4` | `tools/serve_qwen4_native.sh` | Auto-detects upstream native FITQ v1.0.3 / EXL3 (`TP=2` or 1-GPU `TP=1`, 1M ctx, anchored D-Flash 2 `t6`, native vision) or legacy TP2 MACaQ/MXFP4 W4A8 + PLE + DFlash2 (`--moe-topk 16 --moe-eq4`) |
+| NemoChonk-Nano-95B | `nemochonk` | `tools/serve_nemochonk_native.sh` | Native single-process dual-GPU FITQ EP=2/TP=2 (`nemochonk-serve`, 131K ctx, text-only, `MAX_NUM_SEQS=1`) |
 | Flash-Next | `flashnext` | `tools/serve_flashnext_native.sh` | TP2, MACaQ int4 trunk8 pack (`Launch80/Qwen3.8-Flash-Next-MACaQ-SABER`), optional `--fn-loop-adapter` (`T=2` recurrent depth) |
 | Inkling 2 Mini | `inkling` | `tools/serve_inkling_native.sh` | TP2, text-only with reasoning/tool parsers; 256K/one sequence |
 | DaisyRose | `daisyrose` | `tools/serve_daisyrose_native.sh` | TP2 MACaQ W4A8 + DFlash2, 262K context |
@@ -358,15 +360,21 @@ context, and a strict leading-system template (~252–260 tok/s greedy code,
 `brain-occamy-fp8-saber-tp2.conf` (official FP8 routed experts + BF16
 dense/shared packs) remains as a compatibility reference.
 
-Qwen4-35B-A3B has two Saber TP2 presets (`SABER_MODEL=qwen4`), both enabling
-test-time MoE active-expert scaling (`EXTRA_ARGS=--moe-topk 16 --moe-eq4`,
-EMNLP 2026 Eq. 4 token-alpha router normalization) with PLE, native BF16
-vision, and a bundled DFlash2 drafter at 262K context:
-`brain-qwen4-35b-a3b-macaq-saber-tp2.conf` (MACaQ W4A8-iu8 with W8 output
-projections and BF16/W8 `lm_head`, ~2.0–2.4× lower KL than MXFP4) and
-`brain-qwen4-35b-a3b-w4a8-saber-tp2.conf` (MXFP4 W4A8). Looped Flash-Next
-(`specialist-qwen3.8-flashnext-loop-saber-tp2.conf`) passes `--fn-loop-adapter`
-on top of the Flash-Next MACaQ trunk8 pack for `T=2` recurrent-depth execution.
+Qwen4-35B-A3B supports both the preferred upstream native FITQ v1.0.3 +
+anchored D-Flash 2 `t6` presets (`brain-qwen4-35b-a3b-fitq-saber-tp2.conf` and
+1-GPU `brain-qwen4-35b-a3b-fitq-saber-tp1.conf`) and the legacy JayNet TP2
+W4A8 presets (`brain-qwen4-35b-a3b-macaq-saber-tp2.conf` and
+`brain-qwen4-35b-a3b-w4a8-saber-tp2.conf` with `--moe-topk 16 --moe-eq4`).
+NemoChonk-Nano-95B (`SABER_MODEL=nemochonk`, presets
+`brain-nemochonk-nano-95b-fitq-saber-tp2.conf` and
+`specialist-nemochonk-nano-95b-fitq-saber-tp2.conf`) runs native single-process
+EP=2/TP=2 FITQ via `nemochonk-serve` (~26 GiB/card at 131K context). Target-only
+dense 27B FITQ checkpoints (such as `brain-hemmingway-15-fitq-saber-tp2.conf`
+and `specialist-hemmingway-15-fitq-saber-tp2.conf`) opt into the native
+`gfx1201` FITQ GPU decoder via `SABER_DENSE_FITQ=1` with empty `MTP_MODEL`.
+Looped Flash-Next (`specialist-qwen3.8-flashnext-loop-saber-tp2.conf`) passes
+`--fn-loop-adapter` on top of the Flash-Next MACaQ trunk8 pack for `T=2`
+recurrent-depth execution.
 
 Prebuilt, self-contained Apache-2.0 Saber packs for dual-R9700 hosts (target +
 bundled drafter) are published on Hugging Face under

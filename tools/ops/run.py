@@ -15,8 +15,7 @@ Guardrails (defence in depth):
   * bounded wall-clock timeout.
 Guardrails are about what the MODEL can reach unprompted — the default
 allowlist still includes interpreters (python/python3/pytest/uv), so an
-approved `python -c ...` IS arbitrary code with network, and `curl -K <file>`
-loads URLs from a workspace file past the loopback rule. The confirmation
+approved Python can run arbitrary code with network access. The confirmation
 prompt is the real gate: read the command you approve.
 """
 
@@ -52,14 +51,20 @@ _SCHEMALESS_TARGET = re.compile(
 def _arg_host(a: str) -> str | None:
     """Host of a network-target arg, including --url=/--proxy= forms."""
     key, sep, value = a.partition("=")
-    if sep and key in {"--url", "--proxy", "--doh-url"}:
-        a = value
-    if re.match(r"https?://", a, re.I):
-        return urlparse(a).hostname or ""
-    if re.match(r"(?:file|gopher|ftp)://", a, re.I):
-        return urlparse(a).hostname or "unsafe-scheme"
-    if sep and key in {"--resolve", "--connect-to"}:
+    if key in {"--resolve", "--connect-to", "--config", "--proxy", "--doh-url",
+               "--preproxy", "--location", "--location-trusted", "--proxy1.0",
+               "--socks4", "--socks5", "--socks4a", "--socks5-hostname"} or re.match(r"^-[^-]*[KxL]", a):
         return "unsafe-custom-route"
+    if sep and key == "--url":
+        a = value
+    if re.match(r"[a-z][a-z0-9+.-]*://", a, re.I):
+        try:
+            url = urlparse(a)
+            if url.scheme in {"http", "https"} and url.hostname:
+                return url.hostname
+        except ValueError:
+            pass
+        return "unsafe-scheme"
     m = _SCHEMALESS_TARGET.match(a)
     if m:
         return m.group("ip6") or m.group("ip4") or m.group("host")
@@ -68,6 +73,33 @@ def _arg_host(a: str) -> str | None:
 
 def _cfg(ctx: ToolContext) -> dict:
     return (ctx.config.get("tools", {}) or {}).get("ops", {}) or {}
+
+
+def _local_curl(args: list[str]) -> bool:
+    """Accept a small, unambiguous set of explicit local HTTP operations."""
+    values = {"-o", "--output", "-H", "--header", "-X", "--request", "-d",
+              "--data", "--data-raw", "--data-binary", "--json", "-m", "--max-time",
+              "--connect-timeout", "-w", "--write-out", "-u", "--user"}
+    flags = {"--silent", "--show-error", "--fail", "--fail-with-body", "--head",
+             "--include", "--verbose", "--compressed", "--insecure", "--get"}
+    it = iter(args)
+    found = False
+    for arg in it:
+        if arg in values:
+            if next(it, None) is None:
+                return False
+            continue
+        if arg in flags or re.fullmatch(r"-[sSfIivkG]+", arg):
+            continue
+        if arg == "--url":
+            arg = next(it, "")
+        if not re.fullmatch(
+            r"(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])"
+            r"(?::[0-9]+)?(?:[/?#]\S*)?", arg, re.I
+        ):
+            return False
+        found = True
+    return found
 
 
 def _validate(command: str, allow: set[str], loopback_only: bool):
@@ -87,7 +119,12 @@ def _validate(command: str, allow: set[str], loopback_only: bool):
     if argv[0] != prog or prog not in allow:
         return None, (f"'{argv[0]}' is not in the ops.run allowlist "
                       f"({', '.join(sorted(allow))}) — extend tools.ops.allow to permit it")
-    if loopback_only and prog in _NET_PROGS:
+    if loopback_only and prog == "curl":
+        if not _local_curl(argv[1:]):
+            return None, "ops.run requires a loopback HTTP URL and supported curl options"
+        # Disable automatic curlrc loading, proxy environment and URL expansion.
+        argv[1:1] = ["-q", "--noproxy", "*", "--globoff"]
+    elif loopback_only and prog in _NET_PROGS:
         for a in argv[1:]:
             host = _arg_host(a)
             if host is not None and host not in _LOOPBACK:

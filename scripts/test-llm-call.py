@@ -10,7 +10,7 @@ import os
 import sys
 
 sys.path.insert(0, os.environ.get("JAYNET_HOME") or
-                os.environ.get("ORCH_HOME", "/srv/orchestrator"))
+                os.environ.get("ORCH_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from runtime.budget import Budget
 from runtime.tool_base import ToolContext

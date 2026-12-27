@@ -46,9 +46,11 @@ def _file_lock(path: Path) -> threading.Lock:
 def atomic_write_text(path: Path, text: str) -> None:
     """Write UTF-8 text atomically via a unique same-dir temp file + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    import tempfile
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    tmp = Path(name)
     try:
-        with tmp.open("w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())

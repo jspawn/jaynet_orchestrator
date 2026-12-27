@@ -31,6 +31,8 @@ message-id evidence). Those plugins are separate binaries
 (`h5i plugin install --from <path>`); browser.browse stays the driving lane.
 Scope discipline: only ever against targets the user authorized.
 
+Initial URLs always pass the web SSRF checks. allow_loopback only affects
+legacy browser subrequests. JayNet Browser always uses --no-loopback.
 Config (runtime.yaml → plugins.h5i): binary, timeout_s, allow[], allow_loopback,
 model_image_max_pixels. _run_h5i is the subprocess seam — unit tests monkeypatch
 it; the 0.5.2 replacements also have a real-browser smoke test record.

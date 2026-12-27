@@ -274,10 +274,11 @@ fi
 # Point the app at the chosen model port — in quickstart mode there is no
 # LiteLLM proxy, llama-server speaks the OpenAI API straight to the app, and
 # runtime.yaml's orchestrator.litellm_base wins over the env default (:4000).
-if [[ "$MODEL_PORT" != "4000" ]]; then
+if ! grep -Fxq "  litellm_base: http://127.0.0.1:$MODEL_PORT" "$RUNTIME_YAML"; then
     log "Setting orchestrator.litellm_base to port $MODEL_PORT in config/runtime.yaml"
     [[ -f "$RUNTIME_YAML.bak" ]] || cp "$RUNTIME_YAML" "$RUNTIME_YAML.bak"
-    sed -i "s|^  litellm_base: .*|  litellm_base: http://127.0.0.1:$MODEL_PORT|" "$RUNTIME_YAML"
+    sed -i.jaynet-tmp "s|^  litellm_base: .*|  litellm_base: http://127.0.0.1:$MODEL_PORT|" "$RUNTIME_YAML"
+    rm -f "$RUNTIME_YAML.jaynet-tmp"
 fi
 
 # --- 6. start.sh ------------------------------------------------------------------------

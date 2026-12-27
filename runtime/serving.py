@@ -109,9 +109,8 @@ def write_server(state_dir: str | Path, entry: dict) -> None:
     d.mkdir(parents=True, exist_ok=True)
     # Atomic (tmp + replace): a crash mid-write must not strand a running
     # server invisible to the serve layer (audit D2).
-    tmp = d / "server.json.tmp"
-    tmp.write_text(json.dumps(entry, indent=2), encoding="utf-8")
-    tmp.replace(d / "server.json")
+    from runtime.user_library import atomic_write_text
+    atomic_write_text(d / "server.json", json.dumps(entry, indent=2))
 
 
 def delete_server(state_dir: str | Path, name: str) -> None:

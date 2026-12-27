@@ -1,11 +1,9 @@
 """Versioned REST surface /api/v1 (harness lessons §2 stage 2, docs/api.md
 "Protocol v1").
 
-Thin typed wrappers over the unversioned routes — the launcher, the access
-gate, the confirmation/answer providers and the SSE responder are all the
-SAME objects /api/chat & friends use (attached to app state by
-routes_run.register, shared via _sse_run_events), so the two surfaces can
-never drift in behavior. The unversioned paths stay supported aliases;
+The versioned API shares the launcher, access checks, confirmation and
+answer providers, and SSE responder with /api/chat. It rejects unsupported
+modes, skills and slash commands and skips the UI-only fast paths.
 /api/v1 is where the typed contract is guaranteed.
 
 Auth needs nothing new: the middleware already accepts the session cookie OR
@@ -61,6 +59,13 @@ def register(app, s):
                 status_code=422,
                 detail="slash commands are not supported on /api/v1 — use /api/chat")
         u = _user(request)
+        from web import projects as pj
+        from web.routes_run import _chat_mode_overrides
+        if req.skill or req.mode not in ("orch", "chat"):
+            raise HTTPException(422, "Unsupported skill or mode")
+        if req.project_id:
+            pj.require_project(s.projects_dir, s._owner(request), req.project_id)
+        target, overrides = await _chat_mode_overrides(req, runtime, s.chat_mode, req.message)
         # Same message preparation as /api/chat's agent-run path (attachment
         # context, project binding, vision urls) — minus the web-UI-only
         # quick-reply/smoke/skill-nudge fast paths.
@@ -82,7 +87,9 @@ def register(app, s):
                        "sub_budget": req.sub_budget,
                        "architect_threshold": req.architect_threshold,
                        "architect_mode": req.architect_mode},
-                images=images,
+                images=images, temporary=req.temporary, persona=req.persona,
+                model_override=target, run_overrides_extra=overrides,
+                req_disabled_tools=req.disabled_tools,
                 extra_roots=([str(s._owner_dir(request))] if req.attachments else None))
         finally:
             cloud_gate.chat_scope.reset(token)

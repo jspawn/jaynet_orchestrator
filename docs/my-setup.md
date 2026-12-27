@@ -11,10 +11,13 @@ One workstation doing everything:
 - **Hardware:** AMD Ryzen 9 7950X (16C/32T), 64 GB RAM,
   2× AMD Radeon AI PRO R9700 32 GB (RDNA4, ROCm), 2× 1 TB NVMe
   (models and data on separate disks)
-- **Stack:** native **Saber** (Rust/HIP RDNA4 engine with MXFP4/MACaQ W4A8 +
-  MTP/DFlash2 speculative decoding, TP2 across both R9700s), **llama.cpp**
-  self-built (ROCm + CPU, HEAD + local shutdown patches), and **whisper.cpp**
-  (CPU), installed into versioned prefixes under `/srv/jaynet-bin`; LiteLLM
+- **Stack:** native [**Saber JayNet**](https://github.com/jspawn/saber-jaynet)
+  (Rust/HIP RDNA4 engine with native FITQ, EXL3 v2, and MXFP4/MACaQ W4A8 +
+  MTP/DFlash2 speculative decoding, TP2/TP1 on R9700s), **llama.cpp**
+  self-built (ROCm + CPU, HEAD + local shutdown patches), **whisper.cpp**
+  (CPU), and [**JayNet Browser**](https://github.com/jspawn/jaynet_browser)
+  (Rust Markdown + isolated Chromium browsing via `JAYNET_BROWSER_BIN`),
+  installed into versioned prefixes under `/srv/jaynet-bin`; LiteLLM
   proxy + web console as systemd user services; the process manager supervises
   the model servers
 - **Around it:** nginx + Let's Encrypt on a separate host, a SearXNG
@@ -45,11 +48,17 @@ bring in whichever specialist a task needs.
 
 **Saber TP2 (GPUs 0+1):**
 
-- **`brain-qwen4-35b-a3b-macaq-saber-tp2`** & **`brain-qwen4-35b-a3b-w4a8-saber-tp2`** —
-  Qwen4-35B-A3B MACaQ W4A8-iu8 (~214–254 tok/s decode) and MXFP4 W4A8
+- **`brain-qwen4-35b-a3b-fitq-saber-tp2`** *(and 1-GPU `tp1`)* /
+  **`brain-qwen4-35b-a3b-macaq-saber-tp2`** / **`brain-qwen4-35b-a3b-w4a8-saber-tp2`** —
+  Qwen4-35B-A3B native FITQ v1.0.3 + anchored D-Flash 2 `t6` (preferred, up to
+  1M ctx, ~419+ tok/s `b=1`), plus legacy MACaQ W4A8-iu8 and MXFP4 W4A8
   ([`jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Qwen4-35B-A3B-MXFP4-W4A8-SABER))
-  with PLE, native BF16 vision, DFlash2, and test-time `--moe-topk 16 --moe-eq4`
-  (262k ctx, :8090)
+  with PLE, native BF16 vision, and DFlash2 (:8090)
+- **`brain-nemochonk-nano-95b-fitq-saber-tp2`** & **`specialist-nemochonk-nano-95b-fitq-saber-tp2`** —
+  NemoChonk-Nano-95B-A7B-Preview (Mistral 5) native FITQ EP=2/TP=2 via
+  `nemochonk-serve` (131k ctx, ~26 GiB/card)
+- **`brain-hemmingway-15-fitq-saber-tp2`** & **`specialist-hemmingway-15-fitq-saber-tp2`** —
+  Hemmingway 1.5 dense 27B FITQ with native `gfx1201` GPU decoder (`SABER_DENSE_FITQ=1`)
 - **`brain-occamy-w4a8-saber-tp2`** — Occamy 1.0 (Qwen3.6-35B-A3B) MXFP4 W4A8 +
   W4A8-MTP drafter (HIP Graph, 262k ctx, :8090; published on Hugging Face as
   [`jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER`](https://huggingface.co/jaynet-orch/Occamy-1.0-MXFP4-W4A8-SABER))

@@ -787,7 +787,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
         if path == "/api/stt":
             return 25 * 1024 * 1024 + 1024 * 1024  # audio + multipart overhead
         if path in ("/api/upload", "/api/user/rag/index"):
-            return _max_upload
+            return _max_upload + 1024 * 1024
         if path == "/api/admin/restore":
             return _max_restore + 1024 * 1024
         if path in ("/api/admin/studio/import", "/api/admin/presets/import"):

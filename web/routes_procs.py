@@ -23,7 +23,8 @@ def _usage_target(runtime, name: str, status: dict,
         preset = resolve_slot(runtime.config, name)
     elif occupant:
         pid = occupant.get("pid")
-        preset_name = str(occupant.get("model") or "custom")
+        from runtime.preset_store import catalog_preset
+        preset_name = catalog_preset(runtime.config, occupant.get("model") or "custom")
         preset = (((runtime.config.get("models") or {}).get("presets") or {})
                   .get(preset_name) or {})
     else:
@@ -222,7 +223,7 @@ def register(app, s):
             restart=pcfg.get("restart", True),
             restart_delay=pcfg.get("restart_delay", 10),
             start_delay=pcfg.get("start_delay", 0),
-            kill_signal=pcfg.get("kill_signal", 9),
+            kill_signal=pcfg.get("kill_signal", 15),
             max_log_lines=pcfg.get("max_log_lines", 2000),
         )
 

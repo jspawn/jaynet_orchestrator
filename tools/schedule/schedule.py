@@ -53,9 +53,8 @@ class ScheduleAdd(Tool):
         "Schedule a prompt to run later, unattended: one-shot ('run_at': '+30m' "
         "or an ISO datetime) or recurring ('every': '2h', '1d', '1w' …). At fire "
         "time the task runs through the normal agent loop and the result lands "
-        "in your 'Scheduled runs' chat. For admins, gated calls auto-approve "
-        "at fire time (consent is given HERE, now); for other accounts gated "
-        "calls are declined, so schedule only tasks that complete unattended. "
+        "in your 'Scheduled runs' chat. Schedules created here do not grant "
+        "automatic approval for gated tools. Choose tasks that can finish unattended. "
         "The run is still budget-capped."
     )
     private = True

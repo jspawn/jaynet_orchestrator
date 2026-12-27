@@ -5,6 +5,27 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.84.1 — 2026-12-27
+
+- **Project and tool boundaries.** Chat and API runs validate project
+  ownership. Local curl commands accept a limited set of options and
+  loopback destinations. Browser subprocesses run in isolated process groups.
+- **Model routing.** Restore swapped presets by catalog name, serialize
+  vision swaps and refresh proxy aliases when model priorities change.
+  Requests for an unavailable local chat model return HTTP 409.
+- **Research and scheduling.** A first-turn lookup reminder preserves
+  the later evidence review. Scheduled runs retain project instructions
+  and respect the tighter budget.
+- **API and reliability.** Versioned runs honor privacy, persona and
+  tool restrictions. Unsupported skills and modes return HTTP 422.
+  Fix token reporting, goal completion, process cleanup, upload limits,
+  retry handling and launcher configuration.
+- **Documentation.** Update model setup, plugin and deployment guidance.
+- **Open dependency advisory.** The optional charting stack pulls in
+  Pillow 13.0.0. The dependency audit flags CVE-2026-137940 in ImageMath.
+  No fixed version was listed at release time. We found no direct use
+  of the affected operations in JayNet or the installed Matplotlib code.
+
 ## 1.84.0 — 2026-12-27
 
 - **Execution strategies.** Admin → Config lets you set a default level

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
+    skill: str | None = None
     message: str
     model_scope: Literal["local", "all"] = "local"
     share_private: bool = False

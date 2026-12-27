@@ -39,6 +39,7 @@ class RunState:
     # after the current assistant turn's tool messages have been recorded.
     deferred_messages: list[dict] = field(default_factory=list)
     # Frozen tool allowlist for the run (None = all tools).
+    selector_diag: dict | None = None
     allowed: list[str] | None = None
     # Per-run vision: whether THIS run's serving model may receive image_url
     # blocks (tool image payloads, user attachments). Set by run() — the
