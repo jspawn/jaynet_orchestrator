@@ -6,8 +6,15 @@ in the service environment. Install Chromium and `agent-browser` and restart
 JayNet after changing the environment. This selects the browser-only backend
 for `browser.browse` even if `plugins.h5i.binary` points to legacy H5i.
 
-- `read` takes a snapshot in a fresh session and closes it. An existing
-  interactive session remains open.
+- `read` automatically tries static Markdown when the patched Rust renderer
+  is installed beside the browser as `jaynet-renderer` or configured through
+  `JAYNET_RENDERER_BIN`. Supply `offset` and `expect_digest` from the preceding
+  result to continue long Markdown reads. HTTP and policy errors stop the read.
+- An empty page or JavaScript placeholder triggers an isolated Chromium snapshot.
+  Missing optional renderer, extra origin grants and eval integrity contexts
+  use the existing Chromium path directly. A read never changes an interactive
+  session. Use `read` with `return_image=true` for a snapshot plus a screenshot
+  subject to the existing vision and pixel limits. Results report engine and reason.
 - `open` starts a session. Use `snapshot` for element references, then
   `click`, `type`, `submit`, `scroll` or `waitfor`. Use `navigate` to visit
   another page within the original grants.

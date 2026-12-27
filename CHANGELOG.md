@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.83.0 — 2026-12-27
+
+- **Automatic browser reads.** With JayNet Browser v0.3.0 and its optional
+  Rust renderer, `browser.browse` reads static pages as Markdown and switches
+  to Chromium for empty pages and JavaScript placeholders. Use `next_offset`
+  and the digest to continue a long Markdown read.
+- **Visual reads.** Set `return_image=true` to request a Chromium snapshot
+  and screenshot under the existing vision and pixel limits.
+- **Compatibility.** Reads with extra origin grants or active evaluation
+  integrity checks keep the existing Chromium path. Plain web fetches,
+  Playwright evaluation handling and legacy H5i are unchanged.
+- **Known dependency finding.** The optional tools lockfile still pins
+  Pillow 13.0.0. The dependency audit reported CVE-2026-137940 and listed
+  no fixed version.
+
 ## 1.82.0 — 2026-12-27
 
 - **Research swarm budget.** Verified public web swarm workers now get

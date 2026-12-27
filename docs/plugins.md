@@ -186,7 +186,8 @@ image references are validated.
 ### h5i — interactive browsing
 
 With `JAYNET_BROWSER_BIN` set, the plugin exposes a browser-only
-`browser.browse` tool. Use `read` for an independent snapshot or `open`,
+`browser.browse` tool. Use `read` for automatic Markdown or Chromium extraction, `read` with
+`return_image=true` for visual inspection, or `open`,
 `snapshot`, `navigate` and `close` for a session. Form actions, scrolling,
 waits and screenshots use the same owner-scoped session. The run-end hook
 closes the default session. See the [plugin guide](../plugins/h5i/README.md).

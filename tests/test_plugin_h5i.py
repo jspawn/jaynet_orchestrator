@@ -493,3 +493,60 @@ def test_jaynet_cleanup_uses_same_binary_and_scoped_session(monkeypatch):
     assert command == [_NATIVE, "browser", "close", "--session", h5._session({}, ctx)]
     assert "TAVILY_API_KEY" not in kwargs["env"]
     assert "JAYNET_BROWSER_ALLOW_LOOPBACK" not in kwargs["env"]
+
+
+def test_native_auto_markdown_and_continuation(monkeypatch):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    monkeypatch.setenv("JAYNET_RENDERER_BIN", "/opt/bin/reader")
+    fake = _FakeH5i(monkeypatch, out='{"engine":"rust","markdown":"# Answer","next_offset":8}')
+    args = {"action": "read", "url": "https://example.org"}
+    result = _exe(args, {})
+    assert result.result["output"] == "# Answer" and result.result["untrusted"]
+    assert len(fake.calls) == 1
+    cmd = fake.calls[0][1]
+    assert cmd[:2] == ["browser", "read"] and "--no-loopback" in cmd
+    assert cmd[-2:] == ["--", args["url"]]
+    assert _exe({**args, "offset": 8}, {}).status == "error"
+    assert _exe({**args, "offset": 8, "expect_digest": "a"*64}, {}).status == "ok"
+    assert "--expect-digest=" + "a"*64 in fake.calls[-1][1]
+    failed = _FakeH5i(monkeypatch, err="HTTP 403")
+    assert _exe(args, {}).status == "error"
+    assert len(failed.calls) == 1
+
+
+def test_native_auto_shell_and_eval_routing(monkeypatch):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    monkeypatch.setenv("JAYNET_RENDERER_BIN", "/opt/bin/reader")
+    fake = _FakeH5i(monkeypatch, out='{"engine":"chromium","deferred":true,"reason":"script_shell"}')
+    args = {"action": "read", "url": "https://example.org"}
+    assert _exe(args, {}).result["reason"] == "script_shell"
+    assert [cmd[1] for _, cmd, _ in fake.calls] == ["read", "open", "snapshot", "close"]
+    fake.calls.clear()
+    token = h5.eval_integrity.ACTIVE.set(h5.eval_integrity.Integrity("case"))
+    try:
+        assert _exe(args, {}).result["reason"] == "evaluation"
+    finally:
+        h5.eval_integrity.ACTIVE.reset(token)
+    assert [cmd[1] for _, cmd, _ in fake.calls] == ["open", "snapshot", "close"]
+
+
+def test_native_visual_read_closes(monkeypatch, tmp_path):
+    monkeypatch.setenv("JAYNET_BROWSER_BIN", _NATIVE)
+    monkeypatch.setenv("JAYNET_RENDERER_BIN", "/opt/bin/reader")
+    monkeypatch.setattr(h5.tempfile, "gettempdir", lambda: str(tmp_path))
+    calls = []
+
+    async def fake(binary, argv, timeout):
+        calls.append(argv[1])
+        if argv[1] == "screenshot":
+            _tiny_png(Path(argv[-1]))
+        return "PAGE", None
+
+    monkeypatch.setattr(h5, "_run_h5i", fake)
+    ctx = _ctx({})
+    ctx.vision_enabled = True
+    result = run(h5.BrowserBrowse().execute(
+        {"action": "read", "url": "https://example.org", "return_image": True}, ctx))
+    assert result.images and result.result["output"] == "PAGE"
+    assert result.result["reason"] == "visual"
+    assert calls == ["open", "snapshot", "screenshot", "close"]
