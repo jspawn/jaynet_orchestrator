@@ -540,3 +540,15 @@ def empty_lookup_is_private(
         if extra_leak_check is None or not extra_leak_check(payload):
             return False
     return True
+
+
+def strategy_options(ctx, strength):
+    """Preserve compatibility with external spawn adapters lacking strategy support."""
+    import inspect
+    if strength:
+        try:
+            if "strategy_strength" in inspect.signature(ctx.spawn).parameters:
+                return {"strategy_strength": strength}
+        except (TypeError, ValueError):
+            pass
+    return {}

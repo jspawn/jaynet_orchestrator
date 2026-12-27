@@ -992,6 +992,29 @@
     </details>
   </section>
 
+  <section id="evStrategy">
+    <h2>Strategy effectiveness</h2>
+    <p id="evStrategyNote" class="muted" role="status"></p>
+    <div class="ev-scroll">
+      <table id="evStrategyTable" hidden>
+        <thead><tr><th>Brain / label</th><th>Role / strategy</th><th>Level</th>
+          <th>Cases</th><th>Final pass</th><th>Gain vs off</th><th>Phase usage</th></tr></thead>
+        <tbody id="evStrategyRows"></tbody>
+      </table>
+    </div>
+    <details>
+      <summary>How to compare strategies</summary>
+      <p>Run two otherwise identical variants together in Benchmark. Set one strategy to Off,
+        then select both labels. Gain compares the same cases in that batch in percentage points.
+        A dash means there is no matching control. Only brain rows show a gain because
+        delegation choices can change between variants.</p>
+      <p>Each case has equal weight in final pass, even with repeated runs or several workers.
+        Worker rows show how the whole case ended when that strategy was used.
+        Expand phase usage for model turns, successful calls and post-edit checks.
+        A successful call or check does not establish answer quality.</p>
+    </details>
+  </section>
+
   <section>
     <h2>Tool telemetry <button id="evTvRun" style="float:right;font-weight:600">Tool value report</button></h2>
     <p class="muted" style="font-size:12px;margin:.2em 0 .8em">
@@ -1106,6 +1129,8 @@
       JayNet's model routing); <i>brain only</i> strips specialist.delegate / architect /
       agent.spawn, so you can A/B what the routing actually buys. A case that
       requires a stripped tool skips instead of failing.
+      <b>Strategy</b> applies to this variant and its workers only. Configured uses Admin settings.
+      Off disables strategy guidance and keeps the normal checks.
       <b>Allowed presets</b> is a run-local model allowlist (comma-separated,
       blank = all). Name only the current brain preset to prevent specialist,
       swap, spawned-child, and explicit LLM-call routing to other models.
@@ -1113,8 +1138,8 @@
       (best-effort: batching and cloud providers still wobble, so run reps and
       compare pass rates, not single runs).
       <span class="note" id="evBmNote"></span></p>
-    <table><thead><tr><th>Label</th><th>Model alias</th><th>Harness</th><th>Allowed presets</th><th>Sampling (JSON)</th><th>Without skills</th><th>Without guards</th><th>Tools only</th><th>Base prompt</th><th>Reps</th><th></th></tr></thead>
-      <tbody id="evBmVarRows"></tbody></table>
+    <div class="ev-scroll"><table><thead><tr><th>Label</th><th>Model alias</th><th>Harness</th><th>Strategy</th><th>Allowed presets</th><th>Sampling (JSON)</th><th>Without skills</th><th>Without guards</th><th>Tools only</th><th>Base prompt</th><th>Reps</th><th></th></tr></thead>
+      <tbody id="evBmVarRows"></tbody></table></div>
     <div class="row" style="margin-top:8px">
       <button id="evBmAddVar">+ add variant</button>
     </div>
@@ -1272,7 +1297,7 @@
   </div>
 </main>
 <script src="/static/dialog.js?v=1"></script>
-<script src="/static/admin.js?v=46"></script>
+<script src="/static/admin.js?v=47"></script>
 
 </body>
 </html>

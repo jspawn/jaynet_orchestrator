@@ -12,6 +12,8 @@
 exact:
   eval.search_control_interval: "Check search before each group of N search-dependent cases. Two misses skip that group. 0 disables."
   eval.public_swarm_iterations: "Default turns per verified public web swarm worker, including two for a tool-free report. Explicit child budgets take priority."
+  eval.public_prefer_brain_swarm: "Try the assigned local brain first for verified public web fanout. Otherwise rank swarm-tagged presets in catalog order."
+  loop_guard.research_discovery: "Plan independent clues, follow leads, verify and synthesize for web research within existing budgets."
   eval.public_auto_swarm: "Allow one co-resident local swarm launch batch per verified public case. Existing models stay loaded. Disable for live replicas only."
   eval.public_search_fallback_engines: "Comma-separated SearXNG engines for verified public evals when the default search returns no usable results. Empty disables this fallback."
   compaction.evidence_chars: "Character allowance for each compacted research or worker excerpt. 0 disables."
@@ -410,6 +412,7 @@ exact:
   updates.enabled: "Admin → Status & Usage → Overview update card (GET /api/admin/updates): report-only installed-vs-upstream version check for external components (h5i, jevify, litellmenv, llama.cpp). Never auto-updates; outbound PyPI/GitHub calls fire when an admin opens the Status page (cached 24h; Check now forces a probe). false closes the endpoint."
 
 patterns:
+  agent.strategies.*: "Inherit the default, select automatically by task, or pin a level. Off records outcomes without strategy guidance. Existing permission and verification gates always apply."
   # Repetitive families — one description per shape.
   agent.procedure_selector.shapes.*: "Procedure shape tag -> keywords implying that task shape. Keep narrow: a false positive injects the full procedure body for the run."
   agent.role_temperature.*: "Per-role temperature for delegated children, keyed by strength tag (coding/security/reasoning/research). Overrides the specialist preset's default sampling for that child call only; execution cold (~0.2), ideation warm (~0.4)."

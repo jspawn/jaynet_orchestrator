@@ -53,9 +53,28 @@ all available hardware to one model at a time.
 3. **Parallel work.** `agent.spawn` uses available models. `agent.fanout`
    may also start workers when they fit alongside the parent. It tries
    candidates in quality order and spreads a swarm batch across replicas
-   of the first feasible preset. Parallel work never evicts the brain.
+   of the first feasible preset. A swarm-tagged local brain can serve
+   separate worker contexts on the same verified endpoint, including
+   when a TP2 brain occupies both GPUs. The server shares model weights
+   and schedules requests within its available capacity. Parallel work
+   never evicts the brain. See [shared research](testing.md#sharing-the-brain-and-research-findings)
+   for worker limits and case-scoped evidence sharing.
    Choose sequential delegation when the preferred specialist needs the
    same resources as the parent.
+
+[Execution strategies](testing.md#execution-strategies) follow the requested
+strength across model swaps and worker resumes. The parent infers a task
+family from the request when no specific strength is supplied. Related
+vision strengths share a family. Generic requests can stay direct.
+Strategies observe existing tool batches, budget pressure and worker
+completion counts. They cannot grant tools, choose a different preset or
+increase the run budget. A run tree shares numeric worker outcomes.
+The separate public research board has its own evidence and privacy rules.
+
+For multi-clue research, the parent tracks coverage and progresses through
+discovery, expansion, verification and synthesis within the existing budget.
+[Research discovery](testing.md#research-discovery) describes the phase
+thresholds, evidence map and privacy boundaries.
 
 On one GPU, a TP1 brain and a TP1 specialist can take turns using that card.
 On two GPUs, a TP2 Qwen4 brain can yield both cards to a TP2 FlashNext

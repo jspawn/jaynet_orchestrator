@@ -231,6 +231,7 @@ def _benchmark_variant(v, runtime, labels: set, alias_cache: dict) -> dict:
                        f"'{label}' — prompts/{base_system}.md "
                        "not found")
     return {"label": label, "model": model, "allowed_presets": allowed,
+            **({"strategy_level": v.strategy_level} if getattr(v, "strategy_level", None) else {}),
             "sampling": v.sampling, "reps": v.reps,
             "harness": harness,
             "disabled_skills": disabled_skills,
@@ -506,6 +507,17 @@ def register(app, s):
         return out
 
     # ---- statistics (literal paths stay above /{case_id}) ----
+    @app.get("/api/admin/evals/strategies")
+    def eval_strategies(days: int = 30, brain: str | None = None):
+        if not 0 <= days <= 3650:
+            raise HTTPException(status_code=400, detail="days must be between 0 and 3650")
+        brains = _parse_brains(brain)
+        store = _store()
+        try:
+            return store.strategy_report(time.time() - days * 86400 if days else None, brains)
+        finally:
+            store.close()
+
     @app.get("/api/admin/evals/delegations")
     def eval_delegations(days: int = 30, brain: str | None = None):
         if not 0 <= days <= 3650:

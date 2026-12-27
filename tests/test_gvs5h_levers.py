@@ -193,8 +193,8 @@ def test_ctx_spawn_threads_sampling_into_child_run():
     finally:
         catalog.route_strength = orig
     assert out["status"] == "ok"
-    assert captured["run_overrides"] == {"sampling": {"temperature": 0.2},
-                                         "sampling_force": True}
+    assert captured["run_overrides"] == {
+        "_strategy_strength": "coding", "sampling": {"temperature": 0.2}, "sampling_force": True}
 
 
 def test_ctx_spawn_threads_fallbacks_into_trusted_router_controls():
@@ -228,7 +228,7 @@ def test_ctx_spawn_threads_fallbacks_into_trusted_router_controls():
         catalog.live_strength_fallbacks = orig_fallbacks
     assert out["status"] == "ok"
     assert captured["run_overrides"] == {
-        "sampling": {"temperature": 0.2}, "sampling_force": True,
+        "_strategy_strength": "coding", "sampling": {"temperature": 0.2}, "sampling_force": True,
         "router_controls": {"fallbacks": [
             {"coder-alias": ["local-preset-coder-2"]}]}}
 

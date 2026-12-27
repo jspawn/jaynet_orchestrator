@@ -488,7 +488,10 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
         if ranked is not None:
             rows, semantic = ranked, True
     if research or backend == "direct":
-        return _research_results(query, rows, backend, semantic=semantic)
+        from runtime.research_board import current_board
+        selected = _research_results(query, rows, backend, semantic=semantic)
+        board = current_board() if research else None
+        return board.prioritize(selected) if board else selected
     return rows
 
 
@@ -501,7 +504,12 @@ def _compare_provider(rows, query):
         if score is not None and 0 <= score <= 1:
             return score < 0.5
         return rows[0].get("matched_terms", 0) < 3 and len(query.split()) >= 4
-    return len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
+    # Even several domains can all match only two generic terms. A high
+    # semantic score can still identify a strong paraphrase.
+    words = set(re.findall(r"[^\W_]{3,}", query.casefold())) - _QUERY_NOISE
+    weak = (len(words) >= 6 and all(row.get("matched_terms", 0) <= 2 for row in rows)
+            and not any(0.5 <= (row.get("rerank_score") or 0) <= 1 for row in rows))
+    return weak or len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
 
 
 def _merge_hits(first, second, limit):
@@ -520,11 +528,15 @@ def _merge_hits(first, second, limit):
     unique = {}
     for row in sorted(candidates, key=score, reverse=True):
         unique.setdefault(row["url"].split("#", 1)[0], row)
+    from runtime.research_board import current_board
     rows = list(unique.values())
+    if board := current_board():
+        rows = board.prioritize(rows)
     if limit > 1 and len(rows) > limit:
         host = urlparse(rows[0]["url"]).hostname
         other = next((i for i, row in enumerate(rows) if urlparse(row["url"]).hostname != host), None)
-        if other is not None and other >= limit and score(rows[other]) == score(rows[limit - 1]):
+        if (other is not None and other >= limit and score(rows[other]) == score(rows[limit - 1])
+                and (not board or not board.failed(rows[other]))):
             rows[limit - 1] = rows[other]
     return rows[:limit]
 
@@ -553,9 +565,13 @@ class WebSearch(Tool):
 
     def _backends(self, query, n, cfg, endpoint, ctx, pool, state):
         selected = cfg.get("_source", "auto")
+        providers = ()
+        strategy = getattr(getattr(ctx, "run_tree", None), "discovery", None)
+        defer = bool(strategy and strategy.pivot and strategy.last_provider == "direct"
+                     and endpoint and selected == "auto" and not getattr(ctx, "run_depth", 0))
         if cfg.get("direct_search", False) and not ctx.private_taint:
             providers = direct_search.sources(query, selected, cfg.get("mwmbl_enabled", False))
-            if providers:
+            if providers and not defer:
                 yield "direct", lambda: direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
         if endpoint and selected == "auto":
             yield "searxng", lambda: self._search_searxng(endpoint, query, pool)
@@ -563,6 +579,8 @@ class WebSearch(Tool):
             if engines:
                 yield "searxng fallback", lambda: self._search_searxng(
                     endpoint, query, pool, engines=engines)
+        if providers and defer:
+            yield "direct", lambda: direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
         if selected != "auto":
             return
         paid = (cfg.get("tavily_enabled", True) and not ctx.private_taint

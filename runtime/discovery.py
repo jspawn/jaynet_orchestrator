@@ -1,0 +1,310 @@
+"""Per-run research planning. All observations are untrusted, including worker votes."""
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+
+from tools.web.quality import query_echo
+
+from .research import WEB_READS, WorkerEvidence, _candidate, _source, _terms
+
+_INTENT = re.compile(
+    r"(?:^|[.!?;:]\s*|\b(?:please|bitte|can you|could you|would you|to)\s+)"
+    r"(?:do (?:some |a )?)?(?:research|investigate|recherchiere|recherchieren|deep dive|"
+    r"deep research|fact[- ]check|compare (?:independent )?sources|search the web|"
+    r"web research|online recherchieren)\b", re.I)
+_OFFLINE = re.compile(
+    r"\b(?:offline|without (?:the )?(?:internet|web|browsing)|no (?:web|internet|browsing)|"
+    r"do not (?:browse|search|research)|don't (?:browse|search|research)|ohne (?:internet|web)|"
+    r"research (?:paper|proposal|plan|methodology)|this (?:repo|codebase|project)|"
+    r"investigate (?:the |this )?(?:bug|trace|exception|crash|error|failure))\b", re.I)
+# Preserve ranges ("between 1990 and 1995"), names and compound titles.
+_SPLIT = re.compile(
+    r"(?<=[.!?])\s+|[;\n]+|,\s+(?=(?:who|which|whose|where|with|and|an? |started|they )\b)|"
+    r"\s+(?:in which |who (?=had |was |worked |founded |taught |also )|"
+    r"(?:and|und) (?=had |was |who |worked |taught |founded |published |an? |the |"
+    r"started |later |[a-z]{4,}ed\b))", re.I)
+_LABEL = re.compile(r"\b[A-ZÀ-ÖØ-Þ][\w’-]{2,}(?:\s+[A-ZÀ-ÖØ-Þ][\w’-]{1,}){1,3}\b")
+_PHASES = ("discovery", "expansion", "verification", "synthesis")
+_STEPS = (
+    "Split the question into independent clues. Search from distinct starting points. "
+    "Keep proposed identities tentative and consider a rival.",
+    "Follow promising leads to original sources. Connect the same subject across clues. "
+    "Look for the missing relationship.",
+    "Check the weakest link directly against an independent source. Test the strongest "
+    "rival and resolve conflicts. A missing page is not a contradiction.",
+    "Finish from the evidence. Distinguish verified links from gaps, preserve the requested "
+    "format and avoid guessing.",
+)
+_DELEGATES = {"agent.fanout", "agent.spawn", "specialist.delegate"}
+
+
+def _anchors(text):
+    return (_terms(text) | set(re.findall(r"\b\d{3,4}\b", text))) - {
+        "research", "investigate", "search", "please", "sources", "online", "independent"}
+
+
+def _clues(question):
+    text = question[:4000].split("\nResearch carefully using primary sources.")[0]
+    parts = [" ".join(piece.split())[:180] for piece in _SPLIT.split(text)]
+    unique = list(dict.fromkeys(p for p in parts if _anchors(p)))
+    for i in reversed(range(len(unique) - 1)):
+        if (re.fullmatch(r"(?i)(?:an?|the) \w+|between \d{4} and \d{4}", unique[i])
+                and len(unique[i + 1]) <= 200):
+            unique[i:i + 2] = [unique[i] + " " + unique[i + 1]]
+    # Compress adjacent short clauses before dropping any original anchors.
+    while len(unique) > 8:
+        i = min(range(len(unique) - 1), key=lambda j: len(unique[j]) + len(unique[j + 1]))
+        combined = unique[i] + " / " + unique[i + 1]
+        unique[i:i + 2] = [combined if len(combined) <= 240 else combined[:118] + " … " + combined[-118:]]
+    return unique or [text[:180]]
+
+
+def _compact(note):
+    """Keep the highest-coverage candidates and valid JSON on small contexts."""
+    while len(json.dumps(note, ensure_ascii=False)) > 4000:
+        if len(note["candidates"]) > 1:
+            note["candidates"].pop()
+        elif note["next_sources"]:
+            note["next_sources"].pop()
+        elif note["candidates"]:
+            note["candidates"].pop()
+        else:
+            break
+    return json.dumps(note, ensure_ascii=False)
+
+
+def eligible(rs, ctx, question):
+    return bool(not ctx.private_taint and _INTENT.search(question.lstrip()[:600])
+                and not _OFFLINE.search(question)
+                and any(s["function"]["name"] in WEB_READS for s in rs.tools_schema))
+
+
+def install(rs, ctx, question, research):
+    """Explicit research requests only. Never change tool selection or enable web access."""
+    if (ctx.run_depth or ctx.private_taint or not isinstance(question, str) or not question.strip()
+            or (ctx.config.get("loop_guard") or {}).get("research_discovery", True) is not True):
+        return
+    tools = {schema["function"]["name"] for schema in rs.tools_schema}
+    if not tools.intersection(WEB_READS):
+        return
+    if not research and not eligible(rs, ctx, question):
+        return
+    from .eval_privacy import current
+    rs.discovery = Discovery(question, tools, public=bool(research and current()))
+    ctx.run_tree.discovery = rs.discovery
+
+
+class Discovery:
+    """Bounded candidate → clue → source graph. Coverage means overlap, never proof."""
+
+    def __init__(self, question, tools, *, public=False):
+        self.public = public
+        self.tools = tools
+        self.clues = _clues(question)
+        self.keys = [_anchors(c) for c in self.clues]
+        self.terms = set().union(*self.keys)
+        self.leads: dict[str, set[int]] = {}
+        self.pages: dict[str, tuple[set[int], str]] = {}
+        self.reports = WorkerEvidence()
+        self.labels: dict[str, str] = {}
+        self.tried: set[str] = set()
+        self.last_provider = ""
+        self.assigned: Counter[int] = Counter()
+        self.stage = self.dry = self.misses = self.batches = self.rounds = 0
+        self.disabled = False
+        self.last_action = ""
+        self.pivots = 0
+        self.revision = 0
+
+    @property
+    def direct_only(self):
+        return self.public and not self.disabled and self.stage >= 2
+
+    def matches(self, text):
+        terms = _anchors(text)
+        return {i for i, keys in enumerate(self.keys) if keys and len(terms & keys) >= min(2, len(keys))}
+
+    def priorities(self):
+        reads = Counter(i for keys, _ in self.pages.values() for i in keys)
+        leads = Counter(i for keys in self.leads.values() for i in keys)
+        return sorted(range(len(self.clues)), key=lambda i: (
+            bool(reads[i]), self.assigned[i], reads[i], leads[i], i))
+
+    def assign(self, task):
+        """Never copy source text or private chat context into a child's instructions."""
+        order = self.priorities()
+        matching = self.matches(task)
+        index = next((i for i in order if i in matching and not self.assigned[i]), order[0])
+        self.assigned[index] += 1
+        role = ("Find a competing match", "Try to disprove the proposal", "Trace the original record")[
+            (sum(self.assigned.values()) - 1) % 3]
+        # Only a verified public question is already available to every web worker.
+        if self.public:
+            return task + f"\nStarting clue from the original question, if relevant: {self.clues[index]}"
+        return (task + "\n" + role + " within your assignment."
+                "\nReport candidate | clue | confirmed, contradicted or unverified | URL and evidence or gap.")
+
+    def _remember(self, items, key, value, limit):
+        if key not in items:
+            self.revision += 1
+            if len(items) >= limit:
+                del items[next(iter(items))]
+        items[key] = value
+
+    def _index(self, hit):
+        url = str(hit.get("url") or "").split("#", 1)[0]
+        if not url.startswith(("https://", "http://")) or len(url) > 512 or query_echo(url):
+            return
+        title = str(hit.get("title") or "")[:200]
+        keys = self.matches(f"{title} {hit.get('snippet', '')}"[:500])
+        self._remember(self.leads, url, keys, 96)
+        self.last_provider = str(hit.get("backend") or "")[:32]
+        # Titles suggest entities. Only show a title label once it also occurs
+        # in a read passage. Neither extraction method implies confirmation.
+        for match in _LABEL.finditer(title):
+            label = match.group()
+            if not _anchors(label).issubset(self.terms):
+                if len(self.labels) >= 40 and _candidate(label) not in self.labels:
+                    del self.labels[next(iter(self.labels))]
+                self.labels.setdefault(_candidate(label), label[:80])
+
+    def _observe_one(self, name, data):
+        if name == "web.search" and isinstance(data, list):
+            for hit in data[:10]:
+                if not isinstance(hit, dict):
+                    continue
+                self._index(hit)
+        elif name in {"web.fetch", "web.request"} and isinstance(data, dict):
+            item = _source(data, self.terms, self.terms)
+            if item:
+                self._remember(self.pages, item.url, (self.matches(item.excerpt), _candidate(item.excerpt)), 40)
+        elif name in _DELEGATES and isinstance(data, dict):
+            self.batches += 1
+            children = data.get("children")
+            for child in (children if isinstance(children, list) else [data])[:32]:
+                if isinstance(child, dict) and not child.get("private_tainted") and child.get("status", "ok") == "ok":
+                    self.reports.add(str(child.get("answer") or ""), child.get("research_dir"))
+
+    def _counts(self):
+        return self.revision, sum(map(len, self.reports.rows.values()))
+
+    def observe(self, plans, rs):
+        if rs.private_taint:
+            self.disabled = True
+        if self.disabled:
+            return
+        before = self._counts()
+        tried = False
+        for p in plans:
+            result = p["result"]
+            if p.get("blocked") or result.private or p["name"] not in WEB_READS | _DELEGATES:
+                continue
+            tried = True
+            if p["name"] in {"web.fetch", "web.request"} and len(self.tried) < 128:
+                self.tried.add(str((p.get("args") or {}).get("url") or "").split("#", 1)[0][:512])
+            if result.status == "ok":
+                self._observe_one(p["name"], result.result)
+            if p["name"] in WEB_READS:
+                self.misses = self.misses + 1 if result.status != "ok" or not result.result else 0
+        if tried:
+            self.rounds += 1
+            self.dry = self.dry + 1 if self._counts() == before else 0
+
+    def _advance(self, rs):
+        fraction, _ = rs.budget.pressure()
+        # Pressure is a ceiling on time spent in a phase, not a minimum spend.
+        stage = sum(fraction >= bound for bound in (0.35, 0.60, 0.85))
+        covered = set().union(*(keys for keys, _ in self.pages.values()))
+        if self.batches or self.pages or (self.rounds >= 2 and len(self.leads) >= 3):
+            stage = max(stage, 1)
+        if (len(self.pages) >= 2 and len(covered) == len(self.clues)) or self.dry >= 4:
+            stage = max(stage, 2)
+        if self.dry >= 6:
+            stage = 3
+        self.stage = max(self.stage, stage)
+
+    def before_turn(self, rs):
+        if self.disabled or rs.private_taint:
+            return
+        if rs.wrap_up or rs.recovery_calls_left is not None:
+            self.stage = 3 if rs.wrap_up else 2
+            self.last_action = "wrap_up" if rs.wrap_up else "recovery"
+            return
+        self._advance(rs)
+        if self.public and self.stage == 3 and self.rounds and not rs.verify_state.get("active"):
+            rs.wrap_up = rs.wrap_up_noted = True
+        action = _PHASES[self.stage]
+        hint = _STEPS[self.stage]
+        if self.stage < 2 and self.pivot and (self.pivots < 2 or self.last_action == "pivot"):
+            action = "pivot"
+            hint = ("Change source type or use another available search provider. Drop assumed names "
+                    "and dates. Start from a different clue. Avoid repeating unavailable URLs.")
+        elif (self.stage < 2 and len(self.clues) > 1 and "agent.fanout" in self.tools
+              and self.batches < 2 and self.tools.intersection({"web.search", "web.fetch", "web.request"})):
+            hint += (" If delegation is permitted, use agent.fanout for independent clues. "
+                     "Give each worker a distinct task and limit its tools to the web reads it needs.")
+        if rs.wrap_up:
+            hint += " Tools are closed. Answer now."
+        if self.last_action != action:
+            rs.messages.append({"role": "system", "content": f"Research {_PHASES[self.stage]}. {hint}"})
+            self.last_action = action
+            self.pivots += int(action == "pivot")
+
+    @property
+    def pivot(self):
+        return not self.disabled and (self.misses >= 2 or self.dry >= 2)
+
+    def next_sources(self):
+        # Prefer unread leads connecting the least explored clue to other clues.
+        priority = self.priorities()
+        from .research_board import current_board
+        board = current_board() if self.public else None
+        unread = [(url, keys) for url, keys in self.leads.items()
+                  if keys and url not in self.tried and url not in self.pages
+                  and (not board or url not in board.failures)]
+        unread.sort(key=lambda entry: (min(priority.index(i) for i in entry[1]), -len(entry[1])))
+        return [{"url": url, "clues": sorted(i + 1 for i in keys)} for url, keys in unread[:2]]
+
+    def matrix(self):
+        rows = []
+        for candidate in dict.fromkeys([*self.reports.rows, *self.labels]):
+            reports = self.reports.rows.get(candidate, [])
+            links = {}
+            for url, (keys, text) in self.pages.items():
+                if f" {candidate} " in f" {text} ":
+                    for i in keys:
+                        links.setdefault(i + 1, url[:180])
+            if not reports and not links:
+                continue
+            rows.append({"candidate": reports[0]["candidate"] if reports else self.labels[candidate],
+                         "mentions_on_read_pages": links,
+                         "unlinked": [i + 1 for i in range(len(self.clues)) if i + 1 not in links],
+                         "reported": [{"clue": r["clue"], "status": r["reported"],
+                                       "detail": r["detail"][:100]} for r in reports[:3]]})
+        return sorted(rows, key=lambda r: -len(r["mentions_on_read_pages"]))
+
+    def prepare(self, rs, messages):
+        if self.disabled or rs.private_taint:
+            rs.research_telemetry.pop("discovery", None)
+            return messages
+        graph = self.matrix()
+        rs.research_telemetry["discovery"] = dict(
+            phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
+            pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
+            action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
+            linked_candidates=sum(bool(row["mentions_on_read_pages"]) for row in graph))
+        if not self.rounds:
+            return messages
+        note = {"clues": {i + 1: c for i, c in enumerate(self.clues)},
+                "least_explored_first": [i + 1 for i in self.priorities()],
+                "next_sources": self.next_sources() if self.stage < 3 else [],
+                "candidates": graph[:3]}
+        for index in range(len(messages) - 1, -1, -1):
+            m = messages[index]
+            if m.get("role") == "tool" and isinstance(m.get("content"), str):
+                addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
+                            + _compact(note))
+                return [*messages[:index], {**m, "content": m["content"] + addition}, *messages[index + 1:]]
+        return messages

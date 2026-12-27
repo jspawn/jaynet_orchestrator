@@ -132,6 +132,8 @@ class RunState:
     stuck_signals: list[str] = field(default_factory=list)
     stuck_fired: bool = False
     web_calls: int = 0
+    strategy: Any = None
+    discovery: Any = None
     research_worker: bool = False
     research_swarm: bool = False
     swarm_report_turn: int = 0

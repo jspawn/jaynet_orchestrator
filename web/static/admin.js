@@ -2373,6 +2373,7 @@ function cfgHelpFor(key){
 const CFG_SECTIONS = {
   "Orchestrator": ["orchestrator."],
   "Budgets": ["budgets."],
+  "Execution strategies": ["agent.strategies."],
   "Agent & Verify": ["agent."],
   "Tool Selection": ["tool_selection."],
   "Architect": ["architect."],
@@ -2395,12 +2396,22 @@ const CFG_SECTIONS = {
   "Tools: test": ["tools.test."],
 };
 const CFG_SECTION_NOTES = {
+  "Execution strategies": "Auto selects a level from the task. Lightweight adds no phase prompts. Standard guides the main steps. Deep adds recovery and review. Off leaves existing safeguards in place.",
   "Model Swapping": "live scheduler flags only — presets, GPUs, binaries and strengths are managed in Admin → Models (seed values in runtime.yaml are not live-editable).",
 };
+function strategyOptions(value, first){
+  const levels=["auto","off","lightweight","standard","deep"];
+  if(first!==null) levels.unshift(first);
+  return levels.map(level=>'<option value="'+level+'"'+(level===value?" selected":"")+'>'+
+    (level?level[0].toUpperCase()+level.slice(1):"Configured")+"</option>").join("");
+}
 function cfgInput(key, val, isOverridden){
   const id="cfg-"+key.replace(/\./g,"-");
   let inp="";
-  if(typeof val==="boolean"){
+  if(key.startsWith("agent.strategies.")){
+    inp='<select id="'+esc(id)+'" data-key="'+esc(key)+'">'+
+        strategyOptions(val,key==="agent.strategies.default"?null:"inherit")+"</select>";
+  } else if(typeof val==="boolean"){
     inp=`<select id="${esc(id)}" data-key="${esc(key)}"><option value="true" ${val?"selected":""}>true</option>
       <option value="false" ${!val?"selected":""}>false</option></select>`;
   } else if(typeof val==="number"){
@@ -2421,7 +2432,7 @@ function renderConfig(){
   const container=$("#configSections"); container.innerHTML="";
   const assigned=new Set();
   for(const [section, prefixes] of Object.entries(CFG_SECTIONS)){
-    const keys=Object.keys(_cfgFlat).filter(k=>prefixes.some(p=>k.startsWith(p)));
+    const keys=Object.keys(_cfgFlat).filter(k=>!assigned.has(k)&&prefixes.some(p=>k.startsWith(p)));
     keys.forEach(k=>assigned.add(k));
     if(!keys.length) continue;
     const sec=document.createElement("div"); sec.className="cfg-section";
@@ -2452,7 +2463,7 @@ function renderConfig(){
   });
 }
 function parseCfgValue(el){
-  if(el.tagName==="SELECT") return el.value==="true";
+  if(el.tagName==="SELECT") return el.dataset.key.startsWith("agent.strategies.")?el.value:el.value==="true";
   if(el.type==="number"){ const n=parseFloat(el.value); return Number.isFinite(n)?n:null; }
   const v=el.value.trim();
   if(!v) return null;
@@ -4398,6 +4409,7 @@ function evBmVarRow(v){
   tr.innerHTML='<td><input class="bm-label" style="width:180px"></td>'+
     '<td><input class="bm-model" placeholder="(blank = current brain)" style="width:180px"></td>'+
     '<td><select class="bm-harness"><option value="full">full</option><option value="brain">brain only</option></select></td>'+
+    '<td><select class="bm-strategy" aria-label="Strategy level">'+strategyOptions(v&&v.strategy_level||"","")+'</select></td>'+
     '<td><input class="bm-allowed" placeholder="blank = all" title="Run-local allowed preset names, comma-separated. Use only the current brain preset to block specialist/swap/child/LLM routing to other models." style="width:140px"></td>'+
     '<td><input class="bm-sampling" style="width:220px;font-family:var(--mono)"></td>'+
     '<td><input class="bm-noskills" placeholder="e.g. long-document" title="Comma-separated skill names this variant runs WITHOUT — hidden from the catalog, skill.load refuses. For A/Bs like same brain ± a skill." style="width:150px"></td>'+
@@ -4440,6 +4452,7 @@ function evBmCollect(){
     }
     variants.push({label, model:tr.querySelector(".bm-model").value.trim()||null,
                    harness:tr.querySelector(".bm-harness").value,
+                   strategy_level:tr.querySelector(".bm-strategy").value||null,
                    allowed_presets:tr.querySelector(".bm-allowed").value.split(",")
                      .map(x=>x.trim()).filter(Boolean),
                    disabled_skills:tr.querySelector(".bm-noskills").value.split(",")
@@ -4799,6 +4812,47 @@ function renderDelegations(d){
     btn.setAttribute("aria-expanded",String(!row.hidden));
   });
 }
+function renderStrategies(data){
+  const table=$("#evStrategyTable"), rows=$("#evStrategyRows");
+  rows.replaceChildren();
+  table.hidden=!data.rows.length;
+  $("#evStrategyNote").textContent=(data.rows.length?"Valid runs grouped by task strategy. ":"No strategy observations for this selection. ")+
+    data.unknown+" runs without usable strategy data.";
+  for(const item of data.rows){
+    const tr=rows.insertRow();
+    const strategy=item.strength===item.family?item.family:item.strength+" → "+item.family;
+    const gain=item.gain===null?"—":(item.gain>0?"+":"")+(item.gain*100).toFixed(1)+" pp ("+item.matched+")";
+    for(const text of [item.label,item.role+" · "+strategy,item.level,String(item.cases),
+                       (item.pass_rate*100).toFixed(1)+"%",gain]){
+      tr.insertCell().textContent=text;
+    }
+    const details=document.createElement("details"), summary=document.createElement("summary");
+    const phases=Object.entries(item.phases);
+    summary.textContent=phases.reduce((n,[,turns])=>n+turns,0)+" turns";
+    details.append(summary);
+    const lines=[...phases.map(([phase,count])=>phase+" · "+count),
+                 item.ok+"/"+item.calls+" calls completed"];
+    if(item.edits) lines.push(item.checked+"/"+item.edits+" edited calls passed a later code.check");
+    for(const line of lines){
+      const div=document.createElement("div"); div.textContent=line; details.append(div);
+    }
+    tr.insertCell().append(details);
+  }
+}
+async function loadStrategies(seq,bp){
+  $("#evStrategyTable").hidden=true;
+  $("#evStrategyNote").textContent="Loading strategy outcomes…";
+  const q=new URLSearchParams({days:String(_evDays)});
+  if(bp) q.set("brain",bp);
+  try{
+    const res=await api("/api/admin/evals/strategies?"+q);
+    if(!res.ok) throw new Error("strategies unavailable");
+    const data=await res.json();
+    if(seq===_evStatsRequest) renderStrategies(data);
+  }catch{
+    if(seq===_evStatsRequest) $("#evStrategyNote").textContent="Strategy data unavailable. Try Refresh.";
+  }
+}
 async function loadDelegations(seq,bp){
   $("#evDelegationTable").hidden=true;
   $("#evDelegationNote").textContent="Checking delegation traces…";
@@ -4815,7 +4869,10 @@ async function loadDelegations(seq,bp){
 }
 async function loadEvalStats(){
   const seq=++_evStatsRequest, bp=_evBrainParam();
-  if($("#sub-studio-details").classList.contains("active")) loadDelegations(seq,bp);
+  if($("#sub-studio-details").classList.contains("active")){
+    loadDelegations(seq,bp);
+    loadStrategies(seq,bp);
+  }
   if($("#evCmpRows").dataset.brains!==bp){
     $("#evCmpRows").replaceChildren();
     $("#evCmpRows").dataset.brains=bp;

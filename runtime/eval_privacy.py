@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import cloud_gate
+from .research_board import ResearchBoard
 from .tool_base import work_roots
 
 _PUBLIC_SOURCE = "https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv"
@@ -169,6 +170,7 @@ class Privacy:
     public: bool = False
     research: bool = False
     workers: int = 0
+    board: ResearchBoard = field(default_factory=ResearchBoard, repr=False)
     # Only the verified harness can grant a placement attempt. Never inherited
     # by ordinary runs or controlled through the model's fanout arguments.
     swarm_pending: bool = False

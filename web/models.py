@@ -255,6 +255,7 @@ class EvalExperimentRequest(BaseModel):
 
 
 class EvalBenchmarkVariant(BaseModel):
+    strategy_level: Literal["auto", "off", "lightweight", "standard", "deep"] | None = None
     label: str                               # recorded as the result's brain
     model: str | None = None                 # LiteLLM alias; None = current brain
     allowed_presets: list[str] | None = None  # local model routing allowlist; None = all

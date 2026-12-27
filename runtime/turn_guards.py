@@ -264,7 +264,7 @@ class BudgetPressureGuard(PreTurnGuard):
     name = "budget_warning"
 
     async def check(self, rs: RunState) -> PreTurnAction | None:
-        if rs.budget_warned or not self.tctx.warn_fraction:
+        if rs.budget_warned or not self.tctx.warn_fraction or rs.wrap_up:
             return None
         pr, dim = rs.budget.pressure()
         if pr < self.tctx.warn_fraction:
@@ -273,7 +273,8 @@ class BudgetPressureGuard(PreTurnGuard):
         return PreTurnAction(
             message=("Research budget running low. Check the strongest lead only, then report "
                      "findings and gaps directly. Skip file writing and handoff notes."
-                     if rs.research_swarm else _budget_warning(pr, dim, rs.budget.elapsed_s)),
+                     if rs.research_swarm or (rs.discovery and not rs.discovery.disabled)
+                     else _budget_warning(pr, dim, rs.budget.elapsed_s)),
             events=[("budget_warning",
                      {"pressure": round(pr, 2), "dimension": dim,
                       "elapsed_s": round(rs.budget.elapsed_s, 1)})])
@@ -336,7 +337,8 @@ class ContextPressureGuard(PreTurnGuard):
         return PreTurnAction(
             message=("Context nearly full. Return your evidence and unresolved clues directly. "
                      "Skip repeat lookups and file writing."
-                     if rs.research_swarm else _context_warning(cpr, t.ctx_tokens)),
+                     if rs.research_swarm or (rs.discovery and not rs.discovery.disabled)
+                     else _context_warning(cpr, t.ctx_tokens)),
             events=[("context_warning",
                      {"pressure": round(cpr, 2),
                       "context_tokens": t.ctx_tokens,
@@ -848,7 +850,9 @@ class ResearchSynthesisGuard(PostToolGuard):
             self.after = 24
 
     async def check(self, rs: RunState, call: ToolCallView) -> str | None:
-        if (rs.recovery_calls_left is not None or not self.after or rs.research_synthesis_nudged
+        if ((getattr(rs, "discovery", None) and not rs.discovery.disabled)
+                or rs.recovery_calls_left is not None
+                or not self.after or rs.research_synthesis_nudged
                 or rs.web_calls < self.after or rs.delegated
                 or rs.auto_delegated or rs.wrap_up or self.tctx.depth != 0):
             return None

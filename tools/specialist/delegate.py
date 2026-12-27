@@ -1170,8 +1170,10 @@ class SpecialistDelegate(Tool):
             # or let an evicted brain answer through a static proxy chain.
             _rs["disable_fallbacks"] = True
         started = time.monotonic()
+        from runtime.tool_base import strategy_options
         run.child = await run.ctx.spawn(
             run.task, tools=run.tools, model=run.model,
+            **strategy_options(run.ctx, run.wanted),
             name=_child_label(run), budget=run.budget, verify=run.verify,
             **({"sampling": _rs} if _rs else {}),
             **({"base_system": run.worker_base}

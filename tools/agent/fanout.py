@@ -9,10 +9,8 @@ confirmation routing) and returns every child's distilled report together, so
 the brain merges from envelopes instead of transcripts.
 
 Two honest caveats, inherited from agent.spawn's physics:
-- Parallel SPEEDUP only exists across different backing models (brain on one
-  card + specialist on another, or cloud children). Children on the same
-  local brain share one GPU and run one at a time — the fan-out still buys
-  context isolation, just not wall-clock.
+- A concurrent backend can batch independent contexts on the same loaded
+  brain. Single-slot servers still serialize inference.
 - Every child spends against the PARENT's remaining budget: 8 children ×
   their sub-budgets is your ceiling, not 8 new ones.
 """
@@ -49,6 +47,53 @@ def _slots_per_replica(config: dict, preset_name: str) -> int:
     return _DEFAULT_SWARM_SLOTS
 
 
+async def _swarm_plans(config, *, public=False):
+    """Include only the assigned local brain. Never start another copy of it."""
+    from runtime.preset_store import internal_preset_alias, preset_allowed, slot_preset_name
+    from tools.model.catalog import strength_plans
+    plans = await strength_plans(config, _SWARM_STRENGTH)
+    models = config.get("models") or {}
+    presets = models.get("presets") or {}
+    name = slot_preset_name(config, "brain")
+    p = presets.get(name) or {}
+    prefer = public and (config.get("eval") or {}).get("public_prefer_brain_swarm") is True
+    if (not name or p.get("alias") != "local-orchestrator" or p.get("archived")
+            or not str(p.get("served_id") or "").strip() or p.get("remote_host") or not preset_allowed(config, name)
+            or not (prefer or _SWARM_STRENGTH in (p.get("strengths") or []))):
+        return plans
+    shared = dict(mode="shared", preset=name, target=internal_preset_alias(name))
+    if prefer:
+        return [shared, *plans]
+    order = dict.fromkeys([*(models.get("routing_order") or []), *presets])
+    rank = {key: i for i, key in enumerate(order)}
+    i = next((i for i, plan in enumerate(plans)
+              if plan.get("allround") or rank.get(plan["preset"], len(rank)) > rank[name]), len(plans))
+    return [*plans[:i], shared, *plans[i:]]
+
+
+def _assign_research(ctx, tasks, child_tools):
+    plan = getattr(ctx.run_tree, "discovery", None)
+    if (not plan or plan.disabled or ctx.private_taint or ctx.run_depth or not child_tools
+            or not set(child_tools).intersection(_PUBLIC_WEB)):
+        return tasks
+    return [plan.assign(task) for task in tasks]
+
+
+async def _limited_spawn(spawn, gate, *args, **kwargs):
+    if gate is None:
+        return await spawn(*args, **kwargs)
+    async with gate:
+        return await spawn(*args, **kwargs)
+
+
+def _shared_gate(config, strength, targets):
+    from runtime.preset_store import slot_preset_name
+    brain = slot_preset_name(config, "brain")
+    if brain and strength == _SWARM_STRENGTH and targets[0][1] == brain:
+        return asyncio.Semaphore(_slots_per_replica(config, brain))
+    return None
+
+
 async def _resolve_swarm_targets(
     ctx: ToolContext, plan: dict, n_tasks: int,
 ) -> tuple[list[tuple[str, str]], list[str]]:
@@ -66,7 +111,7 @@ async def _resolve_swarm_targets(
     targets = [(str(r["target"]), name) for r in reps]
     slots = _slots_per_replica(ctx.config, name)
     needed = max(1, math.ceil(n_tasks / max(1, slots)))
-    if len(targets) >= needed or not pcfg or not getattr(ctx, "is_admin", False):
+    if plan["mode"] == "shared" or len(targets) >= needed or not pcfg or not getattr(ctx, "is_admin", False):
         return targets, []
     placements = await plan_swarm_placements(
         ctx, name, pcfg, needed_replicas=needed,
@@ -120,15 +165,18 @@ async def _resolve_strength_targets(
         route_strength,
         strength_plans,
     )
-    plans = await strength_plans(ctx.config, strength)
+    plans = (await _swarm_plans(ctx.config) if strength == _SWARM_STRENGTH
+             else await strength_plans(ctx.config, strength))
     # Placement is a feasibility check within the quality order. Neither
     # spare capacity nor an already-running lower tier buys priority.
     for plan in plans:
         mode = plan["mode"]
-        if strength == _SWARM_STRENGTH and mode in ("swap", "live") and not plan.get("allround"):
+        if strength == _SWARM_STRENGTH and mode in ("swap", "live", "shared") and not plan.get("allround"):
             targets, started = await _resolve_swarm_targets(ctx, plan, n_tasks)
             if targets:
                 return targets, started, None
+        if mode == "shared":
+            continue
         if mode != "swap":
             return [(plan["target"], plan["preset"])], [], None
         if strength != _SWARM_STRENGTH and not plan.get("allround"):
@@ -216,13 +264,12 @@ async def _research_batch(ctx, args, count, strength, started=None):
             or not set(_PUBLIC_WEB).intersection(tools, policy.allowed)
             or not set(tools).issubset(_PUBLIC_WORKER_TOOLS)):
         return [], args.get("tools")
-    from tools.model.catalog import strength_plans
     try:
-        plans = await strength_plans(ctx.config, _SWARM_STRENGTH)
+        plans = await _swarm_plans(ctx.config, public=True)
     except (OSError, TimeoutError):
         return [], tools
     for plan in plans:
-        if plan.get("allround") or plan["mode"] not in ("live", "swap"):
+        if plan.get("allround") or plan["mode"] not in ("live", "swap", "shared"):
             continue
         name = plan["preset"]
         preset = ctx.config.get("models", {}).get("presets", {}).get(name, {})
@@ -269,10 +316,9 @@ class AgentFanout(Tool):
         "returned reports — that's the reduce step. Use when a task splits "
         "into independent pieces (summarize/audit/extract/transform N things, "
         "or best-of-N); overkill for one subtask (use agent.spawn) or one "
-        "tool call (just call it). Pass `strength=\"swarm\"` to run truly in "
-        "parallel across multi-slot / multi-GPU swarm worker replicas (auto-"
-        "loaded alongside the brain when VRAM permits); single-slot local "
-        "models still serialize on their GPU. All spend counts against your "
+        "tool call (just call it). Pass `strength=\"swarm\"` for parallel work "
+        "on a swarm-enabled brain or dedicated replicas. Single-slot servers "
+        "serialize inference. All spend counts against your "
         "own budget ceilings."
     )
     private = True
@@ -398,13 +444,18 @@ class AgentFanout(Tool):
         per_budget = _fanout_per_child_budget(
             args.get("budget"), getattr(ctx, "budget", None), max(1, len(tasks)))
 
+        tasks = _assign_research(ctx, tasks, child_tools)
+        gate = _shared_gate(ctx.config, strength, targets)
+
         async def one(i: int, task: str) -> dict:
             entry: dict = {"task": task[:_TASK_PREVIEW], "name": f"{base}-{i + 1}"}
             tgt, _ = targets[i % len(targets)]
             fb = fallbacks_by_target.get(tgt or "", [])
             try:
-                child = await ctx.spawn(
-                    task,
+                from runtime.tool_base import strategy_options
+                child = await _limited_spawn(
+                    ctx.spawn, gate, task,
+                    **strategy_options(ctx, strength),
                     tools=child_tools,
                     model=tgt,
                     name=entry["name"],

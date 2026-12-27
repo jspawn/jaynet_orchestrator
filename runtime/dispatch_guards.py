@@ -617,20 +617,28 @@ class MalformedCallGate(DispatchGate):
         return True
 
 
+def _direct_research(rs):
+    return bool(getattr(rs, "discovery", None) and rs.discovery.direct_only)
+
+
 class ResearchRecoveryGate(DispatchGate):
     """Reserve attempts sequentially before parallel execution, including refusals."""
     name = "research_recovery"
-    workers = _DELEGATE_TOOLS | {"agent.spawn", "agent.fanout"}
+    workers = _DELEGATE_TOOLS | {"agent.spawn", "agent.fanout", "web.extract"}
 
     @classmethod
     def schemas(cls, schemas, rs):
-        if rs.recovery_calls_left is None:
+        if rs.recovery_calls_left is None and not _direct_research(rs):
             return schemas
         return [s for s in schemas if s["function"]["name"] not in cls.workers]
 
     async def check(self, plan: dict, rs) -> bool:
         remaining = rs.recovery_calls_left
         if remaining is None:
+            if _direct_research(rs) and isinstance(plan["name"], str) and plan["name"] in self.workers:
+                plan["result"] = ToolResult("error", None, error=(
+                    "Verification phase. Check a decisive source directly or synthesize existing findings."))
+                return True
             return False
         if remaining:
             rs.recovery_calls_left = remaining - 1

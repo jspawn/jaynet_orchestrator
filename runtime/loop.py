@@ -327,7 +327,7 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=
                     base_system: str | None = None,
                     sampling: dict | None = None, vision: bool | None = None,
                     tool_expansion: bool = False, tool_ceiling: list[str] | None = None,
-                    resume_id: str | None = None) -> dict:
+                    resume_id: str | None = None, strategy_strength: str | None = None) -> dict:
         nonlocal private
         if resume_id:
             return {"status": "error", "answer": "", "error": "no session to resume in slash mode"}
@@ -418,10 +418,11 @@ def slash_spawn(runtime, *, run_id=None, owner=None, work_root=None, parent_ctx=
             stream=True,
             verify=verify,
             base_system=base_system,
-            run_overrides=({"sampling": sampling, "sampling_force": True,
+            run_overrides=({**({"sampling": sampling, "sampling_force": True}
+                               if sampling or router_controls else {}),
+                            **({"_strategy_strength": strategy_strength} if strategy_strength else {}),
                             **({"router_controls": router_controls}
-                               if router_controls else {})}
-                           if sampling or router_controls else None),
+                               if router_controls else {})} or None),
         )
         if child.get("private_tainted"):
             private = True
@@ -826,10 +827,19 @@ def _user_prompt_additions(*, owner: str | None, run_overrides: dict,
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
+def _observe_research(rs, plans, notes):
+    if rs.strategy:
+        rs.strategy.observe(plans, rs)
+    if notes and (review := notes.observe(plans, rs.recovery_calls_left)):
+        rs.messages.append({"role": "user", "content": review})
+
+
 async def _apply_pre_turn_guards(rs, pre_turn_guards, emit, research_notes):
     """Preserve guard order and the interleaving of messages and events."""
     if research_notes:
         research_notes.before_turn(rs)
+    if rs.strategy:
+        rs.strategy.before_turn(rs)
     for _pg in pre_turn_guards:
         _act = await _pg.check(rs)
         if _act is None:
@@ -1638,6 +1648,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # Tool-facing event emitter (e.g. deliver.files surfacing a download).
         # Reuses the loop's emit so events get trace + seq + the live sink.
         ctx.private_taint = initial_private_taint
+        from runtime.strategies import install as install_strategy
+        install_strategy(rs, ctx, user_message, research_notes, _ro)
+
         async def tool_emit(etype: str, data: dict) -> None:
             await emit(etype, rs.budget.iterations, data)
         ctx.emit = tool_emit
@@ -2002,8 +2015,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
-                if research_notes and (review := research_notes.observe(plans, rs.recovery_calls_left)):
-                    rs.messages.append({"role": "user", "content": review})
+                _observe_research(rs, plans, research_notes)
                 _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
                 # generation made progress (reset); a turn of ONLY ACTIVE
@@ -2136,6 +2148,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         recovery = False
         if research_notes:
             messages, recovery, sampling = research_notes.prepare(rs, messages, think, sampling)
+        if rs.strategy:
+            messages = rs.strategy.prepare(rs, messages)
         if depth == 0 and (state := eval_integrity.ACTIVE.get()):
             if rs.wrap_up:
                 state.limit("tools_disabled_for_wrap_up", rs.budget.iterations)
@@ -2364,6 +2378,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         if run_tmp_obj is not None:
             run_tmp_obj.cleanup()    # discard ephemeral per-run scratch (CLI fallback)
         await emit("run_finish", rs.budget.iterations, {
+            **({"strategy": rs.strategy.finish(rs)} if rs.strategy else {}),
             "status": rs.status, "answer": rs.final_answer,
             "error": rs.error_msg or None, "budget": summary,
             "trajectory": traj_str,

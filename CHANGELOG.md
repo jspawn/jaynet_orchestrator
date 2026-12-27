@@ -5,6 +5,25 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.84.0 — 2026-12-27
+
+- **Execution strategies.** Admin → Config lets you set a default level
+  and override individual task families. Worker guidance follows the
+  requested strength across swaps and resumes. Existing permissions,
+  routing priorities and budget ceilings still apply.
+- **Research discovery.** The parent tracks clues, diversifies search
+  attempts and reserves time for verification and synthesis. Public
+  research evaluations can share findings within the case and use a
+  verified local brain for parallel workers when eligible.
+- **Strategy comparisons.** Benchmark variants can set a strategy level
+  for the brain and workers. Admin reports case-weighted results, phase
+  usage and gains against matched Off controls. Older results without
+  strategy data are counted separately.
+- **IceWall.** The optional IceWall-8B reference preset targets a security
+  decision endpoint and stays outside chat routing.
+- **Known dependency finding.** The optional tools audit reports
+  CVE-2026-137940 for Pillow 13.0.0 and lists no fixed version.
+
 ## 1.83.0 — 2026-12-27
 
 - **Automatic browser reads.** With JayNet Browser v0.3.0 and its optional

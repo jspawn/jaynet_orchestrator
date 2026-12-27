@@ -237,8 +237,10 @@ class AgentSpawn(Tool):
                 worker_base = worker_prompt.resolve(strength, ctx.config)
             if tools is None and strength in worker_prompt.DIRECT_TOOLS:
                 tools = list(worker_prompt.DIRECT_TOOLS[strength])
+        from runtime.tool_base import strategy_options
         child = await ctx.spawn(
             task,
+            **strategy_options(ctx, strength),
             tools=tools,
             **({"base_system": worker_base} if worker_base else {}),
             model=model,

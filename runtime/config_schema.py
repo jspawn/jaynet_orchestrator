@@ -69,6 +69,7 @@ class BudgetsConfig(_Section):
 class EvalConfig(_Section):
     search_control_interval: int = 5
     public_auto_swarm: bool = True
+    public_prefer_brain_swarm: bool = False
     public_swarm_iterations: int = 32
     public_search_fallback_engines: str = "bing,yahoo"
     enabled: bool = True
@@ -336,6 +337,24 @@ class AgentConfig(_Section):
     ledger_commits: bool = False
     max_bounces_per_answer: int = 3
     strength_gate: StrengthGateConfig = StrengthGateConfig()
+    strategies: dict[str, str] = {
+        "default": "auto",
+        "coding": "inherit",
+        "bugtrace": "inherit",
+        "security": "inherit",
+        "research": "inherit",
+        "osint": "inherit",
+        "reasoning": "inherit",
+        "writing": "inherit",
+        "creative": "inherit",
+        "vision": "inherit",
+        "ocr": "inherit",
+        "stt": "inherit",
+        "dom-analysis": "inherit",
+        "multi-step": "inherit",
+        "orchestration": "inherit",
+        "swarm": "inherit",
+    }
     worker_prompt: bool = True
     worker_prompts: dict[str, str] = {}
     role_temperature: dict[str, float] = {
@@ -366,6 +385,7 @@ class SecurityConfig(_Section):
 
 
 class LoopGuardConfig(_Section):
+    research_discovery: bool = True
     research_failures: int = 3
     research_cooldown_s: int = 60
     clarify_destructive: bool = True

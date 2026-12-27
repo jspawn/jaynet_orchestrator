@@ -245,6 +245,7 @@ class EvalStore:
                              ("overlay_version", "INTEGER"),
                              ("overlay_hash", "TEXT"),
                              ("delegation_json", "TEXT"),
+                             ("strategy_json", "TEXT"),
                              ("privacy_json", "TEXT")):
                 if col not in cols:
                     self._conn.execute(
@@ -285,6 +286,7 @@ class EvalStore:
                       overlay_version: int | None = None,
                       overlay_hash: str | None = None,
                       delegation_json: str | None = None,
+                      strategy_json: str | None = None,
                       privacy_json: str | None = None) -> dict:
         import runtime
         blob = _transcript_blob(transcript)
@@ -296,15 +298,15 @@ class EvalStore:
                 " judge_model, cost_usd, tokens, elapsed_s, status, run_ids,"
                 " transcript, brain, benchmark, version, fallback, git_sha,"
                 " git_dirty, prompt_hash, config_hash, specialist_preset,"
-                " model_files, cache_hit_ratio, overlay_version, overlay_hash, delegation_json, privacy_json)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " model_files, cache_hit_ratio, overlay_version, overlay_hash, delegation_json, strategy_json, privacy_json)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (test_id, time.time(), int(passed), score, judge_notes,
                  judge_model, round(cost_usd, 6), int(tokens),
                  round(elapsed_s, 2), status, json.dumps(run_ids), blob, brain,
                  int(benchmark), runtime.__version__, fallback, git_sha,
                  (None if git_dirty is None else int(bool(git_dirty))),
                  prompt_hash, config_hash, specialist_preset, model_files,
-                 cache_hit_ratio, overlay_version, overlay_hash, delegation_json, privacy_json))
+                 cache_hit_ratio, overlay_version, overlay_hash, delegation_json, strategy_json, privacy_json))
             row = self._conn.execute("SELECT * FROM results WHERE id=?",
                                      (cur.lastrowid,)).fetchone()
         return dict(row)
@@ -421,6 +423,14 @@ class EvalStore:
                 "SELECT id, test_id, brain, passed, elapsed_s, run_ids, delegation_json "
                 "FROM results" + where, args).fetchall()
         return report(rows, trace_db=trace_db)
+
+    def strategy_report(self, since_ts=None, brain=None) -> dict:
+        from runtime.eval_strategies import report
+        where, args = self._filters(since_ts, brain)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT test_id, brain, passed, strategy_json FROM results" + where, args).fetchall()
+        return report(rows)
 
     def privacy_stats(self, since_ts=None, brain=None) -> dict:
         """Count valid attempts. Missing, malformed and partial telemetry stays unknown."""

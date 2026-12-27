@@ -280,6 +280,135 @@ needed. Workers stay non-admin. Only verified live identities receive
 requests. If none qualify, fanout uses the default route. Disable the
 setting to use only already running replicas.
 
+### Execution strategies
+
+Use **Admin → Config → Execution strategies** to choose a default level
+and override individual families. Inherit follows the default. Auto uses
+lightweight for simple edits, standard for recognized tasks, and deep for
+security, debugging, long or explicitly complex requests. Unclassified
+tasks stay direct. Off disables strategy guidance and discovery. Lightweight
+records direct execution without adding phase prompts. Existing worker
+prompts, research evidence checks, privacy rules and verification guards
+remain in force at every level.
+
+Standard adds brief task guidance and can react to later tool results.
+Deep allows additional reminders when progress stalls or workers finish.
+No level forces extra model calls. A single-turn writing task may therefore
+show only the audience phase. Phase names describe the guidance in effect
+for a turn and do not certify that the model performed an internal review.
+
+| Task | What to look for |
+|---|---|
+| Coding, bugtrace, security | Inspect the problem, use failure signals to refine the diagnosis and verify edits. A successful check must come in a later batch than the last observed edit. |
+| Reasoning | Check assumptions, constraints and counterexamples. |
+| Writing, creative | Preserve audience, voice and form. Review the output against the brief. |
+| Vision, OCR, speech, DOM | Validate uncertain observations, names, numbers and page state. |
+| OSINT, research | Corroborate evidence and separate leads from confirmed claims. See the discovery planner below. |
+| Multi-step, orchestration, swarm | Check dependencies, reconcile results and identify missing work. |
+
+**Benchmark comparison.** Create two variants in one batch with identical
+settings except labels and strategy level. Use Off for one and Auto or an
+explicit level for the other. Configured keeps the installed defaults.
+The override applies to the brain and its workers for that variant only.
+Select both labels in Eval details and open Strategy effectiveness.
+
+Final pass averages repetitions within a case, then weights cases equally.
+Gain compares matched cases against the explicit Off variant in percentage
+points. Matching requires the same batch, case, brain identity, task family,
+judge, tool settings, provenance and remaining variant options. A dash
+means no comparison is available. Worker rows describe final outcomes when
+those workers participated. Multiple workers in one group count once per
+run for pass rate. The call and phase counts include each invocation.
+Checks measure observed successful `code.check` results after edits and
+cannot establish test coverage. Invalid runs and fallbacks are excluded.
+Older results without strategy telemetry are counted separately.
+
+### Research discovery
+
+With `loop_guard.research_discovery` enabled (default), the parent plans
+research evaluations and explicit research requests in chat when web
+tools are available. Ordinary chat detection uses request wording, so
+phrases such as “research offline” or “investigate this repo” are excluded.
+Private results stop the planner. The separate private deep-research
+workflow retains its own frontier, permissions and storage.
+
+The planner splits the request into up to eight clues. It ranks clues by
+page coverage, assignments and leads. The most consumed of the time, cost,
+iteration and token budgets sets the latest point for each phase.
+A run can answer early. No phase grants additional budget.
+
+| Phase | Target share | What changes |
+|---|---:|---|
+| Discovery | 35% | Suggest independent searches and distinct assignments where fanout is available. |
+| Expansion | 25% | Follow promising unread links, prioritizing gaps and pages connecting clues. |
+| Verification | 25% | Test the weakest link and a rival explanation against original records. Verified public cases close delegation, including extraction workers. |
+| Synthesis | 15% | Reconcile contradictions, state uncertainty and respect the requested answer format. |
+
+Three distinct leads over two turns, a read page or a completed delegation can advance
+the run to expansion. Two pages covering all clues can advance it to
+verification. Two dry turns or repeated failed lookups trigger a change of
+approach. When automatic direct search keeps returning stale results, the
+configured metasearch endpoint can go first on the next search. Explicit
+source choices and backend permissions still apply. Four dry turns advance
+to verification and six to synthesis. Dry turns are research turns adding
+no new lead, page or structured worker claim.
+
+The model still chooses whether to delegate. The runtime assigns starting
+clues to verified public web workers and rotates roles in chat without
+forwarding the private question. Verification and synthesis are advisory
+in regular chats. Verified public cases close tools for synthesis after
+research has begun, subject to existing verifier and recovery controls.
+
+The per-turn research map is attached as untrusted tool data. It connects
+candidate labels to clues and source URLs through word overlap in read
+passages. Title-derived names need a matching read passage. Worker claims
+remain labeled as reports. A mention, conflict or unlinked clue requires
+interpretation by the model. No similarity score establishes truth.
+The map is ephemeral and never written to the durable research collection.
+
+Inspect `model_start` → `discovery` for phase, action, clue coverage,
+leads, page count, linked candidates and dry turns. These counters omit
+the actual question, candidates and source text.
+
+### Sharing the brain and research findings
+
+To share a concurrent local server, give the assigned brain preset the
+`swarm` strength and place it in the desired catalog order. This applies
+to explicit swarm fanout and automatic public research. For an evaluation
+comparison only, `eval.public_prefer_brain_swarm: true` gives the assigned
+local brain first priority for verified public web fanout without a tag.
+It defaults to false. An explicit model still takes precedence. The brain
+must be allowed, active in the catalog and serving its configured identity.
+If verification fails, JayNet tries other eligible swarm presets. The
+shared route never starts a second brain or changes the selected brain.
+
+A shared batch limits concurrent workers to the preset profile's
+`concurrency` setting, then `orchestrator.local_concurrency.local-orchestrator`
+(default four). Each worker has a separate context and directory.
+Concurrent requests share the loaded weights and compete for KV cache.
+Set the limit to match the server's capacity.
+
+The verified public case owns a temporary in-memory research board. The
+brain and swarm workers share screened page excerpts as they read them,
+failed URLs with short reason codes, and unverified worker reports.
+The board keeps up to 64 distinct pages, 128 failed URLs and 12 reports.
+The next request can attach four peer pages, four failures and three
+reports to a tool message. The parent already gets the worker reports
+directly. No peer content is inserted into instructions, credited as a
+personal read or carried over to another case. Privacy stops disable sharing.
+A failed URL loses priority in search results until successfully read.
+Other pages on that host remain eligible.
+
+Workers rotate between rival candidates, disproof and working backwards.
+Overlap in distinctive assignment terms or combinations of original clues
+prompts a different starting point. The parent gets up to three reminders
+to reconcile findings and directly verify a decisive source. The
+`research_context` trace includes cumulative `worker_reports`, `merge_prompts`,
+`repeated_assignments`, `search_hits` and `failed_reads`. Reader 0 is the
+parent. `peer_pages` counts peer excerpts attached to the current turn.
+`peer_reads` counts distinct previously shared pages this reader also
+retrieved. These counters measure follow-up, not answer correctness.
+
 Verified public web workers automatically routed to swarm replicas get
 `eval.public_swarm_iterations` turns each (default 32). Explicit child
 budgets take priority. Ordinary subagents and fallback routes keep their

@@ -85,7 +85,7 @@ EVENTS: dict[str, EventSpec] = {
         optional={"error": _StrOpt, "budget": (dict,), "trajectory": (str,),
                   "guard_rejections": (int,), "overthinking_markers": (int,),
                   "prompt_tokens": (int, _NoneT), "context_tokens": (int, _NoneT),
-                  "open_must": (list,),
+                  "open_must": (list,), "strategy": (dict,),
                   # web fast-paths (quick-reply/slash/compact) shape:
                   "iterations": (int,), "cost_usd": _Num,
                   "total_tokens": (int,), "latency_ms": (int,),
@@ -94,7 +94,7 @@ EVENTS: dict[str, EventSpec] = {
     # ---- model traffic ----
     "model_start": EventSpec(
         required={"model": (str,), "stream": (bool,)},
-        optional={"research_context": (dict,)},
+        optional={"research_context": (dict,), "discovery": (dict,), "strategy": (dict,)},
         doc="a model call is starting (UI prefill indicator)"),
     "model_turn": EventSpec(
         required={"model": (str,), "content": _StrOpt, "tool_calls": (list,)},

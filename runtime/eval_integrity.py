@@ -65,6 +65,7 @@ class Integrity:
     backend_interrupted: bool = False
     backend_unavailable: bool = False
     limits: dict[str, list[int]] = field(default_factory=dict)
+    strategies: list[dict] = field(default_factory=list)
 
     def observe(self, depth, event, iteration, data):
         """Keep only bounded, harness-generated diagnostics in the judge transcript."""

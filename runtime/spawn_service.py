@@ -256,7 +256,7 @@ class SpawnService:
         child: dict, model: str | None, child_tools: list[str] | None,
         child_ceiling: list[str] | None, tool_expansion: bool,
         work_root: Any, name: str | None, base_system: str | None,
-        vision: bool | None, child_share: bool, initial_taint: bool,
+        vision: bool | None, child_share: bool, initial_taint: bool, strategy_strength=None,
     ) -> None:
         answer = str(child.get("answer") or "")
         hist = list(prev_history) + [
@@ -268,6 +268,7 @@ class SpawnService:
         prev_meta = (self._sessions.get(cid) or {}).get("meta")
         self._sessions[cid] = {
             "history": hist,
+            "strategy_strength": strategy_strength,
             "model": model,
             "tools": list(child_tools) if child_tools is not None else None,
             "tool_ceiling": list(child_ceiling) if child_ceiling is not None else None,
@@ -420,7 +421,8 @@ class SpawnService:
                     vision: bool | None = None,
                     tool_expansion: bool = False,
                     tool_ceiling: list[str] | None = None,
-                    resume_id: str | None = None, research_swarm: bool = False) -> dict:
+                    resume_id: str | None = None, research_swarm: bool = False,
+                    strategy_strength: str | None = None) -> dict:
         from runtime.preset_store import alias_allowed
         policy = eval_privacy.current()
         eff_model = model or getattr(self.runtime, "model", None)
@@ -502,7 +504,7 @@ class SpawnService:
             from .research import worker_task
             if policy:
                 _child_wr = str(policy.worker_root(_child_wr))
-            task = worker_task(task, eval_privacy.active_research(), name, child_tools)
+            task = worker_task(task, eval_privacy.active_research(), name, child_tools, swarm=research_swarm)
             await emit("subagent_start", budget_obj.iterations, {
                 "name": name or "sub-agent", "depth": self.depth + 1,
                 "model": model or self.runtime.model, "tools": child_tools,
@@ -527,8 +529,11 @@ class SpawnService:
             # child boundary. Without these, an eval child silently falls back to
             # the live memory/RAG/project stores instead of its per-case sandbox.
             child_run_overrides = {
-                k: self.run_overrides[k] for k in ("tools_patch", "config_patch")
+                k: self.run_overrides[k] for k in ("tools_patch", "config_patch", "_strategy_level")
                 if k in (self.run_overrides or {})}
+            strategy_strength = strategy_strength or (sess or {}).get("strategy_strength")
+            if strategy_strength:
+                child_run_overrides["_strategy_strength"] = strategy_strength
             if research_swarm:
                 child_run_overrides["_research_swarm"] = True
             if policy:
@@ -588,7 +593,7 @@ class SpawnService:
                 child_ceiling=child_ceiling, tool_expansion=tool_expansion,
                 work_root=_child_wr, name=name, base_system=base_system,
                 vision=vision, child_share=child_share,
-                initial_taint=child_init_taint,
+                initial_taint=child_init_taint, strategy_strength=strategy_strength,
             )
         finally:
             if tree := getattr(self.parent_ctx, "run_tree", None):

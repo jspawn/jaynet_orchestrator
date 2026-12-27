@@ -57,6 +57,9 @@ class RunTree:
         guard = config.get("loop_guard") or {}
         self.cooldown = guard.get("research_cooldown_s", 60)
         self.threshold = guard.get("research_failures", 3)
+        from .strategies import StrategyBoard
+        self.strategy_board = StrategyBoard()
+        self.discovery = None
         self.pending: set[bytes] = set()
         self.failures: dict = {}
         self.failed_reads: dict[bytes, float] = {}

@@ -24,6 +24,12 @@ answer capped); `GET /api/admin/evals/run-status`
 reports the eval suite in flight (`running`, `current`, `last`,
 `cancelling`).
 
+The Admin UI reads `GET /api/admin/evals/strategies` with optional
+`days` (30 by default, 0 for all history) and `brain` (comma-separated
+labels). Without labels it excludes benchmark variants. The response
+contains grouped `rows` and a count of `unknown` runs. See
+[execution strategies](testing.md#execution-strategies) for comparison rules.
+
 ## Auth
 
 All endpoints except `GET /api/health` require a **per-user API token**

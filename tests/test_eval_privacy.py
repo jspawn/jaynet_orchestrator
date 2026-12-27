@@ -290,6 +290,8 @@ async def test_parallel_public_workers_preserve_both_reports(official, tmp_path,
         name = message.splitlines()[0]
         assert kwargs["budget_overrides"]["max_iterations"] == 32
         assert kwargs["run_overrides"]["_research_swarm"] is True
+        assert kwargs["run_overrides"]["_strategy_strength"] == "swarm"
+        assert kwargs["run_overrides"]["_strategy_level"] == "deep"
         calls.append((directory, kwargs["model"], message))
         (directory / "FINDINGS.md").write_text(name)
         await asyncio.sleep(0)
@@ -300,7 +302,8 @@ async def test_parallel_public_workers_preserve_both_reports(official, tmp_path,
     rt.run = run
     store = EvalStore(tmp_path / "eval.db")
     try:
-        row = await eval_runner.run_case(rt, eval_privacy.approve([official])[0], store)
+        row = await eval_runner.run_case(rt, eval_privacy.approve([official])[0], store,
+                                         variant={"strategy_level": "deep"})
     finally:
         store.close()
     assert len(calls) == 2, row["transcript"]

@@ -522,3 +522,73 @@ def test_public_swarm_authorized_once_and_only_verified_replicas_are_used(tmp_pa
     launch.assert_awaited_once()
     live.return_value = [{"idx": 0, "target": "local-preset-w"}]
     assert asyncio.run(_research_batch(ctx, {}, 2, ""))[0] == [("local-preset-w", "w")]
+
+
+def test_public_swarm_shares_brain_with_bounded_parallelism(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from runtime import eval_privacy
+    from tools.model import catalog
+
+    policy = eval_privacy.Privacy(public=True, research=True, allowed=frozenset({"web.search"}))
+    monkeypatch.setattr(eval_privacy, "current", lambda: policy)
+    calls = []
+    active = peak = 0
+
+    async def spawn(task, **kw):
+        nonlocal active, peak
+        calls.append(kw)
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        return {"status": "ok", "answer": task}
+
+    ctx = _ctx(spawn)
+    brain = {"alias": "local-orchestrator", "port": 8090, "served_id": "shared",
+             "profile": {"concurrency": 2}}
+    ctx.config.update(models={"slots": {"brain": "shared"}, "presets": {
+        "shared": brain, "small": {"alias": "local-swarm", "port": 8091, "served_id": "small"}}},
+        eval={"public_prefer_brain_swarm": True})
+    monkeypatch.setattr(catalog, "strength_plans", AsyncMock(return_value=[{"mode": "live", "preset": "small"}]))
+    probe = AsyncMock(return_value=["shared"])
+    monkeypatch.setattr(catalog.S, "query_model_ids", probe)
+    launch = AsyncMock()
+    monkeypatch.setattr(catalog, "launch_swarm_replica", launch)
+    result = asyncio.run(AgentFanout().execute({"tasks": list("abcde")}, ctx))
+    assert result.result["succeeded"] == 5 and peak == 2
+    assert all(c["research_swarm"] and c["model"] == "local-preset-shared" for c in calls)
+    probe.return_value = ["small"]
+    result = asyncio.run(AgentFanout().execute({"tasks": ["a", "b"]}, ctx))
+    assert result.result["model"] == "local-preset-small"
+    launch.assert_not_awaited()
+
+
+def test_shared_swarm_order_and_scope(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tools.agent.fanout import _swarm_plans
+    from tools.model import catalog
+
+    brain = {"alias": "local-orchestrator", "served_id": "q", "strengths": ["swarm"]}
+    models = {"presets": {"q": brain, "v": {"alias": "local-swarm"}}, "slots": {"brain": "q"}}
+    config = {"models": models}
+    monkeypatch.setattr(catalog, "strength_plans", AsyncMock(return_value=[{"mode": "live", "preset": "v"}]))
+
+    def order():
+        return [p["preset"] for p in asyncio.run(_swarm_plans(config))]
+
+    assert order() == ["q", "v"]
+    models["routing_order"] = ["v", "q"]
+    assert order() == ["v", "q"]
+    for key, value in [("archived", True), ("remote_host", "remote"), ("served_id", "")]:
+        brain[key] = value
+        assert order() == ["v"]
+        del brain[key]
+    brain["served_id"] = "q"
+    models["allowed_presets"] = ["v"]
+    assert order() == ["v"]
+    del models["allowed_presets"]
+    brain["strengths"] = []
+    config["eval"] = {"public_prefer_brain_swarm": True}
+    assert order() == ["v"]

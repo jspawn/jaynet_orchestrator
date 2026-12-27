@@ -2485,6 +2485,8 @@ async def _execute_case_turns(ctx: _CaseRun) -> dict | None:
         if ((variant or {}).get("harness") == "brain"
                 or (variant or {}).get("tools_only") is not None):
             run_overrides["architect_mode"] = "direct"
+        if variant and variant.get("strategy_level"):
+            run_overrides["_strategy_level"] = variant["strategy_level"]
         if variant and variant.get("allowed_presets"):
             # Run-local model routing restriction; the shared catalog is untouched.
             run_overrides["config_patch"].setdefault("models", {})[
@@ -2815,6 +2817,8 @@ async def _finalize_result(ctx: _CaseRun, store: EvalStore, judged: dict,
 
     from runtime.eval_delegation import snapshot, substitutions
     evidence = await asyncio.to_thread(snapshot, ctx, prov, judged["judge_model"])
+    from runtime.eval_strategies import snapshot as strategy_snapshot
+    prov["strategy_json"] = strategy_snapshot(ctx, prov, judged["judge_model"], evidence)
     prov["delegation_json"] = evidence
     replacements = substitutions(evidence)
     fb = _fallback_fields(runtime, case_t0, ctx.fallback_tag or None,
