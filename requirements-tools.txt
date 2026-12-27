@@ -3,10 +3,8 @@
 #
 #   uv pip install --python .venv/bin/python -r requirements-tools.txt
 #
-# Everything here is loaded lazily and degrades gracefully when missing
-# (web.render/browser.* report "playwright not available", code.execute
-# charts simply can't be created).
-matplotlib>=3.8.0    # code.execute charts (Agg backend, no display)
+# Extras load lazily. Python snippets can generate SVG charts with
+# save_chart even on the minimal install.
 playwright>=1.52     # web.render + browser.* — also needs a browser:
                      # `.venv/bin/playwright install chromium` or a CDP
                      # container (see tools.web cdp_endpoint in runtime.yaml)

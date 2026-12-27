@@ -4,7 +4,7 @@ Two languages, one verb:
 - language=bash (default): a shell command for the inner dev loop —
   `pytest tests/x.py::test_y`, `make`, `npm test`, `cargo build`, `ruff`.
 - language=python: a short Python snippet for math, JSON/regex parsing, quick
-  computation, small plots. numpy/matplotlib available (Agg backend forced);
+  computation, small plots. NumPy and save_chart for SVG plots;
   files written to the ORCH_EXEC_OUT dir come back as written_files (that's
   how charts get out); relative file ops land in the persistent ORCH_EXEC_WORK
   workspace that survives across calls within the run.
@@ -203,6 +203,8 @@ def _cpu_limit(timeout_s: int) -> str:
 
 # --- python snippet machinery (absorbed from the old code.execute) -----------
 
+# Snippets can run where the JayNet source tree is unavailable.
+_CHART_SOURCE = Path(__file__).with_name("chart.py").read_text(encoding="utf-8")
 _PREAMBLE = """\
 # Auto-injected preamble: bounded imports, no network, no fs writes outside cwd
 import sys, os
@@ -217,7 +219,7 @@ sys.path = [p for p in sys.path if p and (
 # Persistent per-run workspace (set when the run has a work_root): relative
 # file ops land in ORCH_EXEC_WORK and survive across code.run python calls.
 os.chdir(os.environ.get('ORCH_EXEC_WORK') or os.getcwd())
-"""
+""" + _CHART_SOURCE
 
 # Stream caps returned inline for python mode; past a cap the FULL text is
 # written to the artifact dir and the path travels instead.
@@ -282,7 +284,9 @@ class CodeRun(Tool):
         "python loop over all files beats N separate fs.grep/code.run "
         "calls — per-file tool loops burn your iteration budget. "
         "Python mode: "
-        "numpy/matplotlib available (Agg backend); save files to the "
+        "NumPy and save_chart(labels, values, kind='bar', title='', "
+        "filename='chart.svg') available (bar or line, writes SVG to "
+        "ORCH_EXEC_OUT). Save other files to the "
         "ORCH_EXEC_OUT dir (os.environ['ORCH_EXEC_OUT']) — they come back as "
         "written_files, hand them to the user with deliver.files. Relative "
         "file ops land in the persistent ORCH_EXEC_WORK workspace: files "
@@ -619,7 +623,7 @@ class CodeRun(Tool):
         marker = f"ORCH_PY_{uuid.uuid4().hex[:8]}"
         pre = ("import os\n"
                "os.chdir(os.environ.get('ORCH_EXEC_WORK') or os.getcwd())\n")
-        command = (f"python3 - <<'{marker}'\n{pre}"
+        command = (f"python3 - <<'{marker}'\n{pre}{_CHART_SOURCE}\n"
                    f"{textwrap.dedent(code)}\n{marker}")
         args2 = dict(args)
         args2["env"] = {**env_add,

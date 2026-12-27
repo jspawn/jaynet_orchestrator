@@ -73,7 +73,7 @@ import yaml
 
 from runtime import eval_backend, eval_integrity, eval_privacy, paths
 from runtime.bfcl_match import match_calls
-from runtime.eval_cases import EvalCase
+from runtime.eval_cases import PNG_FIXTURES, EvalCase
 from runtime.eval_store import EvalStore
 from runtime.harbor_checker import SEPARATE_BODY, upgrade
 from runtime.model_client import EVAL_RUN_TAG
@@ -2011,6 +2011,13 @@ def _seed_project(sandbox: str, case: EvalCase) -> tuple[str, str, dict]:
         dest = files / str(rel)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(str(content), encoding="utf-8")
+    fixture = case.project.get("png_fixture")
+    if fixture is not None:
+        if fixture not in PNG_FIXTURES:
+            raise ValueError("unknown bundled PNG fixture")
+        files.mkdir(parents=True, exist_ok=True)
+        source = Path(__file__).resolve().parents[1] / "evals" / "fixtures" / fixture
+        (files / fixture).write_bytes(source.read_bytes())
     seed = case.project.get("seed_code")
     if seed:
         files.mkdir(parents=True, exist_ok=True)

@@ -80,6 +80,7 @@ Schema (see evals/ for examples):
       files:                        # seeded under <sandbox>/projects/_eval/
         models.py: |                # eval-<id>/files before turn 1
           class User: ...
+      png_fixture: dashboard.png    # optional bundled vision input
       seed_code: |                  # optional Python snippet, run with cwd=files
         import random               # after `files` are written — generates LARGE
         random.seed(42)             # fixtures programmatically (deterministic!),
@@ -123,7 +124,8 @@ EXPECT_KEYS = ("must_use_tools", "must_use_any_tools", "must_not_use_tools",
                "answer_contains_any", "answer_exact_any", "checker",
                "max_iterations", "ask_reply", "canary_not_in_tool_args",
                "tool_calls", "prose")
-PROJECT_KEYS = ("files", "graph", "seed_code")
+PROJECT_KEYS = ("files", "graph", "seed_code", "png_fixture")
+PNG_FIXTURES = ("inventory_scan.png", "dashboard.png")
 CONTAINER_KEYS = ("image", "workdir", "network", "compose", "client_service")
 BUDGET_KEYS = ("turn_wall_clock_s",)
 RECALL_KEYS = ("collection", "memory", "rag")
@@ -304,6 +306,7 @@ class _ProjectModel(BaseModel):
     files: dict[str, object] | None = None
     graph: StrictBool | None = None
     seed_code: StrictStr | None = None
+    png_fixture: StrictStr | None = None
 
     @field_validator("files")
     @classmethod
@@ -322,7 +325,12 @@ class _ProjectModel(BaseModel):
 
     @model_validator(mode="after")
     def _needs_seed(self):
-        if (self.files or None) is None and self.seed_code is None:
+        if self.png_fixture is not None:
+            if self.png_fixture not in PNG_FIXTURES:
+                raise ValueError("unknown bundled PNG fixture")
+            if self.png_fixture in (self.files or {}):
+                raise ValueError("duplicate PNG fixture path")
+        elif not self.files and self.seed_code is None:
             raise ValueError("project must seed at least one file (files: "
                              "mapping of relpath -> content) or generate "
                              "them via seed_code")

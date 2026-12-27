@@ -3,7 +3,7 @@
 # LiteLLM is intentionally NOT here — it lives in its own venv (litellmenv)
 # because its proxy extra pins exact versions of httpx/pydantic/tiktoken/etc.
 # that would otherwise fight the model tooling. See requirements-litellm.txt.
-# Optional heavy extras (matplotlib charts, playwright browser) live in
+# Optional heavy extras (Playwright browser, spreadsheet support) live in
 # requirements-tools.txt — the core works without them.
 httpx>=0.27.0
 pydantic>=2.7.0

@@ -58,12 +58,12 @@ setup. The manual path:
 3. **Python envs.**
    ```
    uv venv .venv && uv pip install --python .venv/bin/python -r requirements.lock          # pinned, tested set — the .txt files are the float-versions fallback
-   uv pip install --python .venv/bin/python -r requirements-tools.lock      # recommended: charts + browser rendering (superset of requirements.lock)
+   uv pip install --python .venv/bin/python -r requirements-tools.lock      # recommended for browser rendering and spreadsheets (superset of requirements.lock)
    uv venv litellmenv && uv pip install --python litellmenv/bin/python -r requirements-litellm.lock   # pinned, tested set (litellm 1.113.3 / meteorjson, Python 3.14) — use the .txt only if you must float versions
    uv pip install --python .venv/bin/python -r requirements-test.txt       # dev only
    ```
    `requirements.txt` is the minimal core; `requirements-tools.txt` adds the
-   heavy optional extras (matplotlib, playwright). Everything in it is loaded
+   optional extras including Playwright and OpenPyXL. Everything in it is loaded
    lazily — the core runs fine without it. LiteLLM gets its own venv because
    its `[proxy]` extra pins exact versions of httpx/pydantic/tiktoken that
    would otherwise fight the runtime venv.
@@ -115,6 +115,40 @@ setup. The manual path:
 Optional pieces: see step 0 — plus cloud API keys in the env file for
 `llm.call` escalation, strength-ranked cloud specialists, or `/imp` cloud
 brains in **All models** chats.
+
+## Charts in Python snippets
+
+The core install includes `save_chart` in Python snippets for `code.run` and
+`code.execute`. It writes a self-contained SVG into `ORCH_EXEC_OUT` and
+returns its path. Use `deliver.files` with the path in `written_files`.
+
+```python
+save_chart(["Jan", "Feb", "Mar"], [12, 19, 15], title="Orders", filename="orders.svg")
+save_chart(["Jan", "Feb", "Mar"], [-2, 4, 3], kind="line", filename="change.svg")
+```
+
+Use 1–200 labels and the same number of finite values. Choose a unique
+filename per chart. The default is `chart.svg` and the default kind is `bar`.
+
+### Optional Matplotlib environment
+
+For existing snippets using Matplotlib, create a separate environment
+from the installation root. Matplotlib brings in Pillow, including the
+ImageMath advisory CVE-2026-137940 in Pillow 13.0.0. Review the selected
+versions before enabling this option. The default SVG helper avoids both packages.
+
+```bash
+uv venv --python .venv/bin/python .venv-plots
+uv pip install --python .venv-plots/bin/python -r requirements-plots.txt
+uv pip check --python .venv-plots/bin/python
+```
+
+Set `tools.code.python` to `.venv-plots/bin/python` in the runtime configuration.
+This selects the interpreter for **all host Python snippets**. Other dependencies
+needed by those snippets must also be installed there. JayNet itself continues
+to run in `.venv`. Firejail settings still apply. Container and devbox snippets
+use the interpreter and packages in their own images. Restore `.venv/bin/python`
+to return to the default host interpreter.
 
 ## Preparing llama.cpp
 

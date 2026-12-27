@@ -13,6 +13,7 @@ __pycache__/
 *.py[co]
 .pytest_cache/
 .venv/
+.venv-plots/
 .DS_Store
 /data
 

@@ -53,7 +53,7 @@ fi
 summary="$(printf '%s\n' "$raw" | grep -E '^Found [0-9]+ error' || true)"
 # import-not-found/import-untyped are environment noise, not code signals:
 # the CI install set (requirements.lock) deliberately lacks the optional
-# tool deps (playwright, Pillow, pypdf, mcp, …) and type stubs, so a host
+# tool deps (playwright, openpyxl, pypdf, mcp, …) and type stubs, so a host
 # without them reports errors a full dev venv never sees. Real import
 # breakage is covered by the test suite actually importing these modules.
 current="$(printf '%s\n' "$raw" | grep ': error:' \

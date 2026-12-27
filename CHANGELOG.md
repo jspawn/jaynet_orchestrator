@@ -5,6 +5,23 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.85.0 — 2026-12-27
+
+- **SVG charts.** Python snippets in `code.run` and `code.execute` can
+  call `save_chart(labels, values)` for bars or pass `kind="line"` for a
+  line chart. The SVG is returned in `written_files`.
+- **Dependency change.** Standard installations no longer include Matplotlib
+  or Pillow. Existing environments retain previously installed packages
+  until synchronized. See `docs/upgrading.md` for migration instructions.
+  For snippets that import Matplotlib,
+  configure a separate host interpreter using `requirements-plots.txt`.
+  That optional environment still depends on Pillow.
+- **Vision and screenshots.** The two built-in vision evaluations now use
+  bundled PNGs identical to the original generated images. Playwright
+  captures the README image directly from the finished chat.
+- **Spreadsheets.** The tools lockfile now includes the declared OpenPyXL
+  dependency for reading spreadsheet files.
+
 ## 1.84.1 — 2026-12-27
 
 - **Project and tool boundaries.** Chat and API runs validate project

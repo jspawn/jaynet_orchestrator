@@ -1,0 +1,3 @@
+# Optional host Python sandbox only. Install in .venv-plots, never in .venv.
+# Matplotlib depends on Pillow. See docs/manual_installation.md before enabling.
+matplotlib>=3.11.1

@@ -248,7 +248,7 @@ def demo_chat(page, base: str, token: str, out: Path, prompt: str):
             tog.click()
             page.wait_for_timeout(400)
         redact(page, DEMO_REDACT)
-        page.screenshot(path=str(out / "chat-run.png"))
+        capture_finished_chat(page, out)
         print("  chat-run.png                (finished turn)")
         chat_id = page.evaluate("() => (typeof chat !== 'undefined') "
                                 "&& chat.saved ? chat.id : null")
@@ -312,7 +312,6 @@ def main():
             page = ctx.new_page()
             demo_chat(page, base, token, out, args.demo_prompt)
             browser.close()
-            hero_crop(out)
             print(f"done — demo shots in {out}")
             return
 
@@ -393,21 +392,18 @@ def main():
 
         browser.close()
 
-    hero_crop(out)
     print(f"done — {len(list(out.glob('*.png')))} PNGs in {out}")
 
 
-def hero_crop(out: Path):
-    # README hero: full clean frame of chat-run.png (includes the swarm/delegate
-    # card, merged answer table, action bar, composer, and live models footer).
-    src = out / "chat-run.png"
-    if src.exists():
-        try:
-            from PIL import Image
-            img = Image.open(src)
-            img.crop((0, 0, img.width, min(940, img.height))).save(out / "chat-hero.png")
-        except ImportError:
-            print("note: PIL not installed — skipping chat-hero.png crop")
+def capture_finished_chat(page, out: Path):
+    """Capture the redacted viewport and the top 940 CSS pixels for the README."""
+    frame = page.screenshot(path=str(out / "chat-run.png"))
+    viewport = page.viewport_size or VIEWPORT
+    if viewport["height"] <= 940:
+        (out / "chat-hero.png").write_bytes(frame)
+    else:
+        page.screenshot(path=str(out / "chat-hero.png"),
+                        clip={"x": 0, "y": 0, "width": viewport["width"], "height": 940})
 
 
 if __name__ == "__main__":

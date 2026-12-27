@@ -71,6 +71,14 @@ upgrading from a very old checkout.
   `uv pip install --python .venv/bin/python -r requirements-tools.lock` and
   `uv pip install --python litellmenv/bin/python -r requirements-litellm.lock`,
   or re-run `scripts/setup.sh`).
+- **Chart dependencies.** Existing environments keep packages removed from
+  lockfiles. For a dedicated JayNet runtime, use
+  `uv pip sync --python .venv/bin/python requirements-tools.lock --dry-run`
+  to review removals, then repeat without `--dry-run` if appropriate.
+  Sync removes all unlisted packages, including development tools. For a
+  shared environment, create a fresh environment instead. See
+  [charts in Python snippets](manual_installation.md#charts-in-python-snippets)
+  for SVG examples and optional Matplotlib setup.
 - **Breaking changes** are listed in `CHANGELOG.md` under the version —
   read it before upgrading across a minor bump (e.g. `1.56 → 1.57`), not just
   patches.
