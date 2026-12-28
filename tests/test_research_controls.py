@@ -509,3 +509,102 @@ def test_compact_worker_table_preserves_continuation_clues_and_partial_conflicts
     assert not other["conflicts"]
     assert notes.issue("FINAL ANSWER: A Show (CBS, 1995)")
     assert not notes.issue("FINAL ANSWER: Another Show")
+
+
+def test_research_progress_requires_new_clue_evidence_even_in_mixed_turns():
+    notes = ResearchNotes("When was the station manager employed?")
+    rs = SimpleNamespace(private_taint=set(), stall_turns=5, stall_rung=2, stall_hard_stop=False)
+    page = _read("one.example", "Station manager employed in 1986.")
+    failure = dict(name="web.search", args={}, result=ToolResult("error", None))
+    notes.observe([failure, page])
+    assert notes.progress.reset_stall(rs)
+    assert (rs.stall_turns, rs.stall_rung) == (0, 0)
+    rs.stall_turns = 2
+    notes.observe([page, _read("two.example", "Station manager employed in 1986."),
+                   _read("three.example", "Copyright 2020"),
+                   _read("four.example", "Station manager employed in 1999.", True),
+                   {**_read("five.example", "Station manager employed elsewhere."), "repeat_ok": True}])
+    assert not notes.progress.reset_stall(rs) and rs.stall_turns == 2
+    note = notes.observe([_read("six.example", "Station manager employed in 1988.")])
+    assert "same event" in note
+    rs.private_taint.add(1)
+    assert not notes.progress.reset_stall(rs)
+
+
+def test_research_pivot_is_one_turn_and_preserves_restricted_tools():
+    notes = ResearchNotes("Who managed the station?")
+    notes.can_read = True
+    hit = dict(name="web.search", args={"query": "station"},
+               result=ToolResult("ok", [{"url": "https://example.org/news", "title": "Station"}]))
+    tools = [{"function": {"name": name}} for name in ("web.fetch", "web.search")]
+    for _ in range(2):
+        assert not notes.observe([hit] * 3)
+    assert "Open" in notes.observe([hit])
+    assert notes.turn_tools(tools) == tools[:1]
+    assert notes.turn_tools(tools) == tools
+    notes.read_next = True
+    assert notes.turn_tools(tools[1:]) == tools[1:]
+    notes.read_next = True
+    assert not notes.turn_tools([])
+
+
+def test_failed_search_pivot_and_research_stall_messages():
+    from runtime.turn_guards import _STALL_RUNGS, _research_stall
+    notes = ResearchNotes("Which singer?")
+    notes.can_read = True
+    failure = dict(name="web.search", args={}, result=ToolResult("error", None))
+    for _ in range(2):
+        assert not notes.observe([failure])
+    assert "Change direction" in notes.observe([failure])
+    rs = SimpleNamespace(stall_rung=0, tools_schema=[{"function": {"name": "web.search"}}])
+    assert "Search" in _research_stall(rs, True)
+    rs.stall_rung = len(_STALL_RUNGS) - 1
+    assert "Stop lookups" in _research_stall(rs, True)
+
+
+def test_conflicts_reviewed_per_candidate_and_mention_alone_is_insufficient():
+    notes = ResearchNotes("Which player won the championship?")
+    rs = SimpleNamespace(wrap_up=False)
+    for name in ("Alice Smith", "Bob Smith"):
+        assert notes.retry(rs, f"{name} contradicts the clue.\nFINAL ANSWER: {name}")
+    notes.observe([_read("mention.example", "Alice Smith likes cycling.")])
+    assert notes.issue("See https://mention.example/story\nFINAL ANSWER: Alice Smith")
+
+
+def test_reset_budget_requires_distinct_clues_and_caps_at_two():
+    notes = ResearchNotes("Station manager employed, Caribbean immigrant, championship winner.\n"
+                          "Research carefully using primary sources.")
+    rs = SimpleNamespace(private_taint=set(), stall_turns=3, stall_rung=1, stall_hard_stop=False)
+    for i, (text, allowed) in enumerate([
+        ("Station and Caribbean championship in 1995.", False),
+        ("Research carefully using primary sources 1989.", False),
+        ("Station manager employed since 1996.", True),
+        ("Another station manager employed since 2012.", False),
+        ("Caribbean immigrant born in Cuba.", True),
+        ("Championship winner from Texas.", False),
+    ]):
+        rs.stall_turns = 3
+        notes.observe([_read(f"source{i}.example", text)])
+        assert notes.progress.reset_stall(rs) is allowed
+        assert rs.stall_turns == (0 if allowed else 3)
+    assert notes.progress.resets == 2 and len(notes.progress.covered) == 3
+
+
+def test_prior_candidate_data_survives_eviction_at_tool_trust_only():
+    notes = ResearchNotes("Station manager, Caribbean immigrant?")
+    notes.can_read = True
+    notes.observe([_read("record.example", "Station manager Alice Smith")])
+    hit = dict(name="web.search", args={"query": "test"},
+               result=ToolResult("ok", [{"url": "https://other.example/",
+                                         "title": "Caribbean immigrant Bob Jones"}]))
+    for _ in range(3):
+        hint = notes.observe([hit])
+        assert "Bob Jones" not in hint and "Alice Smith" not in hint
+    for i in range(14):
+        notes.observe([_read(f"new{i}.example", "Caribbean immigrant born in 1999")])
+    notes.unread.add([{"url": f"https://hit{i}.example/", "rerank_score": 1} for i in range(5)])
+    data = notes.snapshot()
+    assert "Alice Smith" in str(data["prior_candidate_sources"])
+    assert "Bob Jones" in str(data["prior_unverified_leads"])
+    notes.unread.remove("https://other.example/")
+    assert not notes.snapshot()["prior_unverified_leads"]

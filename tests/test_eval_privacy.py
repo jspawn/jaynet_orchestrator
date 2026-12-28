@@ -314,3 +314,76 @@ async def test_parallel_public_workers_preserve_both_reports(official, tmp_path,
         assert directory.name in str(seen[1]) and not directory.exists()
     assert "first | source" in str(seen[1]) and "second | source" in str(seen[1])
     assert "Compare the candidates" in str(seen[1])
+
+
+def test_solo_requires_verified_run_and_pinned_tools(official, tmp_path):
+    from types import SimpleNamespace
+
+    from runtime.eval_solo import REMOTE, TOOLS, SoloRuntime, check_request, variant_for
+    approved, = eval_privacy.approve([official])
+    variant = variant_for(REMOTE)
+    assert set(variant["tools_only"]) == {"web.search", "web.request", "web.fetch", "web.extract"}
+    with pytest.raises(ValueError, match="local brain"):
+        eval_privacy.validate(approved, SimpleNamespace(config={}), variant)
+    rt = SoloRuntime.__new__(SoloRuntime)
+    rt.model, rt.config = REMOTE, {}
+    eval_privacy.validate(approved, rt, variant)
+    with pytest.raises(ValueError, match="local brain"):
+        eval_privacy.validate(approved, rt, dict(variant, harness="full"))
+    with pytest.raises(ValueError, match="changed"):
+        eval_privacy.validate(replace(approved, turns=["private"]), rt, variant)
+    with pytest.raises(ValueError, match="verified"):
+        check_request({"model": REMOTE}, REMOTE)
+    active = eval_integrity.Integrity(approved.id)
+    active.privacy = eval_privacy.Privacy(public=True, root=tmp_path, allowed=frozenset(TOOLS))
+    token = eval_integrity.ACTIVE.set(active)
+    try:
+        check_request({"model": REMOTE}, REMOTE)
+        for change in ({"model": "other"}, {"fallbacks": ["other"]},
+                       {"tools": [{"function": {"name": "agent.fanout"}}]}):
+            with pytest.raises(ValueError, match="Unexpected"):
+                check_request({"model": REMOTE, **change}, REMOTE)
+        active.privacy.first = "fs.read"
+        with pytest.raises(ValueError, match="untainted"):
+            check_request({"model": REMOTE}, REMOTE)
+    finally:
+        eval_integrity.ACTIVE.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_solo_transport_keeps_credentials_separate_and_rejects_substitution(monkeypatch, tmp_path):
+    import httpx
+
+    from runtime.eval_solo import ENDPOINT, LOCAL, REMOTE, SoloTransport
+
+    calls = []
+    served = REMOTE
+
+    async def send(_, request):
+        calls.append(request)
+        return httpx.Response(200, json={"model": served})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-key")
+    active = eval_integrity.Integrity("bc-0001")
+    active.privacy = eval_privacy.Privacy(public=True, root=tmp_path)
+    token = eval_integrity.ACTIVE.set(active)
+    url = "http://127.0.0.1:4000/v1/chat/completions"
+    try:
+        async with httpx.AsyncClient(transport=SoloTransport(REMOTE)) as client:
+            body = {"model": REMOTE, "messages": [], "disable_fallbacks": True}
+            await client.post(url, json=body, headers={"authorization": "Bearer proxy-fixture"})
+            assert str(calls[-1].url) == ENDPOINT
+            assert calls[-1].headers["authorization"] == "Bearer fixture-key"
+            assert "disable_fallbacks" not in json.loads(calls[-1].content)
+            served = LOCAL
+            with pytest.raises(ValueError, match="served model"):
+                await client.post(url, json=body)
+        async with httpx.AsyncClient(transport=SoloTransport(LOCAL)) as client:
+            with pytest.raises(ValueError, match="local model route"):
+                await client.post(url, json={"model": LOCAL})
+            await client.post(url, json={"model": LOCAL, "disable_fallbacks": True})
+            assert str(calls[-1].url) == url
+            assert "authorization" not in calls[-1].headers
+    finally:
+        eval_integrity.ACTIVE.reset(token)

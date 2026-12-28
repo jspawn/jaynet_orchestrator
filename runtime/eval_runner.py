@@ -134,7 +134,8 @@ _CONFINED_GATED = frozenset({"fs.write", "fs.edit"})
 # sub-agents). What remains is what the brain alone can do — the honest
 # A/B against "full", which is JayNet's whole model-routing story.
 _BRAIN_VARIANT_EXCLUDED = frozenset({"specialist.delegate", "code.delegate",
-                                     "architect", "agent.spawn"})
+                                     "architect", "agent.spawn", "agent.fanout",
+                                     "llm.call", "council.debate"})
 
 
 def known_guard_names() -> set[str]:

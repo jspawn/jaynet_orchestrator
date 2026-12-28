@@ -1879,6 +1879,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 focus = []
                 _turn_tools = ResearchRecoveryGate.schemas(repeats.schemas(_turn_tools), rs)
                 _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
+                if research_notes:
+                    _turn_tools = research_notes.turn_tools(_turn_tools)
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
                 # cannot reuse a snapshot whose ephemeral tail disappeared).
@@ -2081,7 +2083,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         and p.get("result") is not None
                         and p["result"].status == "ok"
                         for p in plans)
-                    if rs.mutation_gen > _mg_before and not _no_product \
+                    if research_notes and research_notes.progress.reset_stall(rs):
+                        pass  # New evidence counts even in a mixed batch.
+                    elif rs.mutation_gen > _mg_before and not _no_product \
                             and not _no_change:
                         rs.stall_turns = 0
                         # Real progress (the ladder's own reset signal) also

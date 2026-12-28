@@ -5,6 +5,25 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.0 — 2026-12-28
+
+- **Solo BrowseComp evaluation.** The isolated CLI compares a pinned
+  OpenRouter DeepSeek model with the local brain on four verified public
+  cases. Both arms use only web tools. The cloud arm sends public questions
+  and retrieved material to OpenRouter and may incur charges. The web
+  application retains its local brain requirement for public research.
+- **Research progress.** A new page can reset the stall counter when its
+  excerpt matches a previously uncovered clue. Each investigation gets at
+  most two such resets. Clue matching estimates relevance and does not
+  establish that a candidate is correct.
+- **Search recovery.** Repeated searches prompt a change of direction.
+  The harness can withhold search for one turn to encourage reading a
+  promising result. Earlier leads remain available for comparison, and
+  conflicting dates trigger a check of the subject and event.
+- **Benchmark isolation.** Brain-only variants also exclude fanout,
+  explicit model calls and council debates. New solo runs use distinct
+  labels to keep results separate from earlier runs that included todos.
+
 ## 1.85.0 — 2026-12-27
 
 - **SVG charts.** Python snippets in `code.run` and `code.execute` can

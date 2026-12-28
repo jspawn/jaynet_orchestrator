@@ -111,7 +111,11 @@ def validate(case, runtime, variant):
 def _validate_variant(runtime, variant):
     alias = (variant or {}).get("model") or getattr(runtime, "model", None)
     if not cloud_gate.is_local_alias(alias, runtime.config):
-        raise ValueError("Public research requires a local brain")
+        # Only the isolated CLI runtime can authorize a pinned cloud transport.
+        # No web variant, model alias or configuration flag grants this capability.
+        from .eval_solo import SoloRuntime
+        if type(runtime) is not SoloRuntime or not runtime.permits(variant):
+            raise ValueError("Public research requires a local brain")
     if any((variant or {}).get(k) for k in ("guards_off", "experiment_overlay", "base_system")):
         raise ValueError("Public research cannot use guard or prompt overrides")
 

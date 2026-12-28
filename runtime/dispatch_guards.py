@@ -812,6 +812,9 @@ class StallHardStopGate(DispatchGate):
             "remaining work (specialist.delegate), ask "
             "the user (ask.user), or give your final "
             "answer.")
+        if rs.research_active:
+            _err = ("BLOCKED (stall hard-stop). Stop lookups and give your best supported "
+                    "final answer now. State any unresolved clue.")
         plan["result"] = ToolResult(
             status="error", result=None, tool_name=name,
             error=_err)

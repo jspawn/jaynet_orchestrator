@@ -135,6 +135,7 @@ class RunState:
     web_calls: int = 0
     strategy: Any = None
     discovery: Any = None
+    research_active: bool = False
     research_worker: bool = False
     research_swarm: bool = False
     swarm_report_turn: int = 0

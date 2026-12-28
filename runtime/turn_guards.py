@@ -345,6 +345,18 @@ class ContextPressureGuard(PreTurnGuard):
                       "prompt_tokens": rs.last_prompt_tokens})])
 
 
+def _research_stall(rs, hard_stop):
+    if hard_stop and rs.stall_rung == len(_STALL_RUNGS) - 1:
+        return "Stop lookups. Give your best supported final answer now. State any unresolved clue."
+    tools = {schema["function"]["name"] for schema in rs.tools_schema}
+    if tools & {"web.fetch", "web.request"}:
+        return ("Open an independent source for the weakest clue. Compare the two best candidates "
+                "and distinguish a missing fact from a contradiction. Answer if ready.")
+    if "web.search" in tools:
+        return "Search from a different original clue without the assumed candidate, or answer now."
+    return "Compare the available evidence and answer now. State any unresolved clue."
+
+
 class StallLadderGuard(PreTurnGuard):
     """Stall ladder: enough consecutive no-progress turns → inject the next
     rung's directive. One-shot per rung; any mutation resets the counter
@@ -372,7 +384,7 @@ class StallLadderGuard(PreTurnGuard):
         # Replace its penultimate generic prompt when evidence advice has
         # not yet reached the model, including after the snapshot cap.
         pivot = ""
-        if (rs.stall_rung == len(_STALL_RUNGS) - 2 and not rs.delegate_verified
+        if (not rs.research_active and rs.stall_rung == len(_STALL_RUNGS) - 2 and not rs.delegate_verified
                 and "failure" not in rs.verify_state):
             pivot = rs.task.ladder_advice()
         if "failure" in rs.verify_state:
@@ -380,6 +392,8 @@ class StallLadderGuard(PreTurnGuard):
                 "The run verifier failed. Earlier delegate or tool successes do "
                 "not establish completion. Repair the reported failure or explain "
                 "the blocker. Do not claim success without a passing verifier.")
+        elif rs.research_active:
+            _rung_text = _research_stall(rs, t.stall_hard_stop)
         elif pivot:
             rs.task.strategy_sent = True
             _rung_text = "You still have not resolved the request. " + pivot
