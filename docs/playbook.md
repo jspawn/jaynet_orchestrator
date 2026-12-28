@@ -880,6 +880,14 @@ Disable all direct queries with `direct_search: false`, or just the general
 index with `mwmbl_enabled: false`. The [keyless Mwmbl API](https://developer.mwmbl.org/)
 has per-IP quotas. Workers in the same process pace calls and skip busy slots.
 
+Direct results are ranked by how much of the query their titles and snippets
+cover, combined with local reranker scores when available. Dates and short
+acronyms alone make weak evidence for a long query. During public research,
+automatic reference search may retry a weak query once with four terms from
+the original. This can add up to five seconds and another request to each
+selected index. Both sets of candidates are screened and ranked against the
+original query. Explicit providers and scholarly searches skip this step.
+
 Automatic search tries the configured SearXNG endpoint after a direct miss.
 Set `searxng_enabled: false` to bypass it while retaining the endpoint.
 `ddg_enabled` controls DuckDuckGo. Its optional Playwright retry

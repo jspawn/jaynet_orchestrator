@@ -106,3 +106,74 @@ async def search(providers, query, limit, user_agent):
             for row in result:
                 hits.setdefault(row["url"], row)
     return list(hits.values())
+
+
+_WORD = re.compile(r"[^\W_]+")
+QUERY_NOISE = frozenset(
+    "what where when which with about this that their from born after before between "
+    "into year years were have they and the who how for search find".split())
+
+
+class Relevance:
+    """Compare title and snippet evidence against the original query, even on retry."""
+
+    def __init__(self, query):
+        plain = re.sub(r"(?i)\b(?:site|filetype):\S+", "", query)
+        self.tokens = {}
+        for word in _WORD.findall(plain):
+            key = word.casefold()
+            if (len(key) >= 3 and key not in QUERY_NOISE) or (len(key) >= 2 and word.isupper()):
+                self.tokens.setdefault(key, word)
+        self.terms = set(self.tokens)
+        self.words = {key for key in self.terms if key.isalpha() and len(key) >= 3}
+        self.anchors = {key for key, word in self.tokens.items()
+                        if any(c.isdigit() for c in word) or word[0].isupper()}
+        self.query = query
+
+    def supported(self, matched, probability):
+        """Long queries need multiple clues even if the model is very confident."""
+        size = len(self.terms)
+        if size < 5:
+            return True
+        count = len(matched)
+        # Dates and short acronyms often co-occur in unrelated timelines.
+        # Require context for partial matches unless the reranker is confident.
+        if (probability is None or probability < 0.5) and len(self.words) >= 3:
+            if len(self.words & matched) < 2:
+                return False
+        if probability is not None and probability < 0.2:
+            return count >= min(6, (size + 1) // 2)
+        return count >= min(4, (size + 2) // 3)
+
+    def overlap(self, row):
+        text = f"{row.get('title', '')} {row.get('snippet', '')}"
+        return self.terms.intersection(_WORD.findall(text.casefold()))
+
+    def score(self, row, probabilities):
+        # Coverage separates saturated reranker scores. Names and years get
+        # extra weight but never serve as a veto on their own.
+        matched = self.overlap(row)
+        coverage = (len(matched) + len(matched & self.anchors)) / max(1, len(self.terms) + len(self.anchors))
+        return coverage + (row["rerank_score"] if probabilities else 0)
+
+    def narrower(self, rows):
+        """Refocus a broad query on missing details without inventing keywords."""
+        if not 5 <= len(self.terms) <= 24 or re.search(
+                r'["“”:()|+*]|(?:^|\s)-|\b(?:OR|AND|NOT)\b', self.query):
+            return None
+        overlaps = [self.overlap(row) for row in rows]
+        if any(len(hit) * 2 >= len(self.terms) and self.supported(hit, None) for hit in overlaps):
+            return None
+        missing = self.terms.difference(*overlaps)
+        keys = list(self.tokens)
+        # Preserve a phrase instead of combining isolated high-scoring words.
+        windows = [keys[i:i + 4] for i in range(len(keys) - 3)]
+
+        def priority(window):
+            names = sum(key in self.anchors and key.isalpha() and len(key) >= 3 for key in window)
+            return (len(missing.intersection(window)), names, len(self.anchors.intersection(window)))
+
+        best = max(windows, key=priority)
+        if best[-1].isdigit() and best[-1] == keys[-1] and keys[0] not in best:
+            best = [keys[0], *best[-3:]]
+        return " ".join(self.tokens[key] for key in best)

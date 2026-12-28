@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.1 — 2026-12-28
+
+- **Direct search relevance.** JayNet combines local reranker scores with
+  matches in titles and snippets. Names and dates carry extra weight.
+  Long queries require supporting context to reduce incidental matches.
+- **Research retries.** Automatic reference searches can retry a weak query
+  once with four terms from the original. This can add up to five seconds.
+  JayNet screens and ranks both sets of results against the original query.
+  Explicit providers and scholarly searches skip this extra request.
+
 ## 1.86.0 — 2026-12-28
 
 - **Solo BrowseComp evaluation.** The isolated CLI compares a pinned

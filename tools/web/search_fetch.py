@@ -397,15 +397,13 @@ def _relax_search_query(query: str) -> str | None:
     return stripped
 
 
-_QUERY_NOISE = frozenset(
-    "what where when which with about this that their from born after before between "
-    "into year years were have they and the who how for search find".split())
-
-
 def _research_results(query, rows, backend, *, semantic=False):
     """Prefer semantic order when available. A hit is a lead, never proof of a clue."""
     text = re.sub(r"(?i)\b(?:site|filetype):\S+", "", query)
-    terms = set(re.findall(r"[^\W_]{3,}", text.casefold())) - _QUERY_NOISE
+    terms = set(re.findall(r"[^\W_]{3,}", text.casefold())) - direct_search.QUERY_NOISE
+    direct = direct_search.Relevance(query) if backend == "direct" else None
+    if direct:
+        terms = direct.terms
     # For long multi-clue queries a lone date or generic word is insufficient.
     minimum = min(len(terms), 2 if len(terms) >= 5 else 1)
     ranked = []
@@ -415,8 +413,11 @@ def _research_results(query, rows, backend, *, semantic=False):
             continue
         body = f"{row.get('title', '')} {row.get('snippet', '')}"
         words = set(re.findall(r"[^\W_]+", body.casefold()))
-        score = len(terms & words)
+        matched = terms & words
+        score = len(matched)
         relevance = row["rerank_score"] if semantic else score
+        if direct and not direct.supported(matched, relevance if probabilities else None):
+            continue
         # A strong paraphrase may lack exact keywords. Near-zero scores veto
         # incidental word overlap. Non-probability models only affect ordering.
         if probabilities:
@@ -425,6 +426,8 @@ def _research_results(query, rows, backend, *, semantic=False):
         elif score < minimum:
             continue
         ranked.append((score, {**row, "backend": backend, "matched_terms": score}))
+    if direct and len(terms) >= 3 and (probabilities or not semantic):
+        return sorted((row for _, row in ranked), key=lambda r: direct.score(r, probabilities), reverse=True)
     if semantic:
         return [row for _, row in ranked]
     return [row for _, row in sorted(ranked, key=lambda pair: -pair[0])]
@@ -483,6 +486,10 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
             return []
         rows = screened.result
     if rank_url and backend.startswith(("searxng", "direct", "tavily")):
+        if backend == "direct" and len(rows) > search_rank.POOL:
+            # A later provider or shorter retry can contain the strongest hit.
+            relevance = direct_search.Relevance(query)
+            rows = sorted(rows, key=lambda row: relevance.score(row, False), reverse=True)
         model = ctx.config["tools"]["rag"].get("rerank_model", "reranker")
         ranked = await search_rank.rerank(rank_url, model, query, rows, research=research)
         if ranked is not None:
@@ -506,20 +513,24 @@ def _compare_provider(rows, query):
         return rows[0].get("matched_terms", 0) < 3 and len(query.split()) >= 4
     # Even several domains can all match only two generic terms. A high
     # semantic score can still identify a strong paraphrase.
-    words = set(re.findall(r"[^\W_]{3,}", query.casefold())) - _QUERY_NOISE
+    words = set(re.findall(r"[^\W_]{3,}", query.casefold())) - direct_search.QUERY_NOISE
     weak = (len(words) >= 6 and all(row.get("matched_terms", 0) <= 2 for row in rows)
             and not any(0.5 <= (row.get("rerank_score") or 0) <= 1 for row in rows))
     return weak or len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
 
 
-def _merge_hits(first, second, limit):
+def _merge_hits(first, second, limit, query):
     # Both lists already passed integrity and relevance checks. Preserve provider
     # ordering on ties and fall back to lexical overlap if one rerank failed.
     candidates = first + second
     semantic = all("rerank_score" in r for r in candidates)
     bounded = semantic and all(0 <= r["rerank_score"] <= 1 for r in candidates)
 
+    direct = direct_search.Relevance(query)
+
     def score(row):
+        if len(direct.terms) >= 3 and (bounded or not semantic):
+            return direct.score(row, bounded)
         if not semantic:
             return row["matched_terms"]
         value = row["rerank_score"]
@@ -563,6 +574,24 @@ class WebSearch(Tool):
         "required": ["query"],
     }
 
+    async def _direct(self, providers, query, cfg):
+        rows = await direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
+        if (not cfg.get("research_relevance") or cfg.get("_relaxed") or cfg.get("_source") != "auto"
+                or "wikipedia" not in providers):
+            return rows
+        shorter = direct_search.Relevance(query).narrower(rows)
+        if not shorter:
+            return rows
+        # Use only the original free reference providers. The combined pool
+        # passes through the normal integrity screen and original-query ranker.
+        try:
+            async with asyncio.timeout(5):
+                extra = await direct_search.search(providers, shorter, 10, _WIKIMEDIA_UA)
+        except (TimeoutError, RuntimeError, httpx.HTTPError):
+            return rows
+        seen = {row["url"] for row in rows}
+        return rows + [row for row in extra if row["url"] not in seen]
+
     def _backends(self, query, n, cfg, endpoint, ctx, pool, state):
         selected = cfg.get("_source", "auto")
         providers = ()
@@ -572,7 +601,7 @@ class WebSearch(Tool):
         if cfg.get("direct_search", False) and not ctx.private_taint:
             providers = direct_search.sources(query, selected, cfg.get("mwmbl_enabled", False))
             if providers and not defer:
-                yield "direct", lambda: direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
+                yield "direct", lambda: self._direct(providers, query, cfg)
         if endpoint and selected == "auto":
             yield "searxng", lambda: self._search_searxng(endpoint, query, pool)
             engines = cfg.get("searxng_fallback_engines")
@@ -580,7 +609,7 @@ class WebSearch(Tool):
                 yield "searxng fallback", lambda: self._search_searxng(
                     endpoint, query, pool, engines=engines)
         if providers and defer:
-            yield "direct", lambda: direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
+            yield "direct", lambda: self._direct(providers, query, cfg)
         if selected != "auto":
             return
         paid = (cfg.get("tavily_enabled", True) and not ctx.private_taint
@@ -615,7 +644,7 @@ class WebSearch(Tool):
                 break
             try:
                 key = (backend, query, cfg["_source"], ctx.private_taint, str(ctx.owner),
-                       cfg.get("mwmbl_enabled"),
+                       cfg.get("mwmbl_enabled"), cfg.get("research_relevance"), cfg.get("_relaxed"),
                        endpoint, str(cfg.get("searxng_fallback_engines")), cfg.get("tavily_depth"),
                        n if backend in ("ddg", "browser") else pool if backend.startswith("searxng") else 10)
                 rows = await state.get(key, search, ttl)
@@ -623,7 +652,7 @@ class WebSearch(Tool):
                     rows = await _select_hits(rows, query, backend, ctx, rank_url)
                     if rows:
                         if held:
-                            return _merge_hits(held, rows, n), errors
+                            return _merge_hits(held, rows, n, query), errors
                         if cfg.get("research_relevance") and _compare_provider(rows, query):
                             held = rows
                             continue
@@ -659,7 +688,7 @@ class WebSearch(Tool):
         # gaia-7d4a7d1d / gaia-cabe07ed). Retry once relaxed before failing.
         relaxed = _relax_search_query(query)
         if relaxed:
-            res2, errors2 = await self._try_backends(relaxed, n, cfg, endpoint, ctx)
+            res2, errors2 = await self._try_backends(relaxed, n, {**cfg, "_relaxed": True}, endpoint, ctx)
             if res2:
                 return ToolResult(status="ok", result=res2)
             errors.extend(errors2)

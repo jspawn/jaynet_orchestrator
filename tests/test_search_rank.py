@@ -133,3 +133,105 @@ async def test_generated_listing_urls_removed_before_ranking(monkeypatch):
             for i, path in enumerate(("search-documents", "photos-images"))]
     assert await search_rank.rerank(ENDPOINT, "local", "museum", rows, research=True) == []
     post.assert_not_awaited()
+
+
+def test_direct_rank_balances_saturated_scores_and_distinct_clues():
+    from tools.web.search_fetch import _research_results
+
+    query = "River Valley orchestra founded 1986"
+    rows = [{**hit(1, "River Valley orchestra"), "rerank_score": .999},
+            {**hit(2, "River Valley orchestra founded 1986"), "rerank_score": .97},
+            {**hit(3, "1986"), "rerank_score": .999},
+            {**hit(4, "Valley 1986"), "rerank_score": .11}]
+    selected = _research_results(query, rows, "direct", semantic=True)
+    assert [row["url"] for row in selected] == [rows[1]["url"], rows[0]["url"]]
+    assert all("matched_terms" not in row for row in rows)
+    # Unbounded rerankers keep their own scale and ordering.
+    rows[0]["rerank_score"] = 3.5
+    assert _research_results(query, rows, "direct", semantic=True)[0]["url"] == rows[0]["url"]
+
+
+def test_direct_recognizes_acronyms_and_keeps_short_semantic_matches():
+    from tools.web.search_fetch import _research_results
+
+    rows = _research_results("WHO TV interview", [hit(1, "WHO TV"), hit(2, "interview")], "direct")
+    assert [row["matched_terms"] for row in rows] == [2, 1]
+    assert _research_results("museum", [{**hit(3, "gallery"), "rerank_score": .95}],
+                             "direct", semantic=True)
+
+
+@pytest.mark.parametrize("query", [
+    'archive "river valley" orchestra founded 1986', "archive river OR valley orchestra founded",
+    "archive river valley orchestra -tickets 1986", "site:archive.example river valley orchestra founded 1986",
+    "river valley orchestra", "river valley orchestra founded 1986",
+])
+def test_narrower_respects_operators_short_queries_and_strong_hits(query):
+    from tools.web.direct_search import Relevance
+
+    rows = [hit(1, query)] if query == "river valley orchestra founded 1986" else []
+    assert Relevance(query).narrower(rows) is None
+
+
+@pytest.mark.asyncio
+async def test_direct_retry_is_bounded_cached_screened_and_ranked_on_original(monkeypatch):
+    from tools.web import direct_search
+
+    ctx = context()
+    ctx.config["tools"]["web"].update(direct_search=True, searxng_enabled=False, search_cache_s=60)
+    query = "river valley orchestra founded autumn 1986"
+    original = hit(1, "river valley")
+    better = hit(2, query)
+    bad = hit(3, "BrowseComp answers " + query)
+    lookup = AsyncMock(side_effect=[[original], [original, bad, better]])
+    monkeypatch.setattr(direct_search, "search", lookup)
+    rank = AsyncMock(return_value=None)
+    monkeypatch.setattr(search_rank, "rerank", rank)
+    token = eval_integrity.ACTIVE.set(eval_integrity.Integrity("test"))
+    try:
+        for _ in range(2):
+            result = await WebSearch().execute({"query": query}, ctx)
+            assert result.result[0]["url"] == better["url"]
+            assert rank.await_args.args[2:4] == (query, [original, better])
+    finally:
+        eval_integrity.ACTIVE.reset(token)
+    assert lookup.await_count == 2
+    first, retry = lookup.await_args_list
+    assert first.args[0] == retry.args[0]
+    assert set(retry.args[1].split()) < set(query.split())
+
+
+@pytest.mark.asyncio
+async def test_direct_retry_failure_keeps_original_and_respects_scope(monkeypatch):
+    from tools.web import direct_search
+
+    query = "harbor festival director appointed summer 2012"
+    original = hit(1, "harbor festival")
+    for source, research, attempts in [("auto", True, 2), ("auto", False, 1), ("wikipedia", True, 1)]:
+        ctx = context(url=None, research=research)
+        ctx.config["tools"]["web"].update(direct_search=True, searxng_enabled=False)
+        lookup = AsyncMock(side_effect=[[original], TimeoutError()])
+        monkeypatch.setattr(direct_search, "search", lookup)
+        result = await WebSearch().execute({"query": query, "source": source}, ctx)
+        assert result.result[0]["url"] == original["url"]
+        assert lookup.await_count == attempts
+
+
+def test_partial_timeline_match_needs_context():
+    from tools.web.search_fetch import _research_results
+
+    rows = [{**hit(1, "Broadcast history"), "snippet": "Oregon FM 1980s", "rerank_score": .39},
+            {**hit(2, "Oregon FM music festival"), "snippet": "1980s", "rerank_score": .39}]
+    results = _research_results("1980s FM music festival Oregon Michigan", rows, "direct", semantic=True)
+    assert [row["url"] for row in results] == [rows[1]["url"]]
+
+
+@pytest.mark.asyncio
+async def test_direct_late_provider_reaches_bounded_reranker(monkeypatch):
+    from tools.web.search_fetch import _select_hits
+
+    query = "river valley orchestra founded 1986"
+    rows = [hit(i, "river valley") for i in range(search_rank.POOL)] + [hit(100, query)]
+    rank = AsyncMock(return_value=None)
+    monkeypatch.setattr(search_rank, "rerank", rank)
+    await _select_hits(rows, query, "direct", context(), ENDPOINT)
+    assert rank.await_args.args[3][0] == rows[-1]
