@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.2 — 2026-12-29
+
+- **Source reading.** After two productive search rounds without a read,
+  verified public evaluations prioritize sources covering unresolved clues.
+  The parent can request up to two automatic page reads per run. Each uses
+  a normal iteration, follows dispatch and privacy checks, and appears in
+  the trace as `research_auto_read`.
+- **Stall detection.** Repeated searches without new clue evidence count
+  toward the stall limit when the agent can read pages. Search-only
+  workers retain their reporting allowance.
+- **Answer review.** When budget permits, the public research parent gets
+  one chance to recheck an answer missing from retained source text.
+  Derived answers and spelling variants can also trigger this review.
+
 ## 1.86.1 — 2026-12-28
 
 - **Direct search relevance.** JayNet combines local reranker scores with

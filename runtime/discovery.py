@@ -132,6 +132,11 @@ class Discovery:
         return sorted(range(len(self.clues)), key=lambda i: (
             bool(reads[i]), self.assigned[i], reads[i], leads[i], i))
 
+    def unresolved(self):
+        """Clues still missing a page mention, in the map's original numbering."""
+        covered = {i for keys, _ in self.pages.values() for i in keys}
+        return {i: self.keys[i] for i in self.priorities() if i not in covered}
+
     def assign(self, task):
         """Never copy source text or private chat context into a child's instructions."""
         order = self.priorities()

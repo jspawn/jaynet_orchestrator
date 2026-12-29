@@ -381,3 +381,137 @@ def test_board_is_bounded_and_does_not_duplicate_shared_sources(public):
     assert len(peer["peer_pages"]) == 4 and len(peer["unverified_reports"]) == 3
     assert len(peer["failed_reads"]) == 4
     assert not board.snapshot(1)["peer_pages"]
+
+
+def _search_round(i, title="Museum founded by artist"):
+    return {"name": "web.search", "args": {"query": f"lookup {i}"},
+            "result": ToolResult("ok", [{"title": title, "url": f"{URL}/{i}"}])}
+
+
+@pytest.mark.asyncio
+async def test_public_loop_automatically_reads_best_lead_through_dispatch(monkeypatch, public):
+    search, page = search_fetch.WebSearch(), search_fetch.WebFetch()
+    monkeypatch.setattr(search, "execute", AsyncMock(side_effect=[
+        _search_round(1, "Museum guide")["result"], _search_round(2)["result"]]))
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": URL + "/2", "content": "Artist Ada founded the museum in 1920."})))
+    rt, seen = _runtime(_Registry([], real={"web.search": search, "web.fetch": page}), [
+        _tc("web.search", json.dumps({"query": "museum guide"})),
+        _tc("web.search", json.dumps({"query": "founding artist"})),
+        _final("FINAL ANSWER: Ada")])
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), on_event=capture,
+                       tools=["web.search", "web.fetch"], budget_overrides={"max_iterations": 12})
+    assert out["status"] == "ok", out
+    assert len(seen) == 3 and out["budget"]["iterations"] == 4
+    assert page.execute.await_count == 1 and page.execute.await_args.args[0] == {"url": URL + "/2"}
+    assert len([e for e in events if e["type"] == "research_auto_read"]) == 1
+    assert any(m["role"] == "tool" and "Artist Ada" in str(m["content"]) for m in seen[-1])
+
+
+def test_auto_read_respects_restrictions_and_caps(public):
+    schemas = [{"function": {"name": "web.fetch"}}]
+    rs = RunState(budget=SimpleNamespace(max_iterations=12, iterations=3), tools_schema=schemas)
+    notes = ResearchNotes(QUESTION)
+    notes.start(rs, 0)
+    notes.observe([_search_round(1), _search_round(2)])
+    assert not notes.read_due and not notes.search_stalled
+    notes.observe([_search_round(3)])
+    assert notes.read_due and notes.search_stalled
+    assert not notes.auto_read(rs, [])
+    rs.private_taint.add(1)
+    assert not notes.auto_read(rs, schemas)
+    rs.private_taint.clear()
+    for key, value in (("stall_hard_stop", True), ("wrap_up", True), ("recovery_calls_left", 1)):
+        old = getattr(rs, key)
+        setattr(rs, key, value)
+        assert not notes.auto_read(rs, schemas)
+        setattr(rs, key, old)
+    rs.budget.iterations = 12
+    assert not notes.auto_read(rs, schemas)
+    rs.budget.iterations = 3
+    public.blocked = 1
+    assert not notes.auto_read(rs, schemas)
+    public.blocked = 0
+    assert notes.auto_read(rs, schemas)
+    assert not notes.auto_read(rs, schemas)
+    notes.read_due = True
+    assert notes.auto_read(rs, schemas)
+    notes.read_due = True
+    assert not notes.auto_read(rs, schemas)
+
+
+def test_clue_priority_and_answer_challenge(public):
+    notes = ResearchNotes("Station manager employed, Caribbean immigrant?")
+    rs = RunState(budget=None, tools_schema=[{"function": {"name": "web.fetch"}}])
+    notes.start(rs, 0)
+    notes.observe([_page(URL, "Station manager employed in 1986.")])
+    notes.observe([_search_round(i, "Station manager employed") for i in range(6)])
+    notes.observe([_search_round(9, "Caribbean immigrant Alice Smith")])
+    data = notes.snapshot()
+    assert data["unresolved_clues"] == [{"clue": 2, "terms": ["caribbean", "immigrant"]}]
+    assert data["unread_leads"][0]["url"] == URL + "/9"
+    assert "retained page" in notes.retry(rs, "FINAL ANSWER: Alice Smith")
+    assert not notes.retry(rs, "FINAL ANSWER: Alice Smith")
+    notes.observe([_page(URL + "/9", "Caribbean immigrant Alice Smith arrived in 1986.")])
+    assert not notes.search_stalled and not notes.search_streak
+    assert not notes.snapshot()["unresolved_clues"]
+
+
+@pytest.mark.asyncio
+async def test_successful_search_only_streak_advances_stall_and_challenges_answer(monkeypatch, public):
+    search = search_fetch.WebSearch()
+    monkeypatch.setattr(search, "execute", AsyncMock(side_effect=[
+        _search_round(i, "Unrelated results")["result"] for i in range(3)]))
+    rt, seen = _runtime(_Registry([], real={"web.search": search, "web.fetch": search_fetch.WebFetch()}), [
+        _tc("web.search", json.dumps({"query": "archive paintings"})),
+        _tc("web.search", json.dumps({"query": "city directory"})),
+        _tc("web.search", json.dumps({"query": "national registry"})),
+        _final("FINAL ANSWER: Someone"), _final("FINAL ANSWER: Unknown")])
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), on_event=capture,
+                       tools=["web.search", "web.fetch"], budget_overrides={"max_iterations": 16})
+    assert out["status"] == "ok" and out["answer"].endswith("Unknown")
+    assert any(e["type"] == "stall_check" for e in events)
+    assert not any(e["type"] == "research_auto_read" for e in events)
+    assert any("retained page" in str(m["content"]) for m in seen[-1] if m["role"] == "user")
+
+
+def test_no_auto_read_for_repeats_private_or_recovery(public):
+    notes, rs = _session(depth=0)
+    lead = _search_round(1)
+    notes.observe([lead])
+    notes.observe([lead])
+    assert not notes.read_due
+    hidden = _search_round(2)
+    hidden["result"].private = True
+    notes.observe([hidden, {**_search_round(3), "blocked": True}])
+    assert not notes.read_due
+    notes.observe([_search_round(4)], recovery_calls_left=1)
+    assert not notes.read_due
+    assert not notes.auto_read(rs, rs.tools_schema)
+    assert notes.productive == 1
+
+
+def test_rank_balances_clue_coverage_with_source_relevance(public):
+    notes = ResearchNotes("Which artist founded the museum in 1920?")
+    rs = RunState(budget=SimpleNamespace(iterations=3, max_iterations=10),
+                  tools_schema=[{"function": {"name": "web.fetch"}}])
+    notes.start(rs, 0)
+    notes.progress.map_gaps = {3: {"artist", "founded", "museum"}}
+    weak = _search_round(1, "Artist founded museum in 1920")
+    strong = _search_round(2, "Museum artist")
+    weak["result"].result[0]["rerank_score"] = 0.15
+    strong["result"].result[0]["rerank_score"] = 0.98
+    notes.observe([weak])
+    notes.observe([strong])
+    assert notes.snapshot()["unresolved_clues"][0]["clue"] == 4
+    assert notes.auto_read(rs, rs.tools_schema) == URL + "/2"

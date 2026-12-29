@@ -602,7 +602,9 @@ def test_prior_candidate_data_survives_eviction_at_tool_trust_only():
         assert "Bob Jones" not in hint and "Alice Smith" not in hint
     for i in range(14):
         notes.observe([_read(f"new{i}.example", "Caribbean immigrant born in 1999")])
-    notes.unread.add([{"url": f"https://hit{i}.example/", "rerank_score": 1} for i in range(5)])
+    notes.unread.add([{"url": f"https://hit{i}.example/", "rerank_score": 1,
+                       "title": "Caribbean immigrant station manager"} for i in range(5)])
+    assert "https://other.example/" not in notes.unread.pending
     data = notes.snapshot()
     assert "Alice Smith" in str(data["prior_candidate_sources"])
     assert "Bob Jones" in str(data["prior_unverified_leads"])

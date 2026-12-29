@@ -497,10 +497,25 @@ requests a final answer with tools disabled. The agent cannot launch new
 workers during this phase. Existing budget, stall and privacy limits can
 end recovery earlier.
 
-Three successful search turns without a fresh article can prompt a read
-when a page reader is available. This reminder fires at most twice.
-A parent about to give up after searches with no read attempt can use its
-single evidence review to check a source. Recovery and wrap-up limits apply.
+In verified public evaluations, two search rounds with new relevant leads
+and no intervening read trigger a source check. Parallel searches count as
+one round. The parent can automatically request `web.fetch` twice per run
+when the current tool list and privacy policy allow it. Each request uses
+one normal iteration, runs through dispatch guards and emits
+`research_auto_read`. The last iteration stays available for an answer.
+When automatic fetching is unavailable, the model can still be prompted
+to read a page and search can be withheld for one turn.
+
+The shortlist favors pages that mention clues still missing from the
+research map. With a page reader available, the second and later searches
+without new clue evidence count toward the stall limit, even if a provider
+returns results. Search-only workers keep their separate reporting budget.
+
+A parent about to give up without reading a source can receive a reminder.
+A proposed final answer missing from retained page text gets one review
+when budget allows. Derived answers and spelling variants can trigger this
+check. A mention alone does not establish correctness. Existing conflict,
+privacy, recovery and wrap-up rules still apply.
 
 Repeated search terms can trigger up to two reminders per research run to
 test another candidate against the weakest clue. The check tracks word

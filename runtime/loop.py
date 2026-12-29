@@ -830,6 +830,8 @@ def _user_prompt_additions(*, owner: str | None, run_overrides: dict,
 def _observe_research(rs, plans, notes):
     if rs.strategy:
         rs.strategy.observe(plans, rs)
+    if notes and rs.discovery and not rs.discovery.disabled:
+        notes.progress.map_gaps = rs.discovery.unresolved()
     if notes and (review := notes.observe(plans, rs.recovery_calls_left)):
         rs.messages.append({"role": "user", "content": review})
 
@@ -1892,10 +1894,21 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
                 call_messages, call_think, call_sampling = self._prepare_thinking(
                     rs, call_messages, think, eff_sampling, research_notes, depth)
-                turn, msg, tool_calls = await self._run_model_turn(
-                    rs, call_messages, _turn_tools, call_think,
-                    emit, emit_token, emit_cost,
-                    model=eff_model, sampling=call_sampling, stream=stream)
+                if research_notes and (url := research_notes.auto_read(rs, _turn_tools)):
+                    # This iteration belongs to the harness. Use the same dispatch,
+                    # privacy checks and tool transcript as a model-requested read.
+                    tool_calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
+                                   "function": {"name": "web.fetch",
+                                                "arguments": json.dumps({"url": url})}}]
+                    msg: dict = {"role": "assistant", "content": None, "tool_calls": tool_calls}
+                    rs.messages.append(msg)
+                    await emit("research_auto_read", rs.budget.iterations,
+                               {"tool": "web.fetch", "call_id": tool_calls[0]["id"]})
+                else:
+                    turn, msg, tool_calls = await self._run_model_turn(
+                        rs, call_messages, _turn_tools, call_think,
+                        emit, emit_token, emit_cost,
+                        model=eff_model, sampling=call_sampling, stream=stream)
 
                 if _wrap_up_rejected(rs, msg, tool_calls):
                     if rs.status == "ok":
@@ -2093,7 +2106,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                         # specialist.delegate, the one escape hatch that works
                         # the problem while the stop is armed.
                         rs.stall_hard_stop = False
-                    elif (_fresh_diag or _fresh_research) and not _stale_evidence:
+                    elif ((_fresh_diag or _fresh_research) and not _stale_evidence
+                          and not (research_notes and research_notes.search_stalled)):
                         pass            # neutral: fresh diagnostics/research
                     elif not (plans and all(
                             p["name"] in self._poll_safe

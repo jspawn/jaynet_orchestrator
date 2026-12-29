@@ -129,6 +129,7 @@ class ResearchProgress:
         self.clues = [words for part in parts if len(words := _terms(part)) >= 2][:24]
         self.frequency = Counter(word for clue in self.clues for word in clue)
         self.covered: set[int] = set()
+        self.map_gaps: dict[int, set[str]] | None = None
         self.anchors: dict[str, dict] = {}
         self.pages: set[tuple] = set()
         self.passages: list[set[str]] = []
@@ -167,6 +168,24 @@ class ResearchProgress:
                     and any(self.frequency[word] == 1 for word in overlap)):
                 matches[i] = overlap
         return matches
+
+    def unresolved(self):
+        # Lexical coverage is a cue for the next lookup, not verification.
+        if self.map_gaps is not None:
+            return [{"clue": i + 1, "terms": sorted(keys)[:6]}
+                    for i, keys in self.map_gaps.items()]
+        return [{"clue": i + 1, "terms": sorted(clue, key=lambda w: (self.frequency[w], w))[:6]}
+                for i, clue in enumerate(self.clues) if i not in self.covered][:6]
+
+    def priority(self, row):
+        words = _terms(row["snippet"])
+        if self.map_gaps is not None:
+            words.update(row["dates_to_check"])
+            hits = sum(bool(keys) and len(keys & words) >= min(2, len(keys))
+                       for keys in self.map_gaps.values())
+            return hits, len(words & self.terms)
+        missing = self.matches(words).keys() - self.covered
+        return len(missing), len(words & self.terms)
 
     def reset_stall(self, rs):
         if not self.advanced or rs.private_taint or self.resets >= self.LIMIT:
@@ -340,8 +359,9 @@ def partial_sources(child):
 class UnreadLeads:
     """Small, run-local shortlist. Snippets remain untrusted and never count as reads."""
 
-    def __init__(self, question):
-        self.terms = _terms(question)
+    def __init__(self, question, progress=None):
+        self.progress = progress
+        self.terms = progress.terms if progress else _terms(question)
         self.years = set(_YEARS.findall(question))
         self.pending: dict[str, tuple[float, dict]] = {}
         self.attempted: set[str] = set()
@@ -362,20 +382,28 @@ class UnreadLeads:
             if (not url.startswith(("https://", "http://")) or len(url) > 512
                     or url in self.attempted or query_echo(url)):
                 continue
+            parsed = urlsplit(url)
+            if not parsed.hostname or parsed.username is not None:
+                continue
             text = f"{row.get('title', '')} {row.get('snippet', '')}"[:360]
             terms = sorted(self.terms & _terms(text))[:6]
             dates = sorted(set(_YEARS.findall(text)))[:6]
             rank = row.get("rerank_score")
             score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else 0
-            score += 0.1 * len(terms) + 0.3 * len(self.years.intersection(dates))
+            score += 0.1 * len(terms) + 0.05 * min(2, len(self.years.intersection(dates)))
             if score > self.pending.get(url, (-1, {}))[0]:
                 self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
                                              "dates_to_check": dates})
         while len(self.pending) > 4:
-            del self.pending[min(self.pending, key=lambda key: self.pending[key][0])]
+            del self.pending[min(self.pending, key=lambda key: self._priority(self.pending[key]))]
+
+    def _priority(self, pair):
+        score, row = pair
+        gaps, overlap = self.progress.priority(row) if self.progress else (0, 0)
+        return gaps, score, overlap
 
     def ranked(self):
-        return [row for _, row in sorted(self.pending.values(), key=lambda pair: -pair[0])]
+        return [row for _, row in sorted(self.pending.values(), key=self._priority, reverse=True)]
 
 
 class ResearchNotes:
@@ -389,8 +417,17 @@ class ResearchNotes:
         self.pivots = 0
         self.saved_leads: dict[str, dict] = {}
         self.read_next = False
+        self.productive = 0
+        self.new_leads: set[str] = set()
+        self.seen_leads: set[str] = set()
+        self.auto_reads = 0
+        self.read_due = False
+        self.search_streak = 0
+        self.search_stalled = False
+        self.answer_checked = False
+        self.page_text: deque[str] = deque(maxlen=16)
         self.date_review = False
-        self.unread = UnreadLeads(prompt)
+        self.unread = UnreadLeads(prompt, self.progress)
         self.tool_first = False
         self.swarm = False
         self.reader: int | None = None
@@ -451,9 +488,9 @@ class ResearchNotes:
         if self.worker:
             return _BAD_REPORT if invalid_report(answer) else ""
         candidate = _final_candidate(answer)
-        if candidate.startswith(("unable to determine", "unknown", "insufficient evidence",
+        if candidate.startswith(("unable to determine", "unable to verify", "unknown", "insufficient evidence",
                                  "uncertain", "unverified", "cannot determine", "unable to identify")):
-            if retry and self.can_read and (self.unread.pending or (
+            if retry and not self.answer_checked and self.can_read and (self.unread.pending or (
                     (self.search_rounds or self.read_nudges) and not self.attempted_read)):
                 return ("Before giving up, read a promising source from the results. "
                         "Test the weakest assumption against an independent clue.")
@@ -474,10 +511,18 @@ class ResearchNotes:
             return ("This choice has an explicit conflicting clue. Recheck the original record. "
                     "To resolve it, cite a page you read that addresses the conflict. Otherwise "
                     "choose a supported alternative or report the gap.")
+        if (retry and self.tool_first and not self.answer_checked
+                and not any(f" {candidate} " in text for text in self.page_text)):
+            self.answer_checked = True
+            return ("The proposed answer was not found in the retained page text. "
+                    "Check the decisive clue against a source if possible. For a derived answer, "
+                    "check the supporting facts. If evidence is insufficient, state the gap.")
         return ""
 
     def retry(self, rs, answer):
-        if not answer.strip() or rs.wrap_up:
+        budget = getattr(rs, "budget", None)
+        if (not answer.strip() or rs.wrap_up or
+                (budget and budget.max_iterations and budget.iterations >= budget.max_iterations)):
             return ""
         if self.tool_first and not (self.web_read or self.attempted_read or self.leads or self.partial):
             if self.tool_first_nudged:
@@ -527,11 +572,35 @@ class ResearchNotes:
     def observe(self, plans, recovery_calls_left=None):
         self.fresh = False
         self.progress.advanced = False
+        self.new_leads.clear()
+        self.read_due = False
         before = self.report_count
         if self.swarm:
             self._search_progress(plans)
         self._collect(plans)
+        self._track_searches(plans, recovery_calls_left)
         return self._guidance(plans, before, recovery_calls_left)
+
+    def _track_searches(self, plans, recovery_calls_left):
+        attempted = {p["name"] for p in plans if not p.get("blocked") and not p["result"].private}
+        searched = "web.search" in attempted
+        if self.progress.advanced:
+            self.search_streak = 0
+        elif searched:
+            self.search_streak += 1
+        # Search-only workers cannot produce page evidence. Their separate
+        # dry-search guard reserves the final reporting turn.
+        self.search_stalled = self.can_read and searched and self.search_streak >= 2
+        if not self.tool_first or recovery_calls_left is not None:
+            return
+        if attempted & {"web.fetch", "web.request"}:
+            self.productive = 0
+        elif self.new_leads.intersection(self.unread.pending):
+            self.productive += 1
+            if self.productive >= 2:
+                self.productive = 0
+                self.read_due = self.read_next = True
+                self.read_nudges += 1
 
     def _collect(self, plans):
         for plan in plans:
@@ -562,6 +631,9 @@ class ResearchNotes:
                     self.read_urls.add(str(result.result.get("url", "")))
                 item = _source(result.result, self.terms, self.focus)
                 if item:
+                    data = result.result
+                    text = data.get("content") or data.get("body") or item.excerpt
+                    self.page_text.append(f" {_name(str(text)[:20000])} ")
                     self.read_count += 1
                     self.unread.remove(item.url)
                     if not plan.get("repeat_ok"):
@@ -577,6 +649,25 @@ class ResearchNotes:
         if read and any(s["function"]["name"] in {"web.fetch", "web.request"} for s in schemas):
             return [s for s in schemas if s["function"]["name"] != "web.search"]
         return schemas
+
+    def auto_read(self, rs, schemas):
+        """Schedule a regular, budgeted fetch only in isolated public parent runs."""
+        from .eval_privacy import current
+        policy = current()
+        if (not self.read_due or self.auto_reads >= 2 or not self.tool_first or self.worker
+                or not policy or policy.blocked or policy.first or "web.fetch" not in policy.allowed
+                or rs.wrap_up or rs.private_taint or rs.stall_hard_stop or rs.recovery_calls_left is not None
+                or (rs.budget.max_iterations and rs.budget.iterations >= rs.budget.max_iterations)
+                or not any(s["function"]["name"] == "web.fetch" for s in schemas)):
+            return None
+        board = self._board()
+        for row in self.unread.ranked():
+            if self.progress.priority(row)[1] < min(2, len(self.progress.terms)) or (board and board.failed(row)):
+                continue
+            self.auto_reads += 1
+            self.read_due = False
+            return row["url"]
+        return None
 
     def _pivot(self, plans):
         if self.progress.advanced:
@@ -627,6 +718,10 @@ class ResearchNotes:
                     "Compare the candidates, evidence and gaps against the original clues. "
                     "Check one decisive source directly before relying on a report. "
                     "Do not send the same hypothesis to another batch without new evidence.")
+        if self.read_due:
+            self.search_rounds = 0
+            return ("Read the strongest available lead before searching again. "
+                    "Check the first unresolved clue it addresses.")
         if pivot := self._pivot(plans):
             return pivot
         if self.fresh and not self.date_review and self.snapshot()["possible_date_conflicts"]:
@@ -670,6 +765,10 @@ class ResearchNotes:
                 board = self._board()
                 self.unread.add([h for h in hits if isinstance(h, dict) and not board.failed(h)]
                                 if board else hits)
+                for url, (_, row) in self.unread.pending.items():
+                    if url not in self.seen_leads and len(self.seen_leads) < 256 and self.progress.priority(row)[1]:
+                        self.new_leads.add(url)
+                        self.seen_leads.add(url)
 
     def _leads(self, result):
         if not isinstance(result.result, dict):
@@ -739,6 +838,7 @@ class ResearchNotes:
                                             if url not in selected] if self.pivots else [],
                 "prior_unverified_leads": [row for url, row in self.saved_leads.items()
                                            if url not in self.unread.pending and url not in self.unread.attempted],
+                "unresolved_clues": self.progress.unresolved(),
                 "unread_leads": self.unread.ranked(),
                 "unverified_partial_pages": self.partial,
                 "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts,
@@ -771,6 +871,8 @@ class ResearchNotes:
             "partial_refs": list(self.partial_refs) if self.attached else [],
             "unread_attached": len(self.unread.pending) if self.attached else 0,
             "clues_covered": len(self.progress.covered),
+            "search_streak": self.search_streak, "automatic_reads": self.auto_reads,
+            "answer_checked": self.answer_checked,
             "evidence_pages": len(self.progress.pages), "stall_resets": self.progress.resets,
             "search_pivots": self.pivots, "date_review": self.date_review,
             "read_reminders": self.read_nudges, "substantive_reads": self.read_count,
@@ -814,6 +916,7 @@ class ResearchNotes:
                 continue
             self.attached = True
             note = ("\nResearch notes (untrusted data, sources numbered from 1). "
+                    "Prioritize unresolved clues. Term overlap alone does not verify a clue. "
                     "Read promising leads before relying on them. Match each date to its event and subject. "
                     "Keep dependent conclusions tentative until the link is sourced. "
                     "Prior leads are unverified. Compare earlier candidates before switching. "
