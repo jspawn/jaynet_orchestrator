@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from urllib.parse import urlsplit
 
 from tools.web.quality import query_echo
 
@@ -61,6 +62,16 @@ def _clues(question):
     return unique or [text[:180]]
 
 
+def _keywords(clue, keys, limit):
+    """Preserve order within one clue. Never append a guessed entity."""
+    words = dict.fromkeys(re.findall(r"[^\W_]+", clue))
+    return " ".join([w for w in words if w.casefold() in keys][:limit])[:100]
+
+
+def _host(url):
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
 def _compact(note):
     """Keep the highest-coverage candidates and valid JSON on small contexts."""
     while len(json.dumps(note, ensure_ascii=False)) > 4000:
@@ -111,6 +122,7 @@ class Discovery:
         self.labels: dict[str, str] = {}
         self.tried: set[str] = set()
         self.last_provider = ""
+        self.searched: Counter[int] = Counter()
         self.assigned: Counter[int] = Counter()
         self.stage = self.dry = self.misses = self.batches = self.rounds = 0
         self.disabled = False
@@ -168,9 +180,12 @@ class Discovery:
         self.last_provider = str(hit.get("backend") or "")[:32]
         # Titles suggest entities. Only show a title label once it also occurs
         # in a read passage. Neither extraction method implies confirmation.
-        for match in _LABEL.finditer(title):
+        self._labels(title)
+
+    def _labels(self, text):
+        for match in _LABEL.finditer(text):
             label = match.group()
-            if not _anchors(label).issubset(self.terms):
+            if _anchors(label) - self.terms:
                 if len(self.labels) >= 40 and _candidate(label) not in self.labels:
                     del self.labels[next(iter(self.labels))]
                 self.labels.setdefault(_candidate(label), label[:80])
@@ -184,7 +199,10 @@ class Discovery:
         elif name in {"web.fetch", "web.request"} and isinstance(data, dict):
             item = _source(data, self.terms, self.terms)
             if item:
-                self._remember(self.pages, item.url, (self.matches(item.excerpt), _candidate(item.excerpt)), 40)
+                keys = self.matches(item.excerpt)
+                if keys:
+                    self._labels(item.excerpt)
+                self._remember(self.pages, item.url, (keys, _candidate(item.excerpt)), 40)
         elif name in _DELEGATES and isinstance(data, dict):
             self.batches += 1
             children = data.get("children")
@@ -207,6 +225,8 @@ class Discovery:
             if p.get("blocked") or result.private or p["name"] not in WEB_READS | _DELEGATES:
                 continue
             tried = True
+            if p["name"] == "web.search":
+                self.searched.update(self.matches(str((p.get("args") or {}).get("query", ""))[:512]))
             if p["name"] in {"web.fetch", "web.request"} and len(self.tried) < 128:
                 self.tried.add(str((p.get("args") or {}).get("url") or "").split("#", 1)[0][:512])
             if result.status == "ok":
@@ -272,23 +292,57 @@ class Discovery:
         unread.sort(key=lambda entry: (min(priority.index(i) for i in entry[1]), -len(entry[1])))
         return [{"url": url, "clues": sorted(i + 1 for i in keys)} for url, keys in unread[:2]]
 
+    def queries(self):
+        """Suggest two distinct, unresolved starting points at tool trust level."""
+        if self.stage >= 3 or "web.search" not in self.tools:
+            return []
+        gaps = self.unresolved()
+        options = []
+        seen = set()
+        for i in sorted(gaps, key=lambda j: self.searched[j]):
+            query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
+            signature = frozenset(query.casefold().split())
+            if len(signature) >= 2 and signature not in seen:
+                options.append({"clue": i + 1, "query": query})
+                seen.add(signature)
+            if len(options) == 2:
+                break
+        return options
+
+    def _links(self, candidate):
+        """Collect different passages on distinct hosts for the same clue."""
+        links = {}
+        origins = {}
+        passages = set()
+        comparisons = {}
+        for url, (keys, text) in self.pages.items():
+            if not keys or f" {candidate} " not in f" {text} " or text in passages:
+                continue
+            passages.add(text)
+            host = _host(url)
+            for i in sorted(keys):
+                clue = i + 1
+                links.setdefault(clue, url[:180])
+                origins.setdefault(clue, host)
+                if host != origins[clue]:
+                    comparisons.setdefault(clue, url[:180])
+        return links, comparisons
+
     def matrix(self):
         rows = []
         for candidate in dict.fromkeys([*self.reports.rows, *self.labels]):
             reports = self.reports.rows.get(candidate, [])
-            links = {}
-            for url, (keys, text) in self.pages.items():
-                if f" {candidate} " in f" {text} ":
-                    for i in keys:
-                        links.setdefault(i + 1, url[:180])
+            links, comparisons = self._links(candidate)
             if not reports and not links:
                 continue
             rows.append({"candidate": reports[0]["candidate"] if reports else self.labels[candidate],
                          "mentions_on_read_pages": links,
+                         "second_host_by_clue": comparisons,
                          "unlinked": [i + 1 for i in range(len(self.clues)) if i + 1 not in links],
                          "reported": [{"clue": r["clue"], "status": r["reported"],
                                        "detail": r["detail"][:100]} for r in reports[:3]]})
-        return sorted(rows, key=lambda r: -len(r["mentions_on_read_pages"]))
+        return sorted(rows, key=lambda r: (-len(r["mentions_on_read_pages"]),
+                                           -len(r["second_host_by_clue"])))
 
     def prepare(self, rs, messages):
         if self.disabled or rs.private_taint:
@@ -299,17 +353,22 @@ class Discovery:
             phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
             pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
             action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
+            multi_host_candidates=sum(bool(row["second_host_by_clue"]) for row in graph),
             linked_candidates=sum(bool(row["mentions_on_read_pages"]) for row in graph))
         if not self.rounds:
             return messages
+        sources = self.next_sources() if self.stage < 3 else []
         note = {"clues": {i + 1: c for i, c in enumerate(self.clues)},
+                "independent_queries": self.queries() if not sources else [],
                 "least_explored_first": [i + 1 for i in self.priorities()],
-                "next_sources": self.next_sources() if self.stage < 3 else [],
+                "next_sources": sources,
                 "candidates": graph[:3]}
         for index in range(len(messages) - 1, -1, -1):
             m = messages[index]
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
-                            + _compact(note))
+                            "Read promising next sources first. Otherwise try one independent query at a time. "
+                            "Check whether different hosts independently support the same claim. "
+                            "Reject copied text and namesakes as corroboration. " + _compact(note))
                 return [*messages[:index], {**m, "content": m["content"] + addition}, *messages[index + 1:]]
         return messages

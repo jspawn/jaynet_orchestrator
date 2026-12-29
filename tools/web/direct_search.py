@@ -158,7 +158,7 @@ class Relevance:
 
     def narrower(self, rows):
         """Refocus a broad query on missing details without inventing keywords."""
-        if not 5 <= len(self.terms) <= 24 or re.search(
+        if not (5 if rows else 4) <= len(self.terms) <= 24 or re.search(
                 r'["“”:()|+*]|(?:^|\s)-|\b(?:OR|AND|NOT)\b', self.query):
             return None
         overlaps = [self.overlap(row) for row in rows]
@@ -167,13 +167,18 @@ class Relevance:
         missing = self.terms.difference(*overlaps)
         keys = list(self.tokens)
         # Preserve a phrase instead of combining isolated high-scoring words.
-        windows = [keys[i:i + 4] for i in range(len(keys) - 3)]
+        # A complete miss benefits from a single short phrase. Keep four
+        # terms when partial hits already identify a plausible subject.
+        width = 4 if rows else 3
+        windows = [keys[i:i + width] for i in range(len(keys) - width + 1)]
 
         def priority(window):
             names = sum(key in self.anchors and key.isalpha() and len(key) >= 3 for key in window)
-            return (len(missing.intersection(window)), names, len(self.anchors.intersection(window)))
+            context = sum(key in self.words for key in window)
+            return (context >= 2, len(missing.intersection(window)), names,
+                    len(self.anchors.intersection(window)))
 
         best = max(windows, key=priority)
-        if best[-1].isdigit() and best[-1] == keys[-1] and keys[0] not in best:
+        if rows and best[-1].isdigit() and best[-1] == keys[-1] and keys[0] not in best:
             best = [keys[0], *best[-3:]]
         return " ".join(self.tokens[key] for key in best)

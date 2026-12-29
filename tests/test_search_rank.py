@@ -235,3 +235,17 @@ async def test_direct_late_provider_reaches_bounded_reranker(monkeypatch):
     monkeypatch.setattr(search_rank, "rerank", rank)
     await _select_hits(rows, query, "direct", context(), ENDPOINT)
     assert rank.await_args.args[3][0] == rows[-1]
+
+
+@pytest.mark.asyncio
+async def test_empty_direct_query_retries_one_short_phrase(monkeypatch):
+    from tools.web import direct_search
+
+    ctx = context(url=None)
+    ctx.config["tools"]["web"].update(direct_search=True, searxng_enabled=False)
+    query = "summer river festival director"
+    lookup = AsyncMock(side_effect=[[], [hit(1, "summer river festival")]])
+    monkeypatch.setattr(direct_search, "search", lookup)
+    result = await WebSearch().execute({"query": query}, ctx)
+    assert result.status == "ok"
+    assert [call.args[1] for call in lookup.await_args_list] == [query, "summer river festival"]

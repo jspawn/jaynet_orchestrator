@@ -1,0 +1,10 @@
+[
+  {"id":"literature", "query":"Frankenstein English novelist", "urls":["https://en.wikipedia.org/wiki/Mary_Shelley"]},
+  {"id":"sport", "query":"1986 World Cup hand goal Argentina", "urls":["https://en.wikipedia.org/wiki/The_hand_of_God","https://en.wikipedia.org/wiki/Diego_Maradona","https://en.wikipedia.org/wiki/Argentina_v_England_(1986_FIFA_World_Cup)"]},
+  {"id":"architecture", "query":"Sydney opera house Danish architect", "urls":["https://en.wikipedia.org/wiki/Jørn_Utzon"]},
+  {"id":"music", "query":"Four Seasons Italian composer", "urls":["https://en.wikipedia.org/wiki/Antonio_Vivaldi"]},
+  {"id":"science", "query":"first woman Nobel physics chemistry", "urls":["https://en.wikipedia.org/wiki/Marie_Curie"]},
+  {"id":"film", "query":"Spirited Away animation director", "urls":["https://en.wikipedia.org/wiki/Hayao_Miyazaki"]},
+  {"id":"geography", "query":"Peru Inca citadel Andes", "urls":["https://en.wikipedia.org/wiki/Machu_Picchu"]},
+  {"id":"engineering", "query":"Brooklyn Bridge designer engineer", "urls":["https://en.wikipedia.org/wiki/John_A._Roebling"]}
+]

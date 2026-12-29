@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.4 — 2026-12-30
+
+- **Research queries.** The research map suggests searches for up to two
+  unresolved clues and shortens suggestions after a miss. Empty direct
+  reference searches can retry a shorter phrase from the original query.
+- **Source selection.** A strong new lead matching an unresolved clue can
+  trigger a read after the first search in eligible public evaluations.
+  The two-read limit still applies.
+- **Candidate review.** The map extracts names from relevant passages and
+  pairs mentions of the same candidate and clue across hosts. Identical
+  passages are excluded. The model still checks whether the sources agree.
+- **Retrieval benchmark.** Run `.venv/bin/python -m scripts.bench_retrieval`
+  to measure top-five target URL hits and reciprocal rank on fixed public
+  queries without a brain or judge. See `docs/testing.md` for options.
+
 ## 1.86.3 — 2026-12-29
 
 - **Research progress.** Anonymous GET and HEAD requests in verified

@@ -581,3 +581,32 @@ For a controlled comparison, set `guards_off: [function_arguments]` to remove
 post-call review while keeping the descriptions identical. Compare first-turn
 matches, later calls and final verdicts separately. All original attempts stay
 in the trace, including unsupported calls that cause abstention cases to fail.
+
+### Measuring retrieval without an LLM
+
+Run `.venv/bin/python -m scripts.bench_retrieval --rerank --mwmbl` from the
+dev checkout. This sends the eight public queries in
+`scripts/retrieval_queries.json` to the direct indexes. The switches add
+the local reranker on port 8096 and Mwmbl. Omit both for a lexical reference
+run. No brain or judge is loaded. Use identical switches and fixtures for
+comparisons and check each query's `reranked` flag for lexical fallback.
+
+Each fixture entry has a unique `id`, a public `query`, and `urls` listing
+acceptable target pages. Use `--fixture PATH` for a different JSON array.
+Only the query goes to search. Hit@5 measures the fraction of queries with
+a listed URL in the first five results. MRR@5 averages the reciprocal of
+the first matching rank, counting misses and empty results as zero. A
+relevant article missing from the labels still scores zero. Unavailable
+queries are excluded, listed in the output and cause a nonzero exit.
+Compare individual ranks and URLs since public indexes change over time.
+
+The research map suggests up to two independent queries from unresolved
+clues when it has no matching unread source. After a miss the suggestions
+shrink from five terms to three. In automatic research search, an empty
+plain reference lookup can retry once with a three-term phrase from the
+original query. The original relevance and integrity checks still apply.
+In eligible public runs a new unread lead covering a gap, matching at
+least three terms and scoring at least 0.7 can trigger an immediate read
+within the existing two-read allowance. The map pairs candidate mentions
+for the same clue on different hosts, excluding identical normalized
+passages. The model still needs to check identity and source independence.

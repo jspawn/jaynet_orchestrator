@@ -94,6 +94,7 @@ def test_early_coverage_and_mixed_evidence_stay_untrusted():
     assert d.stage == 2 and not d.direct_only
     row, = d.matrix()
     assert row["mentions_on_read_pages"] == {1: URL, 2: other}
+    assert not row["second_host_by_clue"]
     assert row["reported"][0]["status"] == "contradicted"
     original = [{"role": "tool", "content": "read"}]
     messages = d.prepare(rs, original)
@@ -202,3 +203,29 @@ def test_new_leads_still_count_after_map_reaches_capacity():
         d.before_turn(rs)
     assert len(d.leads) == 96 and URL + "109" in d.leads
     assert not d.dry and not rs.wrap_up and d.stage == 1
+
+
+def test_failed_query_rotates_to_distinct_short_clue():
+    d = Discovery("Research summer river festival director appointment. "
+                  "Winter harbor orchestra conductor retirement.", TOOLS)
+    rs = state()
+    assert len(d.queries()) == 2
+    d.observe([dict(name="web.search", args={"query": "summer river festival"},
+                    result=ToolResult("error", None))], rs)
+    assert d.queries()[0] == {"clue": 2, "query": "Winter harbor orchestra"}
+    d.stage = 3
+    assert not d.queries()
+
+
+def test_page_candidates_need_distinct_hosts_and_passages():
+    d = Discovery("Research museum founder.", TOOLS)
+    rs = state()
+    for host, detail in [("museum", "in 1920"), ("www.museum", "in May"),
+                         ("copy", "in 1920"), ("library", "during spring")]:
+        d.observe([call("web.fetch", {"url": f"https://{host}.example/history",
+                                      "content": f"Ada Smith was the museum founder {detail}."})], rs)
+    row, = d.matrix()
+    assert row["candidate"] == "Ada Smith"
+    assert row["mentions_on_read_pages"] == {1: URL}
+    assert row["second_host_by_clue"] == {1: "https://library.example/history"}
+    assert "confirmed" not in str(row)

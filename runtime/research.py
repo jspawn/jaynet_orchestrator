@@ -393,11 +393,12 @@ class UnreadLeads:
             terms = sorted(self.terms & _terms(text))[:6]
             dates = sorted(set(_YEARS.findall(text)))[:6]
             rank = row.get("rerank_score")
-            score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else 0
+            row_score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else None
+            score = row_score or 0.0
             score += 0.1 * len(terms) + 0.05 * min(2, len(self.years.intersection(dates)))
             if score > self.pending.get(url, (-1, {}))[0]:
                 self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
-                                             "dates_to_check": dates})
+                                             "dates_to_check": dates, "relevance": row_score})
         while len(self.pending) > 4:
             del self.pending[min(self.pending, key=lambda key: self._priority(self.pending[key]))]
 
@@ -647,6 +648,8 @@ class ResearchNotes:
             return "two_searches"
         if not self.productive or self.auto_reads >= 2 or not self._best_url():
             return ""
+        if self._promising():
+            return "strong_unread"
         if attempted & {"web.fetch", "web.request"}:
             return "failed_read"
         if "web.search" in attempted and not any(
@@ -654,6 +657,14 @@ class ResearchNotes:
                 for p in plans if not p.get("blocked") and not p["result"].private):
             return "empty_search"
         return ""
+
+    def _promising(self):
+        url = self._best_url()
+        if url not in self.new_leads:
+            return False
+        row = self.unread.pending[url][1]
+        gaps, overlap = self.progress.priority(row)
+        return gaps and overlap >= 3 and (row.get("relevance") or 0) >= 0.7
 
     def _collect(self, plans):
         for plan in plans:

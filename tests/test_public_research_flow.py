@@ -634,3 +634,12 @@ async def test_wrap_up_review_uses_no_tools_and_keeps_lower_cap(monkeypatch, pub
     assert [row[0] for row in calls] == [True, False, False]
     assert not calls[-1][1] and calls[-1][2]["max_tokens"] == 500
     assert page.execute.await_count == 1
+
+
+def test_strong_unread_gap_fetched_after_first_search(public):
+    notes, rs = _session(depth=0)
+    plan = _search_round(1)
+    plan["result"].result[0]["rerank_score"] = .91
+    notes.observe([plan])
+    assert notes.read_reason == "strong_unread"
+    assert notes.auto_read(rs, rs.tools_schema) == URL + "/1"
