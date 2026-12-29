@@ -497,25 +497,38 @@ requests a final answer with tools disabled. The agent cannot launch new
 workers during this phase. Existing budget, stall and privacy limits can
 end recovery earlier.
 
+When a verified public research parent returns an empty answer at the
+completion limit, the next attempt uses at most 1,024 completion tokens.
+The harness requests thinking off where the backend supports it. A second
+empty response ends the run as unverified before format correction can
+trigger another full generation. An intervening tool call ends this
+sequence.
+
 In verified public evaluations, two search rounds with new relevant leads
-and no intervening read trigger a source check. Parallel searches count as
+and no intervening substantive read trigger a source check. After one
+productive round, an empty follow-up search or a failed read can also
+trigger a check if a relevant unread URL remains. Parallel searches count as
 one round. The parent can automatically request `web.fetch` twice per run
 when the current tool list and privacy policy allow it. Each request uses
 one normal iteration, runs through dispatch guards and emits
-`research_auto_read`. The last iteration stays available for an answer.
+`research_auto_read` with the trigger reason. The last iteration stays
+available for an answer.
 When automatic fetching is unavailable, the model can still be prompted
 to read a page and search can be withheld for one turn.
 
 The shortlist favors pages that mention clues still missing from the
 research map. With a page reader available, the second and later searches
 without new clue evidence count toward the stall limit, even if a provider
-returns results. Search-only workers keep their separate reporting budget.
+returns results. Anonymous GET and HEAD requests in verified public
+research follow the same progress rule and do not count as writes.
+Search-only workers keep their separate reporting budget.
 
 A parent about to give up without reading a source can receive a reminder.
 A proposed final answer missing from retained page text gets one review
 when budget allows. Derived answers and spelling variants can trigger this
-check. A mention alone does not establish correctness. Existing conflict,
-privacy, recovery and wrap-up rules still apply.
+check. A mention alone does not establish correctness. During wrap-up or
+after a hard stop, this review uses only the available evidence and keeps
+tools closed. It cannot reopen an exhausted recovery allowance.
 
 Repeated search terms can trigger up to two reminders per research run to
 test another candidate against the weakest clue. The check tracks word

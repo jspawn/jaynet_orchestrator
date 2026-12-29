@@ -161,6 +161,12 @@ def _read_only(name, args):
     return not any(args.get(k) for k in ("verify", "isolated", "resume_id", "allow_test_edits"))
 
 
+def public_request_read(name, args):
+    """Only isolated, anonymous web requests have read-only dispatch semantics."""
+    return (name == "web.request" and current() is not None and isinstance(args, dict)
+            and _read_only(name, args))
+
+
 def public_web_config(config=None):
     """Keep search probes and isolated workers on the same permitted backends."""
     settings = (config or {}).get("eval") or {}

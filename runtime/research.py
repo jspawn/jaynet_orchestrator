@@ -249,6 +249,10 @@ def _claim_status(status, detail):
     return status
 
 
+_UNCERTAIN = ("unable to determine", "unable to verify", "unknown", "insufficient evidence",
+              "uncertain", "unverified", "cannot determine", "unable to identify", "i was unable")
+
+
 def _final_candidate(answer):
     lines = re.findall(r"(?im)^[ \t*]*final answer[ \t]*:[ \t]*(.+)$", answer or "")
     return _candidate(lines[-1].strip("* ")) if lines else ""
@@ -425,6 +429,8 @@ class ResearchNotes:
         self.search_streak = 0
         self.search_stalled = False
         self.answer_checked = False
+        self.cutoff_pending = False
+        self.read_reason = ""
         self.page_text: deque[str] = deque(maxlen=16)
         self.date_review = False
         self.unread = UnreadLeads(prompt, self.progress)
@@ -488,8 +494,7 @@ class ResearchNotes:
         if self.worker:
             return _BAD_REPORT if invalid_report(answer) else ""
         candidate = _final_candidate(answer)
-        if candidate.startswith(("unable to determine", "unable to verify", "unknown", "insufficient evidence",
-                                 "uncertain", "unverified", "cannot determine", "unable to identify")):
+        if candidate.startswith(_UNCERTAIN):
             if retry and not self.answer_checked and self.can_read and (self.unread.pending or (
                     (self.search_rounds or self.read_nudges) and not self.attempted_read)):
                 return ("Before giving up, read a promising source from the results. "
@@ -519,11 +524,41 @@ class ResearchNotes:
                     "check the supporting facts. If evidence is insufficient, state the gap.")
         return ""
 
+    def exhausted(self, rs, answer, turn):
+        """Let the cap guard handle the first cutoff, but never cycle through format retries."""
+        if not self.tool_first:
+            return False
+        if self.cutoff_pending and not answer.strip():
+            rs.status = "unverified"
+            rs.error_msg = "Empty research answer after bounded completion recovery"
+            rs.final_answer = ""
+            return True
+        self.cutoff_pending = not answer.strip() and turn.get("finish_reason") == "length"
+        if self.cutoff_pending:
+            rs.think_off_next = True
+        return False
+
+    def _closed_review(self, rs, answer):
+        candidate = _final_candidate(answer)
+        if (not self.tool_first or self.answer_checked or not candidate or candidate.startswith(_UNCERTAIN)
+                or getattr(rs, "private_taint", None)):
+            return ""
+        if not self.issue(answer) and any(f" {candidate} " in text for text in self.page_text):
+            return ""
+        self.answer_checked = True
+        rs.wrap_up = True
+        rs.think_off_next = True
+        return ("Tools are closed. Recheck the proposed answer against the pages already read. "
+                "The retained evidence is missing or conflicts with this candidate. "
+                "Use a supported derivation or state the uncertainty. End with one FINAL ANSWER: line.")
+
     def retry(self, rs, answer):
         budget = getattr(rs, "budget", None)
-        if (not answer.strip() or rs.wrap_up or
+        if (not answer.strip() or
                 (budget and budget.max_iterations and budget.iterations >= budget.max_iterations)):
             return ""
+        if rs.wrap_up or getattr(rs, "stall_hard_stop", False) or getattr(rs, "recovery_calls_left", None) == 0:
+            return self._closed_review(rs, answer)
         if self.tool_first and not (self.web_read or self.attempted_read or self.leads or self.partial):
             if self.tool_first_nudged:
                 return ""
@@ -570,20 +605,22 @@ class ResearchNotes:
                 "partial_sources": [{"url": s.url, "excerpt": s.excerpt} for s in pages]})
 
     def observe(self, plans, recovery_calls_left=None):
+        self.cutoff_pending = False
         self.fresh = False
         self.progress.advanced = False
         self.new_leads.clear()
         self.read_due = False
         before = self.report_count
+        reads = self.read_count
         if self.swarm:
             self._search_progress(plans)
         self._collect(plans)
-        self._track_searches(plans, recovery_calls_left)
+        self._track_searches(plans, recovery_calls_left, self.read_count > reads)
         return self._guidance(plans, before, recovery_calls_left)
 
-    def _track_searches(self, plans, recovery_calls_left):
+    def _track_searches(self, plans, recovery_calls_left, read_page):
         attempted = {p["name"] for p in plans if not p.get("blocked") and not p["result"].private}
-        searched = "web.search" in attempted
+        searched = "web.search" in attempted or (self.tool_first and "web.request" in attempted)
         if self.progress.advanced:
             self.search_streak = 0
         elif searched:
@@ -593,14 +630,30 @@ class ResearchNotes:
         self.search_stalled = self.can_read and searched and self.search_streak >= 2
         if not self.tool_first or recovery_calls_left is not None:
             return
-        if attempted & {"web.fetch", "web.request"}:
+        if read_page:
             self.productive = 0
-        elif self.new_leads.intersection(self.unread.pending):
+            return
+        if self.new_leads.intersection(self.unread.pending):
             self.productive += 1
-            if self.productive >= 2:
-                self.productive = 0
-                self.read_due = self.read_next = True
-                self.read_nudges += 1
+        reason = self._read_trigger(attempted, plans)
+        if reason:
+            self.productive = 0
+            self.read_due = self.read_next = True
+            self.read_reason = reason
+            self.read_nudges += 1
+
+    def _read_trigger(self, attempted, plans):
+        if self.productive >= 2:
+            return "two_searches"
+        if not self.productive or self.auto_reads >= 2 or not self._best_url():
+            return ""
+        if attempted & {"web.fetch", "web.request"}:
+            return "failed_read"
+        if "web.search" in attempted and not any(
+                p["name"] == "web.search" and p["result"].status == "ok" and p["result"].result
+                for p in plans if not p.get("blocked") and not p["result"].private):
+            return "empty_search"
+        return ""
 
     def _collect(self, plans):
         for plan in plans:
@@ -660,13 +713,18 @@ class ResearchNotes:
                 or (rs.budget.max_iterations and rs.budget.iterations >= rs.budget.max_iterations)
                 or not any(s["function"]["name"] == "web.fetch" for s in schemas)):
             return None
-        board = self._board()
-        for row in self.unread.ranked():
-            if self.progress.priority(row)[1] < min(2, len(self.progress.terms)) or (board and board.failed(row)):
-                continue
+        if url := self._best_url():
             self.auto_reads += 1
             self.read_due = False
-            return row["url"]
+            return url
+        return None
+
+    def _best_url(self):
+        board = self._board()
+        for row in self.unread.ranked():
+            if self.progress.priority(row)[1] >= max(1, min(2, len(self.progress.terms))) and not (
+                    board and board.failed(row)):
+                return row["url"]
         return None
 
     def _pivot(self, plans):
@@ -849,7 +907,11 @@ class ResearchNotes:
         recover = (think and rs.think_off_run and not rs.think_off_next and not self.recovered
                    and self.fresh and not rs.wrap_up)
         self.fresh = False
-        if recover:
+        if self.cutoff_pending or (self.answer_checked and rs.wrap_up):
+            recover = False
+            limit = (sampling or {}).get("max_tokens") or 1024
+            sampling = {**(sampling or {}), "max_tokens": min(1024, int(limit))}
+        elif recover:
             self.recovered = True
             limit = (sampling or {}).get("max_tokens") or 2048
             sampling = {**(sampling or {}), "max_tokens": min(2048, int(limit))}
@@ -873,6 +935,7 @@ class ResearchNotes:
             "clues_covered": len(self.progress.covered),
             "search_streak": self.search_streak, "automatic_reads": self.auto_reads,
             "answer_checked": self.answer_checked,
+            "read_reason": self.read_reason, "cutoff_recovery": self.cutoff_pending,
             "evidence_pages": len(self.progress.pages), "stall_resets": self.progress.resets,
             "search_pivots": self.pivots, "date_review": self.date_review,
             "read_reminders": self.read_nudges, "substantive_reads": self.read_count,

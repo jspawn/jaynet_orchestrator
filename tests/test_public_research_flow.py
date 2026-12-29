@@ -390,6 +390,8 @@ def _search_round(i, title="Museum founded by artist"):
 
 @pytest.mark.asyncio
 async def test_public_loop_automatically_reads_best_lead_through_dispatch(monkeypatch, public):
+    from runtime import protocol
+    monkeypatch.setattr(protocol, "STRICT", True)
     search, page = search_fetch.WebSearch(), search_fetch.WebFetch()
     monkeypatch.setattr(search, "execute", AsyncMock(side_effect=[
         _search_round(1, "Museum guide")["result"], _search_round(2)["result"]]))
@@ -515,3 +517,120 @@ def test_rank_balances_clue_coverage_with_source_relevance(public):
     notes.observe([strong])
     assert notes.snapshot()["unresolved_clues"][0]["clue"] == 4
     assert notes.auto_read(rs, rs.tools_schema) == URL + "/2"
+
+
+def test_public_request_mutation_scope(public):
+    for method in ("GET", "head"):
+        assert eval_privacy.public_request_read("web.request", {"method": method, "url": URL})
+    for extra in ({"method": "POST"}, {"save_path": "file"}, {"headers": {"x": "y"}}):
+        assert not eval_privacy.public_request_read("web.request", {"url": URL, **extra})
+    assert not eval_privacy.public_request_read("web.fetch", {"url": URL})
+    public.public = False
+    assert not eval_privacy.public_request_read("web.request", {"url": URL})
+
+
+@pytest.mark.asyncio
+async def test_public_get_streak_and_tool_free_final_review(monkeypatch, public):
+    from tools.web.request import WebRequest
+
+    request = WebRequest()
+    urls = [URL + "/" + name for name in ("history", "collection", "gallery")]
+    monkeypatch.setattr(request, "execute", AsyncMock(side_effect=[
+        ToolResult("ok", {"url": url, "body": "Opening hours in spring."}) for url in urls]))
+    rt, seen = _runtime(_Registry([], real={"web.request": request}), [
+        *[_tc("web.request", json.dumps({"method": "GET", "url": url})) for url in urls],
+        _final("FINAL ANSWER: Ada"), _final("FINAL ANSWER: Unknown")])
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), on_event=capture,
+                       tools=["web.request"], budget_overrides={"max_iterations": 16})
+    assert out["status"] == "ok" and out["answer"].endswith("Unknown")
+    assert request.execute.await_count == 3
+    assert any(e["type"] == "stall_check" for e in events)
+    assert len(seen) == 5
+
+
+@pytest.mark.parametrize("closed", ["wrap_up", "stall_hard_stop", "recovery_calls_left"])
+def test_closed_review_never_reopens_tools(public, closed):
+    notes, rs = _session(depth=0)
+    setattr(rs, closed, 0 if closed == "recovery_calls_left" else True)
+    notes.observe([_page(URL, "Ada founded the museum.")])
+    assert not notes.retry(rs, "FINAL ANSWER: Ada")
+    assert not notes.retry(rs, "FINAL ANSWER: Unknown")
+    assert "Tools are closed" in notes.retry(rs, "FINAL ANSWER: Bob")
+    assert rs.wrap_up and rs.think_off_next and notes.answer_checked
+    assert not notes.retry(rs, "FINAL ANSWER: Charlie")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [True, False])
+async def test_empty_cap_has_only_one_bounded_recovery(monkeypatch, public, recovered):
+    page = search_fetch.WebFetch()
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": URL, "content": "Artist Ada founded the museum."})))
+    rt, _ = _runtime(_Registry([], real={"web.fetch": page}), [])
+    calls = []
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        calls.append((think, sampling))
+        if len(calls) == 1:
+            return {"message": _tc("web.fetch", json.dumps({"url": URL})), "usage": {}}
+        if len(calls) == 3 and recovered:
+            return {"message": _final("FINAL ANSWER: Ada"), "usage": {}}
+        return {"message": _final(""), "finish_reason": "length", "usage": {"completion_tokens": 8192}}
+
+    rt._model_turn = model
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), tools=["web.fetch"])
+    assert len(calls) == 3
+    assert not calls[2][0] and calls[2][1]["max_tokens"] == 1024
+    if recovered:
+        assert out["status"] == "ok" and out["answer"].endswith("Ada")
+    else:
+        assert out["status"] == "unverified" and "bounded completion" in out["error"]
+
+
+@pytest.mark.parametrize("failure", ["web.search", "web.fetch"])
+def test_failed_followup_uses_a_remaining_lead(public, failure):
+    notes, rs = _session(depth=0)
+    notes.observe([_search_round(1), _search_round(2)])
+    assert not notes.read_due
+    notes.observe([dict(name=failure, args={"url": URL + "/1"}, result=ToolResult("error", None))])
+    assert notes.read_due
+    url = notes.auto_read(rs, rs.tools_schema)
+    assert url in {URL + "/1", URL + "/2"}
+    if failure == "web.fetch":
+        assert url == URL + "/2"
+
+
+@pytest.mark.asyncio
+async def test_wrap_up_review_uses_no_tools_and_keeps_lower_cap(monkeypatch, public):
+    page = search_fetch.WebFetch()
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": URL, "content": "Ada founded the museum in 1920."})))
+    rt, _ = _runtime(_Registry([], real={"web.fetch": page}), [])
+    original = ResearchNotes.before_turn
+
+    def close_after_read(self, rs):
+        original(self, rs)
+        if self.read_count:
+            rs.wrap_up = True
+
+    monkeypatch.setattr(ResearchNotes, "before_turn", close_after_read)
+    calls = []
+    replies = [_tc("web.fetch", json.dumps({"url": URL})), _final("FINAL ANSWER: Bob"),
+               _final("FINAL ANSWER: Ada")]
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        calls.append((bool(tools_schema), think, sampling))
+        return {"message": replies.pop(0), "usage": {}}
+
+    rt._model_turn = model
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), tools=["web.fetch"],
+                       run_overrides={"sampling": {"max_tokens": 500}})
+    assert out["status"] == "ok" and out["answer"].endswith("Ada")
+    assert [row[0] for row in calls] == [True, False, False]
+    assert not calls[-1][1] and calls[-1][2]["max_tokens"] == 500
+    assert page.execute.await_count == 1

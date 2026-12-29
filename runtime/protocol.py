@@ -220,6 +220,10 @@ EVENTS: dict[str, EventSpec] = {
     "stall_hard_stop": EventSpec(
         required={"armed": (bool,), "turns": (int,)},
         doc="final stall rung armed the tool-call stop"),
+    "research_auto_read": EventSpec(
+        required={"tool": (str,), "call_id": (str,)},
+        optional={"reason": (str,)},
+        doc="public research scheduled a source read through normal tool dispatch"),
     "deliverable_warn": EventSpec(
         required={"missing": (list,), "remaining": (int,)},
         doc="early warning: task-named files not yet written"),

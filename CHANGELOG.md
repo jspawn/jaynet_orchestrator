@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.3 — 2026-12-29
+
+- **Research progress.** Anonymous GET and HEAD requests in verified
+  public evaluations no longer count as writes. Repeated requests without
+  new clue evidence advance the stall counter.
+- **Answer review.** During wrap-up, the parent can recheck an unsupported
+  answer once using existing evidence. Tools stay closed.
+- **Completion recovery.** After an empty response at the token limit,
+  the public research parent gets one retry with at most 1,024 completion
+  tokens. A second empty response ends the run as unverified.
+- **Automatic reads.** An empty follow-up search or a failed read can
+  trigger a fetch of another relevant lead. Protocol v1 now registers
+  `research_auto_read` and records the trigger reason.
+
 ## 1.86.2 — 2026-12-29
 
 - **Source reading.** After two productive search rounds without a read,

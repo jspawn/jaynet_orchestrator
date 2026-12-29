@@ -1167,7 +1167,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # duplicates. Pure queries and poll-safe probes bump nothing.
             if result.status == "ok" and name not in self._poll_safe:
                 _tobj = self.registry.get(name)
-                if _tobj is not None and not getattr(_tobj, "read_only", False):
+                if (_tobj is not None and not getattr(_tobj, "read_only", False)
+                        and not eval_privacy.public_request_read(name, args)):
                     rs.mutation_gen += 1
             # #3 typed hand-off: remember files this run created/edited.
             if (result.status == "ok" and name in _MUTATOR_TOOLS
@@ -1903,7 +1904,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     msg: dict = {"role": "assistant", "content": None, "tool_calls": tool_calls}
                     rs.messages.append(msg)
                     await emit("research_auto_read", rs.budget.iterations,
-                               {"tool": "web.fetch", "call_id": tool_calls[0]["id"]})
+                               {"tool": "web.fetch", "call_id": tool_calls[0]["id"],
+                                "reason": research_notes.read_reason})
                 else:
                     turn, msg, tool_calls = await self._run_model_turn(
                         rs, call_messages, _turn_tools, call_think,
@@ -1921,6 +1923,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     # as registered classes, applied by apply_final_guards in
                     # runtime/final_guards.py — firing ORDER IS LOAD-BEARING.
                     answer = msg.get("content") or ""
+                    if research_notes and research_notes.exhausted(rs, answer, turn):
+                        break
                     if research_notes and (issue := research_notes.retry(rs, answer)):
                         rs.messages.append({"role": "user", "content": issue})
                         await emit("guard_fired", rs.budget.iterations,
