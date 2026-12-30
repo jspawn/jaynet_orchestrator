@@ -346,6 +346,10 @@ class ContextPressureGuard(PreTurnGuard):
 
 
 def _research_stall(rs, hard_stop):
+    if (hard_stop and rs.stall_rung == len(_STALL_RUNGS) - 2 and rs.discovery
+            and rs.discovery.reserve_verification(rs)):
+        return ("Verify one leading candidate now. Check its weakest clue with a targeted lookup "
+                "or an independent page. Rule out namesakes. Answer from the evidence and state any gap.")
     if hard_stop and rs.stall_rung == len(_STALL_RUNGS) - 1:
         return "Stop lookups. Give your best supported final answer now. State any unresolved clue."
     tools = {schema["function"]["name"] for schema in rs.tools_schema}

@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.7 — 2026-12-30
+
+- **Public research queries.** The planner suggests a short first lookup
+  using distinctive words from one clue and favors unsearched clues later.
+- **Adaptive reads.** After three search rounds without progress, the
+  parent can use one of its two automatic reads on a high-scoring partial
+  match when no aligned hit is usable. Quotation and date conflict checks
+  still apply.
+- **Article reuse.** Public research reuses recent successful static
+  fetches within a run. Pagination stays independent and reused pages
+  earn no additional evidence credit.
+- **Candidate verification.** When leads exist, the penultimate stall
+  warning reserves the remaining research turns for direct checks of
+  the leading candidate. The original stop limit stays in place.
+
 ## 1.86.6 — 2026-12-30
 
 - **Solo reasoning controls.** The isolated BrowseComp runner sends

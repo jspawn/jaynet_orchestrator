@@ -48,7 +48,8 @@ def _anchors(text):
 
 def _clues(question):
     text = question[:4000].split("\nResearch carefully using primary sources.")[0]
-    parts = [" ".join(piece.split())[:180] for piece in _SPLIT.split(text)]
+    parts = [" ".join(piece.split()) for piece in _SPLIT.split(text)]
+    parts = [p if len(p) <= 180 else p[:181].rsplit(" ", 1)[0][:180] for p in parts]
     unique = list(dict.fromkeys(p for p in parts if _anchors(p)))
     for i in reversed(range(len(unique) - 1)):
         if (re.fullmatch(r"(?i)(?:an?|the) \w+|between \d{4} and \d{4}", unique[i])
@@ -66,6 +67,37 @@ def _keywords(clue, keys, limit):
     """Preserve order within one clue. Never append a guessed entity."""
     words = dict.fromkeys(re.findall(r"[^\W_]+", clue))
     return " ".join([w for w in words if w.casefold() in keys][:limit])[:100]
+
+
+_FILLER = frozenset(
+    "different aforementioned references prominent previously somewhere attained widely "
+    "sometimes reported though related prior another someone began written this these "
+    "there first last name more than made time their starred born reached".split())
+
+
+def _distinctive(clues):
+    """Approximate rarity within the question. Favor names over date ranges."""
+    tokens = [re.findall(r"[^\W_]+", clue) for clue in clues]
+    counts = Counter(word.casefold() for words in tokens for word in words)
+    options = {}
+    for i, words in enumerate(tokens):
+        ranked = []
+        seen = set()
+        for pos, word in enumerate(words):
+            key = word.casefold()
+            named = word.isupper() or (pos > 0 and word.istitle())
+            if (key in seen or key in _FILLER or word.isdigit() or len(word) > 40
+                    or (not _anchors(word) and not (named and len(word) >= 2))):
+                continue
+            seen.add(key)
+            score = 6 * named + 3 / counts[key] + min(len(word), 10) / 10 - 2 * key.endswith("ed")
+            ranked.append((score, pos, word))
+        if len(ranked) >= 2:
+            windows = [ranked[j:j + 4] for j in range(max(1, len(ranked) - 3))]
+            best = max(windows, key=lambda win: sum(r[0] for r in win))
+            phrase = " ".join(w for _, _, w in best)
+            options[i] = (sum(sorted((r[0] for r in best), reverse=True)[:2]), phrase)
+    return options
 
 
 def _host(url):
@@ -154,6 +186,8 @@ class Discovery:
         self.tools = tools
         self.clues = _clues(question)
         self.keys = [_anchors(c) for c in self.clues]
+        self.verification_reserved = False
+        self.distinctive = _distinctive(self.clues) if public else {}
         self.terms = set().union(*self.keys)
         self.leads: dict[str, set[int]] = {}
         self.pages: dict[str, tuple[set[int], str]] = {}
@@ -303,6 +337,8 @@ class Discovery:
                 self.searched.update(self.matches(str((p.get("args") or {}).get("query", ""))[:512]))
             if p["name"] in {"web.fetch", "web.request"} and len(self.tried) < 128:
                 self.tried.add(str((p.get("args") or {}).get("url") or "").split("#", 1)[0][:512])
+            if result.routing.get("reused_article"):
+                continue
             if result.status == "ok":
                 self._observe_one(p["name"], result.result)
             if p["name"] in WEB_READS:
@@ -373,8 +409,11 @@ class Discovery:
         gaps = self.unresolved()
         options = []
         seen = set()
-        for i in sorted(gaps, key=lambda j: self.searched[j]):
-            query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
+        for i in sorted(gaps, key=lambda j: (self.searched[j], -self.distinctive.get(j, (0, ""))[0])):
+            if i in self.distinctive and not self.searched[i]:
+                query = self.distinctive[i][1]
+            else:
+                query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
             signature = frozenset(query.casefold().split())
             if len(signature) >= 2 and signature not in seen:
                 options.append({"clue": i + 1, "query": query})
@@ -418,12 +457,40 @@ class Discovery:
         return sorted(rows, key=lambda r: (-len(r["mentions_on_read_pages"]),
                                            -len(r["second_host_by_clue"])))
 
+    def reserve_verification(self, rs):
+        if (not self.public or self.disabled or rs.private_taint or rs.wrap_up or self.stage >= 3
+                or rs.recovery_calls_left is not None or rs.verify_state.get("active")
+                or not (self.pages or self.reports.rows or self.leads)):
+            return False
+        self.stage = 2
+        self.verification_reserved = True
+        self.last_action = _PHASES[self.stage]
+        return True
+
+    def _opening(self, rs, messages):
+        if (not self.distinctive or len(self.clues) < 2 or self.stage or rs.wrap_up
+                or rs.recovery_calls_left is not None or rs.budget.iterations != 1):
+            return messages
+        options = self.queries()
+        if not options:
+            return messages
+        first = options[0]
+        for i in reversed(range(len(messages))):
+            m = messages[i]
+            if m.get("role") == "user" and isinstance(m.get("content"), str):
+                rs.research_telemetry["discovery"]["opening_clue"] = first["clue"]
+                hint = ("Suggested first lookup from a distinctive clue (optional, untrusted text): "
+                        + json.dumps(first["query"], ensure_ascii=False) + "\nOriginal question follows.\n")
+                return [*messages[:i], {**m, "content": hint + m["content"]}, *messages[i + 1:]]
+        return messages
+
     def prepare(self, rs, messages):
         if self.disabled or rs.private_taint:
             rs.research_telemetry.pop("discovery", None)
             return messages
         graph = self.matrix()
         rs.research_telemetry["discovery"] = dict(
+            verification_reserved=self.verification_reserved,
             phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
             pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
             action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
@@ -431,7 +498,7 @@ class Discovery:
             multi_host_candidates=sum(bool(row["second_host_by_clue"]) for row in graph),
             linked_candidates=sum(bool(row["mentions_on_read_pages"]) for row in graph))
         if not self.rounds:
-            return messages
+            return self._opening(rs, messages)
         sources = self.next_sources() if self.stage < 3 else []
         note = {"page_options": self.page_options(),
                 "clues": {i + 1: c for i, c in enumerate(self.clues)},
@@ -439,6 +506,11 @@ class Discovery:
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
                 "candidates": graph[:3]}
+        if self.verification_reserved and self.stage == 2:
+            note["independent_queries"] = []
+            if graph:
+                note["verify_candidate"] = graph[0]["candidate"]
+                note["check_clues"] = graph[0]["unlinked"] or list(graph[0]["mentions_on_read_pages"])
         for index in range(len(messages) - 1, -1, -1):
             m = messages[index]
             if m.get("role") == "tool" and isinstance(m.get("content"), str):

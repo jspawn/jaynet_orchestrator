@@ -1,6 +1,7 @@
 """Short-lived limits shared by one turn and its descendants on the same loop."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import time
@@ -52,6 +53,17 @@ def _unusable_read(name, args, result):
     return retrieval_error(args["url"], result.result)
 
 
+def _article_key(ctx, args):
+    from .eval_privacy import current
+    policy = current()
+    if (not policy or not policy.research or policy.blocked or policy.first
+            or "web.fetch" not in policy.allowed or not getattr(ctx, "request_id", None)
+            or ctx.private_taint):
+        return None
+    return _digest((ctx.request_id, str(args["url"]).split("#", 1)[0],
+                    args.get("offset", 0), args.get("max_chars", 20000)))
+
+
 class RunTree:
     def __init__(self, config):
         guard = config.get("loop_guard") or {}
@@ -63,6 +75,7 @@ class RunTree:
         self.pending: set[bytes] = set()
         self.failures: dict = {}
         self.failed_reads: dict[bytes, float] = {}
+        self.articles: dict[bytes, dict] = {}
         self.search_state = None
         self.active = 0
         self.concurrent = (config.get("agent") or {}).get("max_active_children", 20)
@@ -102,7 +115,20 @@ class RunTree:
         endpoint = _endpoint(name, args)
         if endpoint is None:
             return await tool.execute(args, ctx)
-        key = _digest((name, args))
+        article = _article_key(ctx, args) if name == "web.fetch" else None
+        if article and article in self.articles:
+            return ToolResult("ok", copy.deepcopy(self.articles[article]), tool_name=name,
+                              routing={"reused_article": True})
+        result = await self._read(name, tool, args, ctx, endpoint, article)
+        if (article and result.status == "ok" and not result.private and isinstance(result.result, dict)
+                and result.result.get("content") and not result.result.get("thin")):
+            if len(self.articles) >= 16:
+                self.articles.pop(next(iter(self.articles)))
+            self.articles[article] = copy.deepcopy(result.result)
+        return result
+
+    async def _read(self, name, tool, args, ctx, endpoint, article):
+        key = article or _digest((name, args))
         enabled = self.cooldown > 0 and self.threshold > 0
         sharing = endpoint == "search" and getattr(tool, "shares_search", False) and (
             ctx.config.get("tools", {}).get("web", {}).get("search_cache_s", 0) > 0)

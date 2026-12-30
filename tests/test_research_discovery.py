@@ -229,3 +229,33 @@ def test_page_candidates_need_distinct_hosts_and_passages():
     assert row["mentions_on_read_pages"] == {1: URL}
     assert row["second_host_by_clue"] == {1: "https://library.example/history"}
     assert "confirmed" not in str(row)
+
+
+def test_distinctive_opening_is_ephemeral_and_public_only():
+    question = "Find an artist who founded a museum. They taught at Blue Mountain College."
+    rs = state()
+    rs.budget.iterations = 1
+    messages = [{"role": "user", "content": question}]
+    d = Discovery(question, TOOLS, public=True)
+    result = d.prepare(rs, messages)
+    assert "Blue Mountain College" in result[0]["content"].splitlines()[0]
+    assert result[0]["content"].endswith(question) and messages[0]["content"] == question
+    assert "Mountain" not in str(rs.research_telemetry)
+    assert Discovery(question, TOOLS).prepare(rs, messages) == messages
+    rs.budget.iterations += 1
+    assert d.prepare(rs, messages) == messages
+
+
+def test_verification_reserved_before_final_stop():
+    from runtime.turn_guards import _STALL_RUNGS, _research_stall
+    rs = state()
+    d = rs.discovery = Discovery(QUESTION, TOOLS, public=True)
+    rs.stall_rung = len(_STALL_RUNGS) - 2
+    _research_stall(rs, True)
+    assert not d.verification_reserved
+    d.observe([call("web.fetch", {"url": URL, "content": "Ada Smith founded the museum in Zurich."})], rs)
+    assert "Verify one" in _research_stall(rs, True)
+    assert d.verification_reserved and d.direct_only
+    assert not rs.stall_hard_stop and rs.budget.iterations == 0
+    rs.stall_rung += 1
+    assert "Stop lookups" in _research_stall(rs, True)

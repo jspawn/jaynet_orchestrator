@@ -353,6 +353,19 @@ source choices and backend permissions still apply. Four dry turns advance
 to verification and six to synthesis. Dry turns are research turns adding
 no new lead, page or structured worker claim.
 
+For verified public questions with multiple clues, the first request can
+suggest a short lookup drawn from one clue. The heuristic favors names
+and terms that occur less often within the question. It has no corpus
+frequency data. The suggestion stays in a request-local copy of the user
+message. Later suggestions favor unsearched clues. The model chooses
+the query. The trace records the opening clue number in `opening_clue`.
+
+With the stall hard stop enabled, the penultimate warning reserves
+verification when a public run has a lead, page or candidate report.
+The map highlights the leading candidate and gaps. Direct web tools stay
+available under the usual limits. Automatic reads yield to the model
+and the final stop remains in place. See `verification_reserved`.
+
 The model still chooses whether to delegate. The runtime assigns starting
 clues to verified public web workers and rotates roles in chat without
 forwarding the private question. Verification and synthesis are advisory
@@ -680,7 +693,18 @@ whether the name occurs in the supplied evidence, not whether the facts
 verify it. Check missing evidence, abstentions and incomplete turns
 separately. These replays are diagnostic and never enter the eval store.
 
-Automatic page reads require an aligned hit. For longer queries the title
+Automatic page reads normally require an aligned hit. For longer queries the title
 and snippet must cover at least 60 percent of terms, include any required
 quoted words and match at least one requested year or decade when present.
-Partial matches remain available to the model through ordinary tool calls.
+After three search rounds without new page coverage, a public parent
+with no usable aligned hit can spend one of its two automatic reads on
+a partial lead. This requires a reranker score of at least 0.70, a match
+to an unresolved clue, at least 40 percent query coverage and two subject
+words. Two-word matches require title support. Quoted terms and name
+checks still apply. A date can be absent, but conflicting dates remain
+ineligible. Look for `partial_lead` in read telemetry.
+
+Public research reuses up to 16 successful, non-thin static web.fetch
+results within a run. URL fragments and timeout changes reuse the same
+page. Different offsets, lengths, query strings and JavaScript requests
+remain separate. Reuse earns no new page credit.

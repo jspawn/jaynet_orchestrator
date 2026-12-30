@@ -1232,7 +1232,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     # the mutation bump alone used to hide these.
                     _n = rs.repeat_ok.get(_rkey, 0) + 1
                     rs.repeat_ok[_rkey] = _n
-                    if _n >= 2:
+                    if _n >= 2 or result.routing.get("reused_article"):
                         plan["repeat_ok"] = True
                     if len(rs.repeat_ok) > 50:   # bound the map
                         rs.repeat_ok.pop(
@@ -1893,7 +1893,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _turn_tools = ResearchRecoveryGate.schemas(repeats.schemas(_turn_tools), rs)
                 _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
                 if research_notes:
-                    _turn_tools = research_notes.turn_tools(_turn_tools)
+                    _turn_tools = research_notes.turn_tools(_turn_tools, rs.discovery)
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
                 # cannot reuse a snapshot whose ephemeral tail disappeared).

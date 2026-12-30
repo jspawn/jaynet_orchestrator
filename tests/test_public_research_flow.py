@@ -703,3 +703,70 @@ def test_partial_hit_cannot_spend_automatic_fetch(public, query, title):
         notes.observe([plan])
     assert not notes.read_due and not notes.auto_read(rs, rs.tools_schema)
     assert len(notes.snapshot()["unread_leads"]) == 2
+
+
+def test_one_partial_read_only_after_three_dry_searches(public):
+    notes, rs = _session(depth=0)
+    for i in range(1, 7):
+        plan = _search_round(i)
+        plan["args"]["query"] = "museum founded artist teacher school carving painting"
+        plan["result"].result[0]["rerank_score"] = .95
+        notes.observe([plan])
+        if i == 3:
+            assert notes.read_reason == "partial_lead"
+            assert notes.auto_read(rs, rs.tools_schema) == URL + "/1"
+        else:
+            assert not notes.auto_read(rs, rs.tools_schema)
+    assert notes.auto_reads == 1
+
+
+@pytest.mark.parametrize("extra", ['"teacher school"', "1902", "Caracas"])
+def test_partial_read_preserves_constraints(public, extra):
+    notes, rs = _session(depth=0)
+    for i in range(3):
+        plan = _search_round(i, "Museum founded by artist in 1993")
+        plan["args"]["query"] = f"museum founded artist portrait carving {extra}"
+        plan["result"].result[0]["rerank_score"] = .99
+        notes.observe([plan])
+    assert not notes.auto_read(rs, rs.tools_schema)
+
+
+@pytest.mark.asyncio
+async def test_public_article_reuse_is_request_and_page_scoped(public):
+    from runtime.run_tree import RunTree
+    tree = RunTree({})
+    ctx = ToolContext("first", {}, None, run_tree=tree)
+    tool = AsyncMock()
+    tool.execute.return_value = ToolResult("ok", {"url": URL, "content": "Museum founded by artist. " * 40})
+
+    async def fetch(**args):
+        return await tree.execute("web.fetch", tool, {"url": URL, **args}, ctx)
+
+    first = await fetch()
+    again = await fetch(url=URL + "#artist", offset=0, timeout_s=5)
+    assert again.routing["reused_article"] and again.result == first.result
+    assert again.result is not first.result
+    notes, _ = _session(depth=0)
+    notes.observe([dict(name="web.fetch", result=r, args={"url": URL}) for r in (first, again)])
+    assert notes.read_count == 1
+    await fetch(offset=100)
+    await fetch(max_chars=30000)
+    await fetch(js=True)
+    ctx.request_id = "second"
+    await fetch()
+    ctx.private_taint = True
+    await fetch()
+    assert tool.execute.await_count == 6
+
+
+def test_shortlist_keeps_explorable_partial_ahead_of_unusable_hits(public):
+    notes, rs = _session(depth=0)
+    for i in range(3):
+        plan = _search_round(i)
+        plan["args"]["query"] = "museum founded artist teacher school carving painting"
+        hits = plan["result"].result
+        hits[0]["rerank_score"] = .75
+        hits.extend(dict(title="Museum artist", url=f"{URL}/weak/{j}", rerank_score=.99)
+                    for j in range(5))
+        notes.observe([plan])
+    assert notes.auto_read(rs, rs.tools_schema) == URL + "/0"

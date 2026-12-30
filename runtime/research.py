@@ -374,18 +374,19 @@ def _fit_rank(fit):
     return 2 if fit == "aligned" else int(fit == "partial")
 
 
-def _specific_hit(query, matched, text, dates):
+def _specific_hit(query, matched, text, dates, *, exploratory=False):
     # A high semantic score can reflect a single phrase from an unrelated
     # result. Require some support for each explicit constraint before
     # spending an automatic fetch. Manual investigation stays available.
-    if dates and not any(_same_period(a, b) for a in dates for b in _YEARS.findall(text)):
+    years = _YEARS.findall(text)
+    if dates and (years or not exploratory) and not any(_same_period(a, b) for a in dates for b in years):
         return False
     for phrase in re.findall(r'["“]([^"“”]+)["”]', query.query):
         words = Relevance(phrase).words
         if words and not words.issubset(matched):
             return False
     names = query.anchors & query.words
-    return (not names or bool(names & matched)) and len(matched) * 5 >= len(query.terms) * 3
+    return (not names or bool(names & matched)) and len(matched) * 5 >= len(query.terms) * (2 if exploratory else 3)
 
 
 def _lead_fit(query, url, title, text):
@@ -409,6 +410,15 @@ def _lead_fit(query, url, title, text):
     if len(query.words) >= 3 and len(matched & query.words) < 2:
         return "weak_subject"
     return "aligned" if _specific_hit(query, matched, text, dates) else "partial"
+
+
+def _explorable(query, text, title):
+    """Relax coverage or missing dates only, never explicit names or quotations."""
+    matched = query.overlap({"snippet": text})
+    words = matched & query.words
+    if len(words) < 2 or (len(words) < 3 and not query.overlap({"title": title}) & words):
+        return False
+    return _specific_hit(query, matched, text, set(_YEARS.findall(query.query)), exploratory=True)
 
 
 class UnreadLeads:
@@ -449,18 +459,23 @@ class UnreadLeads:
             score = row_score or 0.0
             score += 0.1 * len(terms) + 0.05 * min(2, len(self.years.intersection(dates)))
             fit = _lead_fit(relevance, url, str(row.get("title", ""))[:200], text)
+            explorable = (fit == "partial" and (row_score or 0) >= .7 and _explorable(
+                relevance, text, str(row.get("title", ""))[:200]))
             old_score, old_row = self.pending.get(url, (-1, {}))
-            if (_fit_rank(fit), score) > (_fit_rank(old_row.get("query_fit")), old_score):
+            if (_fit_rank(fit), explorable, score) > (
+                    _fit_rank(old_row.get("query_fit")), old_row.get("explorable", False), old_score):
                 self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
                                              "dates_to_check": dates, "relevance": row_score,
                                              "query_fit": fit})
+                if explorable:
+                    self.pending[url][1]["explorable"] = True
         while len(self.pending) > 4:
             del self.pending[min(self.pending, key=lambda key: self._priority(self.pending[key]))]
 
     def _priority(self, pair):
         score, row = pair
         gaps, overlap = self.progress.priority(row) if self.progress else (0, 0)
-        return _fit_rank(row.get("query_fit")), gaps, score, overlap
+        return _fit_rank(row.get("query_fit")), row.get("explorable", False), gaps, score, overlap
 
     def ranked(self):
         return [row for _, row in sorted(self.pending.values(), key=self._priority, reverse=True)]
@@ -481,6 +496,7 @@ class ResearchNotes:
         self.new_leads: set[str] = set()
         self.seen_leads: set[str] = set()
         self.auto_reads = 0
+        self.partial_used = False
         self.read_due = False
         self.search_streak = 0
         self.search_stalled = False
@@ -701,6 +717,9 @@ class ResearchNotes:
     def _read_trigger(self, attempted, plans):
         if self.auto_reads >= 2:
             return ""
+        if (self.search_streak >= 3 and "web.search" in attempted and not self.partial_used
+                and not self._best_url() and self._best_url(partial=True)):
+            return "partial_lead"
         if self.productive >= 2 and self._best_url():
             return "two_searches"
         if not self.productive or not self._best_url():
@@ -727,6 +746,8 @@ class ResearchNotes:
     def _collect(self, plans):
         for plan in plans:
             result = plan["result"]
+            if result.routing.get("reused_article"):
+                continue
             if plan.get("blocked") or result.private or not isinstance(plan.get("args"), dict):
                 continue
             if plan["name"] in WEB_READS and result.status == "ok" and result.result:
@@ -764,8 +785,10 @@ class ResearchNotes:
                     if board := self._board():
                         board.page(self.reader, item)
 
-    def turn_tools(self, schemas):
+    def turn_tools(self, schemas, discovery=None):
         """Withhold search for one turn only when a relevant lead can be opened."""
+        if discovery and discovery.verification_reserved:
+            self.read_due = self.read_next = False
         read = self.read_next
         self.read_next = False
         if read and any(s["function"]["name"] in {"web.fetch", "web.request"} for s in schemas):
@@ -782,16 +805,21 @@ class ResearchNotes:
                 or (rs.budget.max_iterations and rs.budget.iterations >= rs.budget.max_iterations)
                 or not any(s["function"]["name"] == "web.fetch" for s in schemas)):
             return None
-        if url := self._best_url():
+        partial = self.read_reason == "partial_lead"
+        if url := self._best_url(partial=partial):
+            self.partial_used |= partial
             self.auto_reads += 1
             self.read_due = False
             return url
         return None
 
-    def _best_url(self):
+    def _best_url(self, *, partial=False):
         board = self._board()
         for row in self.unread.ranked():
-            if row.get("query_fit") != "aligned":
+            if partial:
+                if not row.get("explorable") or not self.progress.priority(row)[0]:
+                    continue
+            elif row.get("query_fit") != "aligned":
                 continue
             if self.progress.priority(row)[1] >= max(1, min(2, len(self.progress.terms))) and not (
                     board and board.failed(row)):
