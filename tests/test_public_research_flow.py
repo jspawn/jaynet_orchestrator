@@ -643,3 +643,47 @@ def test_strong_unread_gap_fetched_after_first_search(public):
     notes.observe([plan])
     assert notes.read_reason == "strong_unread"
     assert notes.auto_read(rs, rs.tools_schema) == URL + "/1"
+
+
+@pytest.mark.parametrize("title,path,query", [
+    ("Museum artist founded river valley", "/pottery-courses-offered-this-spring", "museum artist founded river valley"),
+    ("Artist founded museum", "/2021/02/", "artist founded museum"),
+    ("Artist founded museum 1970", "/entry", "artist founded museum 1920s"),
+    ("Artist founded museum", "/entry", "orchestra river valley festival"),
+])
+def test_misleading_hits_stay_manual(public, title, path, query):
+    notes, rs = _session(depth=0)
+    for i in (1, 2):
+        plan = _search_round(i, title)
+        plan["args"]["query"] = query
+        plan["result"].result[0].update(url=f"{URL}/{i}{path}", rerank_score=.999)
+        notes.observe([plan])
+        assert not notes.auto_read(rs, rs.tools_schema)
+    assert notes.snapshot()["unread_leads"]
+
+
+@pytest.mark.asyncio
+async def test_public_format_then_empty_retry_is_tool_free(monkeypatch, public):
+    page = search_fetch.WebFetch()
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": URL, "content": "Ada founded the museum in 1920."})))
+    rt, _ = _runtime(_Registry([], real={"web.fetch": page}), [])
+    calls, events = [], []
+    replies = [_tc("web.fetch", json.dumps({"url": URL})), _final("Let me try again."),
+               _final("<think>hidden</think>"), _final("FINAL ANSWER: Ada")]
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        calls.append((bool(tools_schema), think, next(m["content"] for m in reversed(messages) if m["role"] == "user")))
+        return {"message": replies.pop(0), "finish_reason": "stop", "usage": {}}
+
+    async def capture(event):
+        events.append(event)
+
+    rt._model_turn = model
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), tools=["web.fetch"],
+                       on_event=capture)
+    assert out["status"] == "ok" and out["answer"].endswith("Ada")
+    assert calls[-1][:2] == (False, False)
+    assert "FINAL ANSWER:" in calls[-1][2]
+    assert "hidden" not in str(events)
+    assert "stripped" in str([e for e in events if e["type"] == "model_turn"])

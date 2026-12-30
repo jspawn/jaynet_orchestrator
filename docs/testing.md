@@ -610,3 +610,30 @@ least three terms and scoring at least 0.7 can trigger an immediate read
 within the existing two-read allowance. The map pairs candidate mentions
 for the same clue on different hosts, excluding identical normalized
 passages. The model still needs to check identity and source independence.
+
+Add `--stages` to compare the same results before and after ranking.
+Each query reports one-based target positions in the original provider
+pool, any shortened or relaxed lookup, the screened pool, the local
+reranker output when available, and the final filtered list before the
+top-five cutoff. The original pool combines provider results after adapter
+parsing and URL deduplication. Its order reflects provider order. An empty
+target list means none of the labeled URLs matched at that stage.
+The diagnostic also lists terms and anchors removed by a retry. Only
+counts and target positions are retained for rejected results. The
+observer makes no additional requests.
+
+For automatic reads, the shortlist marks how closely the hit matches
+the query. A partial match must wait for the usual follow-up trigger.
+Month archives, conflicting title dates, weak subject matches and
+query-like titles on unrelated long URL paths are left for manual
+inspection. Generated listing pages are excluded from research results.
+
+In public exact-answer runs, an invalid format prompts a direct answer
+or a description of the unresolved point. An empty non-length completion
+gets its existing one-time retry with tools closed and thinking requested
+off. The `finish_reason` field in `model_turn` records the provider stop reason.
+`empty_response` distinguishes content removed at final cleanup
+(`stripped`), a separate reasoning signal without visible text
+(`reasoning_only`), and no observed content (`no_content`). These
+signals describe what reached the loop. A provider may remove reasoning
+before the harness sees it. The trace fields contain no reasoning text.

@@ -249,3 +249,25 @@ async def test_empty_direct_query_retries_one_short_phrase(monkeypatch):
     result = await WebSearch().execute({"query": query}, ctx)
     assert result.status == "ok"
     assert [call.args[1] for call in lookup.await_args_list] == [query, "summer river festival"]
+
+
+def test_shortening_keeps_subject_and_avoids_date_clusters():
+    from tools.web.direct_search import Relevance
+
+    query = "song about eating insects references company product 1990s band mythology name"
+    assert Relevance(query).narrower([hit(1, "bird")]).startswith("song eating insects")
+    query = "player scored goals final retired August 2014 born 1982"
+    short = Relevance(query).narrower([hit(1, "player")])
+    assert "August 2014" in short and "1982" not in short
+
+
+@pytest.mark.parametrize("url", ["https://site.example/search/song+about+insects+by+some+band",
+                                 "https://www.instagram.com/popular/river-valley",
+                                 "https://etsy.com/market/river_valley",
+                                 "https://au.jora.com/Director-jobs-in-Sydney",
+                                 "https://pikwizard.com/s/template/river-valley"])
+def test_generated_listing_not_evidence(url):
+    from tools.web.quality import query_echo
+    assert query_echo(url)
+    assert not query_echo("https://www.instagram.com/p/real-post/")
+    assert not query_echo("https://notetsy.com/market/river_valley")

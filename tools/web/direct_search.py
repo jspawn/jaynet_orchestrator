@@ -175,10 +175,12 @@ class Relevance:
         def priority(window):
             names = sum(key in self.anchors and key.isalpha() and len(key) >= 3 for key in window)
             context = sum(key in self.words for key in window)
-            return (context >= 2, len(missing.intersection(window)), names,
-                    len(self.anchors.intersection(window)))
+            # A pair of dates rarely identifies the subject. Prefer a phrase
+            # with an entity, or retain the original subject on a tie.
+            return (context >= width - 1, names, keys[0] in window,
+                    len(missing.intersection(window)), len(self.anchors.intersection(window)))
 
         best = max(windows, key=priority)
-        if rows and best[-1].isdigit() and best[-1] == keys[-1] and keys[0] not in best:
-            best = [keys[0], *best[-3:]]
+        if sum(key in self.words for key in best) < 2:
+            return None
         return " ".join(self.tokens[key] for key in best)

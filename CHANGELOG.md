@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.5 — 2026-12-30
+
+- **Retrieval diagnostics.** Add `--stages` to the retrieval benchmark to
+  see target positions before and after ranking, provider counts and terms
+  dropped during query retries.
+- **Search quality.** Shortened queries favor subject terms over clusters
+  of dates. Research filters exclude more generated listings. Automatic
+  reads skip month archives, conflicting title dates and weak subject
+  matches while keeping those leads available for manual inspection.
+- **Answer recovery.** Public exact-answer runs request a direct correction
+  after a format error and close tools for the empty-answer retry. Model
+  turn traces record the stop reason and distinguish stripped content,
+  reasoning-only replies and missing content without logging reasoning.
+
 ## 1.86.4 — 2026-12-30
 
 - **Research queries.** The research map suggests searches for up to two

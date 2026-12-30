@@ -6,8 +6,9 @@ import re
 from collections import Counter, deque
 from dataclasses import dataclass
 from itertools import combinations
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
+from tools.web.direct_search import Relevance
 from tools.web.quality import query_echo
 
 from .research_board import current_board
@@ -360,6 +361,47 @@ def partial_sources(child):
     return {"partial_sources": pages} if pages else {}
 
 
+def _same_period(a, b):
+    if a == b:
+        return True
+    if a.endswith("s") or b.endswith("s"):
+        left, right = a.rstrip("s")[:-1], b.rstrip("s")[:-1]
+        return left.endswith(right) or right.endswith(left)
+    return False
+
+
+def _fit_rank(fit):
+    return 2 if fit == "aligned" else int(fit == "partial")
+
+
+def _lead_fit(query, url, title, text):
+    """Gate automatic reads only. A model can still inspect contrary evidence."""
+    if re.search(r"/(?:19|20)\d{2}/(?:0?[1-9]|1[0-2])/?$", urlsplit(url).path):
+        return "archive"
+    title_dates = set(_YEARS.findall(title))
+    dates = set(_YEARS.findall(query.query))
+    if dates and title_dates and not any(_same_period(a, b) for a in dates for b in title_dates):
+        return "date_mismatch"
+    if len(query.terms) < 4:
+        return "aligned"
+    matched = query.overlap({"snippet": text})
+    # A near-verbatim query title on an unrelated long article slug is
+    # often generated search spam. Leave it available for manual inspection.
+    slug = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+    if (len(query.words) >= 5 and len(_terms(slug)) >= 4
+            and len(query.overlap({"title": title}) & query.words) >= .8 * len(query.words)
+            and not query.overlap({"title": slug})):
+        return "unrelated_path"
+    if len(query.words) >= 3 and len(matched & query.words) < 2:
+        return "weak_subject"
+    # Saturated reranker scores also occur on pages sharing generic terms.
+    # Require a substantial match and the named subject for an early read.
+    names = query.anchors & query.words
+    if 2 * len(matched) < len(query.terms) or (names and not names & matched):
+        return "partial"
+    return "aligned"
+
+
 class UnreadLeads:
     """Small, run-local shortlist. Snippets remain untrusted and never count as reads."""
 
@@ -376,9 +418,10 @@ class UnreadLeads:
         if len(self.attempted) < 256:
             self.attempted.add(key)
 
-    def add(self, hits):
+    def add(self, hits, query=""):
         if not isinstance(hits, list):
             return
+        relevance = Relevance(str(query)[:512])
         for row in hits[:10]:
             if not isinstance(row, dict):
                 continue
@@ -396,16 +439,19 @@ class UnreadLeads:
             row_score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else None
             score = row_score or 0.0
             score += 0.1 * len(terms) + 0.05 * min(2, len(self.years.intersection(dates)))
-            if score > self.pending.get(url, (-1, {}))[0]:
+            fit = _lead_fit(relevance, url, str(row.get("title", ""))[:200], text)
+            old_score, old_row = self.pending.get(url, (-1, {}))
+            if (_fit_rank(fit), score) > (_fit_rank(old_row.get("query_fit")), old_score):
                 self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
-                                             "dates_to_check": dates, "relevance": row_score})
+                                             "dates_to_check": dates, "relevance": row_score,
+                                             "query_fit": fit})
         while len(self.pending) > 4:
             del self.pending[min(self.pending, key=lambda key: self._priority(self.pending[key]))]
 
     def _priority(self, pair):
         score, row = pair
         gaps, overlap = self.progress.priority(row) if self.progress else (0, 0)
-        return gaps, score, overlap
+        return _fit_rank(row.get("query_fit")), gaps, score, overlap
 
     def ranked(self):
         return [row for _, row in sorted(self.pending.values(), key=self._priority, reverse=True)]
@@ -644,7 +690,7 @@ class ResearchNotes:
             self.read_nudges += 1
 
     def _read_trigger(self, attempted, plans):
-        if self.productive >= 2:
+        if self.productive >= 2 and self._best_url():
             return "two_searches"
         if not self.productive or self.auto_reads >= 2 or not self._best_url():
             return ""
@@ -664,7 +710,8 @@ class ResearchNotes:
             return False
         row = self.unread.pending[url][1]
         gaps, overlap = self.progress.priority(row)
-        return gaps and overlap >= 3 and (row.get("relevance") or 0) >= 0.7
+        return (gaps > 0 and overlap >= 3 and row["query_fit"] == "aligned"
+                and (row.get("relevance") or 0) >= 0.7)
 
     def _collect(self, plans):
         for plan in plans:
@@ -674,7 +721,7 @@ class ResearchNotes:
             if plan["name"] in WEB_READS and result.status == "ok" and result.result:
                 self.web_read = True
             if plan["name"] == "web.search" and result.status == "ok":
-                self._search(result.result)
+                self._search(result.result, plan["args"].get("query", ""))
                 continue
             if plan["name"] in {"agent.spawn", "agent.fanout", "specialist.delegate"}:
                 self._leads(result)
@@ -733,6 +780,8 @@ class ResearchNotes:
     def _best_url(self):
         board = self._board()
         for row in self.unread.ranked():
+            if not _fit_rank(row.get("query_fit")):
+                continue
             if self.progress.priority(row)[1] >= max(1, min(2, len(self.progress.terms))) and not (
                     board and board.failed(row)):
                 return row["url"]
@@ -754,7 +803,8 @@ class ResearchNotes:
             return ""
         self.search_rounds = 0
         self.pivots += 1
-        leads = [row for row in self.unread.ranked() if row["matching_terms"]]
+        leads = [row for row in self.unread.ranked() if row["matching_terms"]
+                 and _fit_rank(row.get("query_fit"))]
         self.read_next = bool(leads)
         for row in leads:
             if self.progress.matches(_terms(row["snippet"])) and row["url"] not in self.saved_leads:
@@ -825,7 +875,7 @@ class ResearchNotes:
         if searched:
             self.dry_searches = 0 if fresh else self.dry_searches + 1
 
-    def _search(self, hits):
+    def _search(self, hits, query=""):
         if isinstance(hits, list):
             self.search_hits += len(hits)
             if len({h.get("backend") for h in hits if isinstance(h, dict) and h.get("backend")}) > 1:
@@ -833,7 +883,7 @@ class ResearchNotes:
             if self.can_read:
                 board = self._board()
                 self.unread.add([h for h in hits if isinstance(h, dict) and not board.failed(h)]
-                                if board else hits)
+                                if board else hits, query)
                 for url, (_, row) in self.unread.pending.items():
                     if url not in self.seen_leads and len(self.seen_leads) < 256 and self.progress.priority(row)[1]:
                         self.new_leads.add(url)

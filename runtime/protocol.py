@@ -100,7 +100,8 @@ EVENTS: dict[str, EventSpec] = {
         required={"model": (str,), "content": _StrOpt, "tool_calls": (list,)},
         optional={"served_model": (str,), "usage": (dict,),
                   "cache_hit_ratio": _Num + (_NoneT,), "ttft_s": _Num + (_NoneT,),
-                  "turn_s": _Num + (_NoneT,), "content_len": (int,)},
+                  "turn_s": _Num + (_NoneT,), "content_len": (int,),
+                  "finish_reason": _StrOpt, "empty_response": (str,)},
         doc="one completed model turn: content, tool calls, usage/cache telemetry"),
     "token": EventSpec(
         required={"scope": (str,), "text": (str,)},

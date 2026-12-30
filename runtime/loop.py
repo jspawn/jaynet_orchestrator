@@ -860,6 +860,16 @@ async def _apply_pre_turn_guards(rs, pre_turn_guards, emit, research_notes):
                     "turn": rs.budget.iterations})
 
 
+def _empty_response(turn, had_content):
+    """Record observable shape only. Never copy reasoning into trace data."""
+    msg = turn.get("message") or {}
+    if had_content:
+        return "stripped"
+    if turn.get("reasoning_tail") or msg.get("reasoning_content") or msg.get("reasoning"):
+        return "reasoning_only"
+    return "no_content"
+
+
 def _wrap_up_rejected(rs, msg, tool_calls):
     if not rs.wrap_up:
         return False
@@ -2206,6 +2216,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         # to the "reasoning" scope and keeps content clean; this also covers
         # the non-streaming CLI path, where content arrives whole.)
         _m = turn.get("message") or {"role": "assistant", "content": None}
+        had_content = bool((_m.get("content") or "").strip())
         if _m.get("content"):
             _m["content"] = _strip_think(
                 _m["content"], think_family_for(self.config, model)) or None
@@ -2235,6 +2246,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             ],
             "content": _m.get("content") or "",
             "content_len": len(_m.get("content") or ""),
+            "finish_reason": turn.get("finish_reason"),
+            **({"empty_response": _empty_response(turn, had_content)}
+               if not (_m.get("content") or "").strip() and not _m.get("tool_calls") else {}),
         })
 
         # Track the live window fill for the context-pressure guard.

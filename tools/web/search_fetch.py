@@ -25,6 +25,7 @@ import ipaddress
 import os
 import re
 import socket
+from contextvars import ContextVar
 from itertools import chain
 from urllib.parse import urljoin, urlparse
 
@@ -477,6 +478,16 @@ def _searx_rows(data, n):
     return out
 
 
+# Only the standalone retrieval benchmark installs this request-local observer.
+# Never attach stage data to model-visible results or shared cache entries.
+_RETRIEVAL_OBSERVER: ContextVar = ContextVar("retrieval_observer", default=None)
+
+
+def _stage(name, query, rows):
+    if observe := _RETRIEVAL_OBSERVER.get():
+        observe(name, query, rows)
+
+
 async def _select_hits(rows, query, backend, ctx, rank_url):
     research = ctx.config.get("tools", {}).get("web", {}).get("research_relevance", False)
     semantic = False
@@ -485,6 +496,7 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
         if screened.status != "ok":
             return []
         rows = screened.result
+        _stage("screened", query, rows)
     if rank_url and backend.startswith(("searxng", "direct", "tavily")):
         if backend == "direct" and len(rows) > search_rank.POOL:
             # A later provider or shorter retry can contain the strongest hit.
@@ -494,9 +506,11 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
         ranked = await search_rank.rerank(rank_url, model, query, rows, research=research)
         if ranked is not None:
             rows, semantic = ranked, True
+            _stage("reranked", query, rows)
     if research or backend == "direct":
         from runtime.research_board import current_board
         selected = _research_results(query, rows, backend, semantic=semantic)
+        _stage("filtered", query, selected)
         board = current_board() if research else None
         return board.prioritize(selected) if board else selected
     return rows
@@ -576,6 +590,7 @@ class WebSearch(Tool):
 
     async def _direct(self, providers, query, cfg):
         rows = await direct_search.search(providers, query, 10, _WIKIMEDIA_UA)
+        _stage("original" if not cfg.get("_relaxed") else "relaxed", query, rows)
         if (not cfg.get("research_relevance") or cfg.get("_relaxed") or cfg.get("_source") != "auto"
                 or "wikipedia" not in providers):
             return rows
@@ -589,6 +604,7 @@ class WebSearch(Tool):
                 extra = await direct_search.search(providers, shorter, 10, _WIKIMEDIA_UA)
         except (TimeoutError, RuntimeError, httpx.HTTPError):
             return rows
+        _stage("shortened", shorter, extra)
         seen = {row["url"] for row in rows}
         return rows + [row for row in extra if row["url"] not in seen]
 

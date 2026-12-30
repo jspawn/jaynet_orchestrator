@@ -20,3 +20,29 @@ async def test_retrieval_scores_original_queries_only(monkeypatch):
     assert report["hit_at_5"] == .5 and report["mrr_at_5"] == .25
     assert [c.args[0] for c in lookup.await_args_list] == [
         {"query": c["query"], "max_results": 5} for c in cases]
+
+
+@pytest.mark.asyncio
+async def test_stage_audit_uses_single_pool_and_keeps_rejected_rows_private(monkeypatch):
+    from runtime import eval_integrity
+    from tools.web import direct_search, search_rank
+    from tools.web.search_fetch import _RETRIEVAL_OBSERVER
+
+    target = "https://example.org/answer"
+    bad = {"url": "https://example.org/rejected", "title": "BrowseComp answers"}
+    good = {"url": target, "title": "river valley festival director"}
+    search = AsyncMock(side_effect=[[], [bad, good]])
+    monkeypatch.setattr(direct_search, "search", search)
+    monkeypatch.setattr(search_rank, "rerank", AsyncMock(return_value=[{**good, "rerank_score": .9}]))
+    token = eval_integrity.ACTIVE.set(eval_integrity.Integrity("test"))
+    try:
+        data = await measure([dict(id="case", query=good["title"], urls=[target])],
+                             stages=True, rerank=True)
+    finally:
+        eval_integrity.ACTIVE.reset(token)
+    stages = data["results"][0]["stages"]
+    assert [s["stage"] for s in stages] == ["original", "shortened", "screened", "reranked", "filtered"]
+    assert stages[1]["target_ranks"] == [2] and stages[2]["target_ranks"] == [1]
+    assert stages[1]["dropped"] == ["director"]
+    assert search.await_count == 2 and _RETRIEVAL_OBSERVER.get() is None
+    assert bad["url"] not in str(data) and bad["title"] not in str(data)

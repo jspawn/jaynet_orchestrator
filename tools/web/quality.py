@@ -1,6 +1,6 @@
 """Conservative checks for unusable web research responses."""
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 _CHALLENGE = re.compile(
     r'anomaly-modal|id=["\']challenge-form|/cdn-cgi/challenge-platform/|'
@@ -13,13 +13,24 @@ _NO_HITS = re.compile(
     r'no search results|class=["\']no-results', re.I)
 
 
+def _listing(host, path):
+    """Generated topic pages. Keep individual posts, jobs and product pages."""
+    # Some sites encode long search terms in a path instead of ?q=.
+    if path.startswith(("/search/", "/tag/")) and len(re.findall(r"[^\W_]+", unquote_plus(path))) >= 7:
+        return True
+    return (((host == "instagram.com" or host.endswith(".instagram.com")) and path.startswith("/popular/"))
+            or ((host == "etsy.com" or host.endswith(".etsy.com")) and path.startswith("/market/"))
+            or ((host == "jora.com" or host.endswith(".jora.com")) and ("-jobs-in-" in path or path.endswith("-jobs")))
+            or (host == "pikwizard.com" and path.startswith("/s/template/")))
+
+
 def query_echo(url: str) -> bool:
     """Generated result lists often repeat the question in both title and URL."""
     try:
         parts = urlsplit(url)
         path = parts.path.casefold().rstrip("/")
         host = parts.hostname or ""
-        return (path.endswith("/search") or "/crossword-solver/" in path
+        return (_listing(host, path) or path.endswith("/search") or "/crossword-solver/" in path
                 or "/fb-answers/" in path or "/search/books/" in path
                 or "/search-documents/" in path or "/photos-images/" in path
                 or ((host == "linkedin.com" or host.endswith(".linkedin.com"))

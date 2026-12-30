@@ -337,11 +337,16 @@ class EmptyFinalGuard(FinalAnswerGuard):
             message = ("Your previous reply contained no answer text at "
                        "all. Restate your final answer now — briefly and "
                        "directly.")
+        if rs.task.spec.final_line:
+            message = ("No visible answer was received. Use the evidence already gathered. "
+                       "Write one line starting with FINAL ANSWER: followed by the concise value "
+                       "or a brief statement of what remains unknown. Do not plan another search.")
         return Nudge("empty_final",
                      {"model": self.gctx.eff_model,
                       "finish_reason": self.gctx.turn.get("finish_reason"),
                       "reasoning_exhausted": think_ate},
-                     message, think_off=think_ate)
+                     message, think_off=think_ate or rs.task.spec.final_line,
+                     wrap_up=rs.task.spec.final_line)
 
 
 def _bare_tool_reply(rs: RunState, answer: str) -> str | None:
@@ -548,6 +553,11 @@ class OutputValidationGuard(FinalAnswerGuard):
     async def _check(self, rs: RunState, answer: str) -> Nudge | None:
         if not rs.task.validate or not (issue := rs.task.spec.violation(answer)):
             return None
+        if rs.task.spec.final_line:
+            return Nudge(self.name, {"issue": issue, "retry": True},
+                         f"{issue} Give the best supported value directly. If the evidence is "
+                         "insufficient, put the unresolved point on that line. Do not describe "
+                         "future searches.", think_off=True)
         return Nudge(self.name, {"issue": issue, "retry": True},
                      f"Correct the format of your previous answer. {issue} "
                      "Keep the supported facts and return the corrected answer.")
