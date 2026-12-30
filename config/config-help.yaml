@@ -265,6 +265,7 @@ exact:
   tools.web.mwmbl_enabled: "Include Mwmbl keyless public search in direct searches. Subject to provider quotas."
   tools.web.direct_search: "Send public queries directly to Wikipedia and Wikidata, or scholarly queries to Crossref and OpenAlex."
   tools.web.ddg_enabled: "Allow DuckDuckGo HTTP search and optional browser retry."
+  tools.web.search_timeout_s: "Total seconds per web.search including retries and ranking. Default 12, maximum 60."
   tools.web.search_cache_s: "Reuse search hits in this run and its workers for up to 600 seconds. Set 0 to disable."
   tools.web.tavily_last: "Try free providers before consuming Tavily credits."
   tools.web.tavily_monthly_credits: "Maximum JayNet reservations per UTC month (0–1000). Failed attempts count too."

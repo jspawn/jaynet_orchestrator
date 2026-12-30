@@ -4,8 +4,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+from statistics import median
 from urllib.parse import unquote
 
 from runtime.tool_base import ToolContext
@@ -38,6 +39,22 @@ class Stages:
         self.rows.append(row)
 
 
+def provider_summary(attempts):
+    """Count actual attempts only. Direct aggregates its parallel reference sources."""
+    groups = defaultdict(list)
+    for row in attempts:
+        groups[row["provider"]].append(row)
+    report = {}
+    for name, records in groups.items():
+        tried = [r for r in records if r["outcome"] != "skipped"]
+        useful = sum(bool(r.get("shown")) for r in tried)
+        report[name] = dict(attempts=len(tried), skipped=len(records) - len(tried),
+                            failures=sum(r["outcome"] not in {"ok", "empty"} for r in tried),
+                            median_ms=median(r["elapsed_ms"] for r in tried) if tried else None,
+                            useful_rate=useful / len(tried) if tried else None)
+    return report
+
+
 async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
     """One direct-only search per query. Labels never enter the search context."""
     if not cases or len({c["id"] for c in cases}) != len(cases):
@@ -47,6 +64,7 @@ async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
     rag = {"rerank_url": "http://127.0.0.1:8096/v1/rerank"} if rerank else {}
     ctx = ToolContext("retrieval", {"tools": {"web": web, "rag": rag}}, None)
     rows = []
+    attempts = []
     for case in cases:
         targets = {key(url) for url in case["urls"]}
         if not targets or not case["query"].strip():
@@ -57,6 +75,7 @@ async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
             result = await WebSearch().execute({"query": case["query"], "max_results": 5}, ctx)
         finally:
             _RETRIEVAL_OBSERVER.reset(token)
+        attempts.extend(result.routing.get("search_providers", []))
         hits = (result.result or [])[:5]
         urls = [hit["url"] for hit in hits]
         rank = next((i for i, url in enumerate(urls, 1) if key(url) in targets), None)
@@ -67,7 +86,7 @@ async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
             rows[-1]["stages"] = audit.rows
     valid = [row for row in rows if not row["unavailable"]]
     ranks = [r["rank"] for r in valid if r["rank"]]
-    return dict(mwmbl=mwmbl, requested_rerank=rerank, queries=len(rows), valid=len(valid),
+    return dict(providers=provider_summary(attempts), mwmbl=mwmbl, requested_rerank=rerank, queries=len(rows), valid=len(valid),
                 hit_at_5=len(ranks) / len(valid) if valid else None,
                 mrr_at_5=sum(1 / rank for rank in ranks) / len(valid) if valid else None,
                 empty=sum(not row["urls"] for row in valid), results=rows)

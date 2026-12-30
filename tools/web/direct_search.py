@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 import httpx
 
+from . import search_services
+
 SOURCES = ("wikipedia", "wikidata", "crossref", "openalex", "mwmbl")
 _next_mwmbl = 0.0
 _SCHOLARLY = re.compile(r"\b(doi|journal|paper|papers|publication|study|studies|research|trial|meta-analysis|citation|arxiv)\b", re.I)
@@ -97,7 +99,8 @@ async def search(providers, query, limit, user_agent):
                 response.raise_for_status()
                 return list(parse(provider, response.json()))[:limit]
 
-        results = await asyncio.gather(*(fetch(p) for p in providers), return_exceptions=True)
+        results = await asyncio.gather(*(search_services.reference(p, fetch) for p in providers),
+                                       return_exceptions=True)
     if all(isinstance(result, Exception) for result in results):
         raise RuntimeError("direct search providers unavailable")
     hits = {}

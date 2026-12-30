@@ -1242,6 +1242,7 @@ tools:
     searxng_enabled: true
     mwmbl_enabled: true      # keyless general web index
     direct_search: true      # public reference and publication APIs
+    search_timeout_s: 12     # one deadline for search, ranking and retries
     search_cache_s: 300      # successful results shared only inside one task
     ddg_enabled: true
     browser_search: false    # optional DuckDuckGo browser retry

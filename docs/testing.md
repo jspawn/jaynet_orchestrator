@@ -624,6 +624,21 @@ within the existing two-read allowance. The map pairs candidate mentions
 for the same clue on different hosts, excluding identical normalized
 passages. The model still needs to check identity and source independence.
 
+The retrieval benchmark includes a `providers` summary. Each provider's
+`useful_rate` is the fraction of attempted lookups that contributed at
+least one URL to the displayed list. Errors and empty responses count
+in the denominator. Cached responses, shared waiters and skipped calls
+do not. A provider with no attempts has a null rate and latency.
+The `direct` row measures the combined lookup. Its component indexes
+can run concurrently and share URLs, so their times and counts cannot
+be added. Use hit@5 and reciprocal rank to measure labeled target quality.
+
+For harness runs, inspect `search_providers` in the routing data of each
+`tool_result` event for
+the provider, outcome, elapsed milliseconds and raw and displayed counts
+per attempt. The counters contain no query text, URLs or excerpts.
+Interrupted attempts can occur when the search deadline expires.
+
 Add `--stages` to compare the same results before and after ranking.
 Each query reports one-based target positions in the original provider
 pool, any shortened or relaxed lookup, the screened pool, the local

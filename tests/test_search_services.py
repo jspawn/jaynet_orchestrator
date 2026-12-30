@@ -216,3 +216,133 @@ async def test_browser_temp_home_preserves_user_local_agent_browser(tmp_path, mo
         assert env["PATH"] == browser_env()["PATH"]
         assert env["PATH"].startswith("/usr/bin:/bin:")
         assert shutil.which("agent-browser", path=env["PATH"]) == str(agent)
+
+
+@pytest.mark.asyncio
+async def test_transport_outage_skips_engine_fallback_and_children_only_this_run(monkeypatch):
+    tool = WebSearch()
+    opts = dict(search_endpoint="http://local/search", searxng_fallback_engines="bing",
+                tavily_enabled=False, ddg_enabled=True, browser_search=False)
+    ctx = context(**opts)
+    child = ToolContext("child", ctx.config, None, run_tree=ctx.run_tree)
+    searx = AsyncMock(side_effect=httpx.ConnectError("private diagnostic"))
+    ddg = AsyncMock(return_value=[HIT])
+    monkeypatch.setattr(tool, "_search_searxng", searx)
+    monkeypatch.setattr(tool, "_search_ddg", ddg)
+    first = await tool.execute({"query": "museum"}, ctx)
+    second = await tool.execute({"query": "different"}, child)
+    assert first.status == second.status == "ok" and searx.await_count == 1
+    assert "private diagnostic" not in str(first.routing) and "museum" not in str(first.routing)
+    attempts = first.routing["search_providers"]
+    assert [a["outcome"] for a in attempts] == ["offline", "skipped", "ok"]
+    assert attempts[-1]["shown"] == 1
+    await tool.execute({"query": "museum"}, context(**opts))
+    assert searx.await_count == 2
+    assert search_services.ACTIVE_SEARCH.get() is None
+
+
+@pytest.mark.asyncio
+async def test_empty_cache_and_irrelevant_are_not_outages(monkeypatch):
+    tool = WebSearch()
+    ctx = context(search_endpoint="http://local/search", tavily_enabled=False)
+    search = AsyncMock(side_effect=[[], [HIT]])
+    monkeypatch.setattr(tool, "_search_searxng", search)
+    assert (await tool.execute({"query": "nothing"}, ctx)).status == "error"
+    assert (await tool.execute({"query": "museum"}, ctx)).status == "ok"
+    cached = await tool.execute({"query": "museum"}, ctx)
+    assert cached.status == "ok" and search.await_count == 2
+    assert cached.routing["search_providers"] == []
+
+
+@pytest.mark.asyncio
+async def test_one_deadline_preserves_held_results_and_skips_paid_retry(monkeypatch, paid):
+    ctx = context(direct_search=True, search_endpoint="http://local/search",
+                  search_timeout_s=.05, research_relevance=True)
+    tool = WebSearch()
+    monkeypatch.setattr(tool, "_direct", AsyncMock(return_value=[HIT]))
+    monkeypatch.setattr("tools.web.search_fetch._compare_provider", lambda *args: True)
+
+    async def slow(*args):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(tool, "_search_searxng", slow)
+    async with asyncio.timeout(1):
+        result = await tool.execute({"query": "museum"}, ctx)
+    assert result.status == "ok" and result.result[0]["url"] == HIT["url"]
+    assert not ctx.run_tree.search_state.unavailable and not paid.await_count
+    assert result.routing["search_providers"][-1]["outcome"] == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_direct_index_outage_does_not_disable_siblings(monkeypatch):
+    calls = []
+
+    async def get(self, url, **kwargs):
+        calls.append(url)
+        if "wikidata" in url:
+            raise httpx.ConnectTimeout("unreachable")
+        return httpx.Response(200, request=httpx.Request("GET", url), json={})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(direct_search, "parse", lambda provider, data: [{**HIT, "engine": provider}])
+    ctx = context(direct_search=True, tavily_enabled=False)
+    for query in ["museum", "museum guide"]:
+        result = await WebSearch().execute({"query": query}, ctx)
+        assert result.status == "ok"
+    assert sum("wikidata" in url for url in calls) == 1
+    assert sum("wikipedia" in url for url in calls) == 2
+    assert ctx.run_tree.search_state.unavailable == {"wikidata"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cache_leader_does_not_cancel_waiter():
+    state = search_services.SearchState()
+    started = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await asyncio.sleep(5)
+
+    leader = asyncio.create_task(state.get("same", slow, 30))
+    await started.wait()
+    waiter = asyncio.create_task(state.get("same", slow, 30))
+    await asyncio.sleep(0)
+    leader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leader
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await waiter
+    assert not state.pending
+
+
+@pytest.mark.asyncio
+async def test_ddg_challenge_stops_retries_but_no_results_does_not(monkeypatch):
+    def page(text):
+        return httpx.Response(200, request=httpx.Request("POST", "https://example.org"), text=text)
+    post = AsyncMock(side_effect=[page("no results found"), page("<title>CAPTCHA</title>")])
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    ctx = context(ddg_enabled=True, tavily_enabled=False, browser_search=False)
+    tool = WebSearch()
+    result = await tool.execute({"query": '"test query"'}, ctx)
+    assert [a["outcome"] for a in result.routing["search_providers"]] == ["error", "offline"]
+    result = await tool.execute({"query": "other"}, ctx)
+    assert post.await_count == 2 and result.routing["search_providers"][0]["outcome"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_deadline_includes_relaxed_retry(monkeypatch):
+    deadlines = []
+
+    async def search(*args):
+        deadlines.append(search_services.ACTIVE_SEARCH.get().deadline)
+        if len(deadlines) > 1:
+            await asyncio.sleep(5)
+        return []
+
+    ctx = context(search_endpoint="http://local/search", tavily_enabled=False, search_timeout_s=.05)
+    tool = WebSearch()
+    monkeypatch.setattr(tool, "_search_searxng", search)
+    async with asyncio.timeout(1):
+        result = await tool.execute({"query": '"test query"'}, ctx)
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert "deadline reached" in result.error and not ctx.run_tree.search_state.unavailable

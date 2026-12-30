@@ -5,6 +5,19 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.8 — 2026-12-30
+
+- **Provider availability.** After a connection failure, access challenge
+  or provider timeout, JayNet skips the affected provider for the rest
+  of the task and its workers. Empty results leave the provider available.
+- **Search deadline.** Each web search shares a 12-second budget across
+  providers, retries and ranking. Adjust `tools.web.search_timeout_s`
+  to change the limit. A timed-out comparison preserves selected hits.
+- **Retrieval metrics.** Tool traces record provider outcomes, latency
+  and result counts. The retrieval benchmark reports how often each
+  provider contributes a displayed URL alongside the existing measures
+  of target accuracy.
+
 ## 1.86.7 — 2026-12-30
 
 - **Public research queries.** The planner suggests a short first lookup

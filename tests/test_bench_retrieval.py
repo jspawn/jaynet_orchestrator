@@ -46,3 +46,16 @@ async def test_stage_audit_uses_single_pool_and_keeps_rejected_rows_private(monk
     assert stages[1]["dropped"] == ["director"]
     assert search.await_count == 2 and _RETRIEVAL_OBSERVER.get() is None
     assert bad["url"] not in str(data) and bad["title"] not in str(data)
+
+
+def test_provider_rates_include_failures_but_exclude_skips():
+    from scripts.bench_retrieval import provider_summary
+
+    report = provider_summary([
+        dict(provider="a", outcome="ok", shown=2, elapsed_ms=4),
+        dict(provider="a", outcome="empty", shown=0, elapsed_ms=6),
+        dict(provider="a", outcome="offline", elapsed_ms=8),
+        dict(provider="a", outcome="skipped", elapsed_ms=0),
+        dict(provider="b", outcome="skipped", elapsed_ms=0)])
+    assert report["a"] == dict(attempts=3, skipped=1, failures=1, median_ms=6, useful_rate=1 / 3)
+    assert report["b"]["useful_rate"] is report["b"]["median_ms"] is None

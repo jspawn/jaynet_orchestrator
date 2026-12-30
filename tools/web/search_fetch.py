@@ -600,7 +600,11 @@ class WebSearch(Tool):
         # Use only the original free reference providers. The combined pool
         # passes through the normal integrity screen and original-query ranker.
         try:
-            async with asyncio.timeout(5):
+            budget = cfg.get("_budget")
+            remaining = budget.deadline - asyncio.get_running_loop().time() - 1 if budget else 5
+            if remaining <= 0:
+                return rows
+            async with asyncio.timeout(min(5, remaining)):
                 extra = await direct_search.search(providers, shorter, 10, _WIKIMEDIA_UA)
         except (TimeoutError, RuntimeError, httpx.HTTPError):
             return rows
@@ -646,10 +650,8 @@ class WebSearch(Tool):
     ) -> tuple[list[dict] | None, list[str]]:
         rank_url = search_rank.local_endpoint(ctx.config)
         pool = search_rank.POOL if rank_url or cfg.get("research_relevance") else n
-        scope = ctx.run_tree or ctx
-        if scope.search_state is None:
-            scope.search_state = search_services.SearchState()
-        state = scope.search_state
+        budget = cfg["_budget"]
+        state = budget.state
         ttl = min(600, int(cfg.get("search_cache_s", 0)))
         backends = self._backends(query, n, cfg, endpoint, ctx, pool, state)
         errors: list[str] = []
@@ -663,20 +665,25 @@ class WebSearch(Tool):
                        cfg.get("mwmbl_enabled"), cfg.get("research_relevance"), cfg.get("_relaxed"),
                        endpoint, str(cfg.get("searxng_fallback_engines")), cfg.get("tavily_depth"),
                        n if backend in ("ddg", "browser") else pool if backend.startswith("searxng") else 10)
-                rows = await state.get(key, search, ttl)
-                if rows:
-                    rows = await _select_hits(rows, query, backend, ctx, rank_url)
+                async with asyncio.timeout_at(budget.deadline):
+                    rows = await state.get(key, lambda: budget.request(backend, search), ttl)
+                    had_rows = bool(rows)
                     if rows:
-                        if held:
-                            return _merge_hits(held, rows, n, query), errors
-                        if cfg.get("research_relevance") and _compare_provider(rows, query):
-                            held = rows
-                            continue
-                        return rows[:n], errors
-                    errors.append(f"{backend}: no relevant results")
-                else:
-                    errors.append(f"{backend}: no relevant results" if backend == "direct"
-                                  else f"{backend}: 0 results")
+                        rows = await _select_hits(rows, query, backend, ctx, rank_url)
+                if rows:
+                    if held:
+                        return _merge_hits(held, rows, n, query), errors
+                    if cfg.get("research_relevance") and _compare_provider(rows, query):
+                        held = rows
+                        continue
+                    return rows[:n], errors
+                errors.append(f"{backend}: no relevant results" if had_rows or backend == "direct"
+                              else f"{backend}: 0 results")
+            except TimeoutError:
+                if asyncio.get_running_loop().time() >= budget.deadline:
+                    errors.append("search deadline reached")
+                    break
+                errors.append(f"{backend}: timed out")
             except Exception as e:
                 errors.append(f"{backend}: {type(e).__name__}: {e}")
             if held:
@@ -692,7 +699,22 @@ class WebSearch(Tool):
                                  not cfg.get("direct_search") or ctx.private_taint or
                                  (source == "mwmbl" and not cfg.get("mwmbl_enabled"))):
             return ToolResult("error", None, error="Direct source unavailable for this request.")
-        cfg = {**cfg, "_source": source}
+        scope = ctx.run_tree or ctx
+        if scope.search_state is None:
+            scope.search_state = search_services.SearchState()
+        state = scope.search_state
+        seconds = cfg.get("search_timeout_s", 12)
+        if type(seconds) not in (int, float) or not 0 < seconds <= 60:
+            seconds = 12
+        budget = search_services.SearchBudget(state, seconds)
+        token = search_services.ACTIVE_SEARCH.set(budget)
+        try:
+            cfg = {**cfg, "_source": source, "_budget": budget}
+            return budget.finish(await self._lookup(query, n, cfg, ctx))
+        finally:
+            search_services.ACTIVE_SEARCH.reset(token)
+
+    async def _lookup(self, query, n, cfg, ctx):
         endpoint = cfg.get("search_endpoint") if cfg.get("searxng_enabled", True) else None
 
         res, errors = await self._try_backends(query, n, cfg, endpoint, ctx)
@@ -703,7 +725,7 @@ class WebSearch(Tool):
         # SearXNG/DDG even when plain-keyword queries succeed (seen live on
         # gaia-7d4a7d1d / gaia-cabe07ed). Retry once relaxed before failing.
         relaxed = _relax_search_query(query)
-        if relaxed:
+        if relaxed and asyncio.get_running_loop().time() < cfg["_budget"].deadline:
             res2, errors2 = await self._try_backends(relaxed, n, {**cfg, "_relaxed": True}, endpoint, ctx)
             if res2:
                 return ToolResult(status="ok", result=res2)
@@ -767,6 +789,8 @@ class WebSearch(Tool):
             r.raise_for_status()
             body = r.text
         if reason := search_page_error(body, search=True):
+            if reason == "access denied or CAPTCHA":
+                raise search_services.ProviderBlocked(reason)
             raise ValueError(reason)
         return _parse_ddg_html(body, n)
 

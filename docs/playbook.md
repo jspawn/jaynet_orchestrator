@@ -894,6 +894,19 @@ Set `searxng_enabled: false` to bypass it while retaining the endpoint.
 (`browser_search`) defaults off. A successful search is a lead. Check
 the underlying article before citing it.
 
+Each `web.search` call shares one `tools.web.search_timeout_s` deadline
+across providers, reranking and retries. The default is 12 seconds.
+Positive values up to 60 are accepted. DuckDuckGo HTTP and SearXNG
+requests also have a five-second cap per attempt. If a comparison runs
+out of time, JayNet returns the hits it already selected.
+
+A connection failure, provider timeout, access challenge or HTTP 401,
+403, 429, 502, 503 or 504 suppresses further requests to that provider
+in the current task tree. SearXNG engine sets share one endpoint.
+Direct indexes fail independently. Empty searches, relevance misses and
+expiration of the shared deadline leave providers eligible for later
+calls. A new task starts with fresh provider health.
+
 The cache holds up to 64 successful provider responses in one task tree.
 It shares in-flight lookups with workers, stores no queries on disk and
 expires entries after `search_cache_s` seconds (300 by default, 0 disables).
