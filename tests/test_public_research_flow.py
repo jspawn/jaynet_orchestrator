@@ -687,3 +687,19 @@ async def test_public_format_then_empty_retry_is_tool_free(monkeypatch, public):
     assert "FINAL ANSWER:" in calls[-1][2]
     assert "hidden" not in str(events)
     assert "stripped" in str([e for e in events if e["type"] == "model_turn"])
+
+
+@pytest.mark.parametrize("query,title", [
+    ('actor "father was a police officer" series', "Police officer and actor in the series"),
+    ("museum founded 1932 artist painter", "Museum founded by a famous artist painter"),
+    ("museum painter teacher artist school founders", "Museum artist"),
+])
+def test_partial_hit_cannot_spend_automatic_fetch(public, query, title):
+    notes, rs = _session(depth=0)
+    for i in (1, 2):
+        plan = _search_round(i, title)
+        plan["args"]["query"] = query
+        plan["result"].result[0]["rerank_score"] = .99
+        notes.observe([plan])
+    assert not notes.read_due and not notes.auto_read(rs, rs.tools_schema)
+    assert len(notes.snapshot()["unread_leads"]) == 2

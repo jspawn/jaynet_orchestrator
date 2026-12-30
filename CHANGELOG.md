@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.6 — 2026-12-30
+
+- **Solo reasoning controls.** The isolated BrowseComp runner sends
+  explicit reasoning effort to OpenRouter and limits completion tokens
+  by phase. Only the evidence review requests thinking.
+- **Automatic reads.** The harness checks search hits against query terms,
+  dates and quoted phrases before spending an automatic fetch. The model
+  can still open partial matches manually.
+- **Candidate extraction.** Research notes retain page subjects, key
+  dates and alternative table entries that short excerpts can miss.
+- **Offline replay.** Run `.venv/bin/python -m scripts.bench_evidence`
+  on saved public evidence to compare excerpts, enhanced notes and longer
+  page previews on a local Saber model. See `docs/testing.md` for usage.
+
 ## 1.86.5 — 2026-12-30
 
 - **Retrieval diagnostics.** Add `--stages` to the retrieval benchmark to

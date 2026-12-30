@@ -623,7 +623,7 @@ counts and target positions are retained for rejected results. The
 observer makes no additional requests.
 
 For automatic reads, the shortlist marks how closely the hit matches
-the query. A partial match must wait for the usual follow-up trigger.
+the query. Partial matches remain available for manual investigation.
 Month archives, conflicting title dates, weak subject matches and
 query-like titles on unrelated long URL paths are left for manual
 inspection. Generated listing pages are excluded from research results.
@@ -637,3 +637,50 @@ off. The `finish_reason` field in `model_turn` records the provider stop reason.
 (`reasoning_only`), and no observed content (`no_content`). These
 signals describe what reached the loop. A provider may remove reasoning
 before the harness sees it. The trace fields contain no reasoning text.
+
+### Solo reasoning and evidence replay
+
+The isolated BrowseComp runner pins the model and logs the solo phase,
+requested effort and completion ceiling in the research context of each
+model call. OpenRouter receives an explicit reasoning effort. Local models
+use the existing thinking switch. The local switch is boolean, so low effort
+means thinking enabled within the review ceiling. Only a bounded evidence
+review may request thinking. Smaller configured limits always win.
+
+| Solo phase | Requested effort | Maximum completion tokens |
+|---|---|---:|
+| First discovery call | none | 1,024 |
+| Ordinary tool turns | none | 1,536 |
+| Evidence review | low | 2,048 |
+| Tool-free answer or empty cutoff recovery | none | 1,024 |
+
+These limits include any reasoning tokens. A model may also answer during a
+tool turn. The caps do not increase iteration counts or change live chat.
+An effort request describes the intended behavior. Inspect completion usage
+and empty-response events to verify provider behavior.
+
+For a local evidence replay, prepare a JSON array. Give each entry an
+`id`, `question`, `answers` (accepted names) and `pages` (objects with
+`url` and plain-text `content`). Use approved public article captures
+and record any truncation. Keep the fixture outside the repository.
+Run the following from dev with an idle Saber server, using its exact served ID.
+
+```sh
+.venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID
+.venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID --compare
+```
+
+The script checks model identity and idle counters on loopback before
+each request. It sends no tools, labels or original URL metadata. It tests
+ranked excerpts with the candidate map, the same excerpts with page
+subjects and dated alternatives, and up to 20,000 characters per saved page.
+The optional comparison asks the model to weigh two candidates before
+answering. The score is a normalized exact name match. Presence measures
+whether the name occurs in the supplied evidence, not whether the facts
+verify it. Check missing evidence, abstentions and incomplete turns
+separately. These replays are diagnostic and never enter the eval store.
+
+Automatic page reads require an aligned hit. For longer queries the title
+and snippet must cover at least 60 percent of terms, include any required
+quoted words and match at least one requested year or decade when present.
+Partial matches remain available to the model through ordinary tool calls.

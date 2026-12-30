@@ -376,6 +376,7 @@ async def test_solo_transport_keeps_credentials_separate_and_rejects_substitutio
             assert str(calls[-1].url) == ENDPOINT
             assert calls[-1].headers["authorization"] == "Bearer fixture-key"
             assert "disable_fallbacks" not in json.loads(calls[-1].content)
+            assert json.loads(calls[-1].content)["reasoning"] == {"effort": "none"}
             served = LOCAL
             with pytest.raises(ValueError, match="served model"):
                 await client.post(url, json=body)
@@ -387,3 +388,43 @@ async def test_solo_transport_keeps_credentials_separate_and_rejects_substitutio
             assert "authorization" not in calls[-1].headers
     finally:
         eval_integrity.ACTIVE.reset(token)
+
+
+@pytest.mark.parametrize("turn,tools,ctx,think,expected", [
+    (1, True, {}, True, ("discovery", "none", 1024)),
+    (2, True, {}, True, ("tools", "none", 1536)),
+    (3, True, {"bounded_thinking": True}, True, ("review", "low", 2048)),
+    (4, True, {"cutoff_recovery": True}, False, ("final", "none", 1024)),
+    (5, False, {"bounded_thinking": True}, True, ("final", "none", 1024)),
+])
+def test_solo_phase_limits(turn, tools, ctx, think, expected):
+    from types import SimpleNamespace
+
+    from runtime.eval_solo import turn_budget
+    rs = SimpleNamespace(research_telemetry={"research_context": ctx}, wrap_up=False,
+                         budget=SimpleNamespace(iterations=turn))
+    effort, settings = turn_budget(rs, tools, think, {"max_tokens": 8192})
+    assert (rs.research_telemetry["research_context"]["solo_phase"], effort, settings["max_tokens"]) == expected
+    assert turn_budget(rs, tools, think, {"max_tokens": 512})[1]["max_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_solo_review_scope_resets_after_failure(monkeypatch):
+    from types import SimpleNamespace
+
+    from runtime.eval_solo import _EFFORT, REMOTE, SoloRuntime
+    from runtime.loop import AgentRuntime
+
+    async def fail(self, rs, messages, tools, think, *args, **kwargs):
+        assert think and _EFFORT.get() == "low"
+        assert kwargs["sampling"]["max_tokens"] == 2048
+        raise RuntimeError("offline fixture")
+
+    monkeypatch.setattr(AgentRuntime, "_run_model_turn", fail)
+    rt = SoloRuntime.__new__(SoloRuntime)
+    rs = SimpleNamespace(research_telemetry={"research_context": {"bounded_thinking": True}},
+                         wrap_up=False, budget=SimpleNamespace(iterations=3))
+    with pytest.raises(RuntimeError, match="offline fixture"):
+        await rt._run_model_turn(rs, [], ["web.fetch"], True, None, None, None,
+                                 model=REMOTE, sampling=None, stream=False)
+    assert _EFFORT.get() == "none"

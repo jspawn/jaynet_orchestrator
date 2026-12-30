@@ -72,6 +72,43 @@ def _host(url):
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
+def _dated_rows(text, decades, periods):
+    """Keep comparable named rows together, with the original quantity and year."""
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("|") or len(line) > 400:
+            continue
+        cells = [s.strip() for s in line.strip("| ").split("|")]
+        if len(cells) < 3 or not re.fullmatch(r"(?:19|20)\d{2}(?:[–-]\d{2,4})?", cells[0]):
+            continue
+        if decades and not any(cells[0][:3].endswith(d) for d in decades):
+            continue
+        if not re.search(r"[A-ZÀ-ÖØ-Þ]", cells[1]) or not re.search(r"\d", cells[-1]):
+            continue
+        rows.append([cells[0], cells[1][:72], cells[-1][:48]])
+    # Preserve alternatives within each requested interval. The first
+    # date match alone can miss a later appointment or loan.
+    selected = []
+    for lo, hi in periods:
+        matched = [r for r in rows if lo <= int(r[0][:4]) <= hi and r not in selected]
+        selected.extend(matched[:3])
+    return (selected or rows)[:8 if periods else 4]
+
+
+def _dated_facts(text):
+    facts = {}
+    for line in text.splitlines()[:40]:
+        cells = line.strip("| ").split("|")
+        if len(cells) < 2 or not re.search(r"\b(?:19|20)\d{2}\b", cells[1]):
+            continue
+        key = cells[0].strip().casefold()
+        if key in {"born", "date of birth", "founded", "formed", "established", "years active", "released"}:
+            facts[key] = cells[1].strip()[:65]
+        if len(facts) >= 2:
+            break
+    return facts
+
+
 def _compact(note):
     """Keep the highest-coverage candidates and valid JSON on small contexts."""
     while len(json.dumps(note, ensure_ascii=False)) > 4000:
@@ -79,6 +116,8 @@ def _compact(note):
             note["candidates"].pop()
         elif note["next_sources"]:
             note["next_sources"].pop()
+        elif note.get("page_options"):
+            note["page_options"].pop()
         elif note["candidates"]:
             note["candidates"].pop()
         else:
@@ -118,6 +157,10 @@ class Discovery:
         self.terms = set().union(*self.keys)
         self.leads: dict[str, set[int]] = {}
         self.pages: dict[str, tuple[set[int], str]] = {}
+        self.options: dict[str, tuple[int, dict]] = {}
+        self.decades = re.findall(r"\b((?:19|20)?\d)0s\b", question[:4000])
+        self.periods = [(int(lo), int(hi)) for lo, hi in re.findall(
+            r"(?i)\bbetween (\d{4}) and (\d{4})\b", question[:4000])[:8]]
         self.reports = WorkerEvidence()
         self.labels: dict[str, str] = {}
         self.tried: set[str] = set()
@@ -190,6 +233,36 @@ class Discovery:
                     del self.labels[next(iter(self.labels))]
                 self.labels.setdefault(_candidate(label), label[:80])
 
+    def _page_options(self, url, data):
+        # The best 300-character passage can omit both the page subject and
+        # entire tables. Keep these as unverified leads, never as clue proof.
+        text = data.get("content")
+        if not isinstance(text, str):
+            return
+        text = text[:20000].strip()
+        heading = text.partition("\n")[0].strip(" #")
+        if not 3 <= len(heading) <= 80 or not heading[0].isupper() or "|" in heading:
+            return
+        overlap = self.terms & _anchors(text)
+        if len(overlap) < 2:
+            return
+        rows = _dated_rows(text, self.decades, self.periods)
+        if not rows and text.casefold().count(heading.casefold()) < 2:
+            return
+        option: dict = {"subject": heading, "url": url[:180]}
+        if facts := _dated_facts(text):
+            option["dates"] = facts
+        if rows:
+            option["dated_rows"] = rows
+        score = len(overlap) + 8 * bool(rows)
+        if score > self.options.get(url, (-1, {}))[0]:
+            self.options[url] = score, option
+        if len(self.options) > 4:
+            del self.options[min(self.options, key=lambda k: self.options[k][0])]
+
+    def page_options(self):
+        return [option for _, option in sorted(self.options.values(), key=lambda p: -p[0])]
+
     def _observe_one(self, name, data):
         if name == "web.search" and isinstance(data, list):
             for hit in data[:10]:
@@ -199,6 +272,7 @@ class Discovery:
         elif name in {"web.fetch", "web.request"} and isinstance(data, dict):
             item = _source(data, self.terms, self.terms)
             if item:
+                self._page_options(item.url, data)
                 keys = self.matches(item.excerpt)
                 if keys:
                     self._labels(item.excerpt)
@@ -353,12 +427,14 @@ class Discovery:
             phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
             pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
             action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
+            page_options=len(self.options),
             multi_host_candidates=sum(bool(row["second_host_by_clue"]) for row in graph),
             linked_candidates=sum(bool(row["mentions_on_read_pages"]) for row in graph))
         if not self.rounds:
             return messages
         sources = self.next_sources() if self.stage < 3 else []
-        note = {"clues": {i + 1: c for i, c in enumerate(self.clues)},
+        note = {"page_options": self.page_options(),
+                "clues": {i + 1: c for i, c in enumerate(self.clues)},
                 "independent_queries": self.queries() if not sources else [],
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
@@ -369,6 +445,8 @@ class Discovery:
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
                             "Read promising next sources first. Otherwise try one independent query at a time. "
                             "Check whether different hosts independently support the same claim. "
-                            "Reject copied text and namesakes as corroboration. " + _compact(note))
+                            "Reject copied text and namesakes as corroboration. "
+                            "Compare dated rows before choosing. Counts can refer to a person’s participation "
+                            "rather than the entire event. " + _compact(note))
                 return [*messages[:index], {**m, "content": m["content"] + addition}, *messages[index + 1:]]
         return messages

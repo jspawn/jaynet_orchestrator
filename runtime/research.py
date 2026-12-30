@@ -374,6 +374,20 @@ def _fit_rank(fit):
     return 2 if fit == "aligned" else int(fit == "partial")
 
 
+def _specific_hit(query, matched, text, dates):
+    # A high semantic score can reflect a single phrase from an unrelated
+    # result. Require some support for each explicit constraint before
+    # spending an automatic fetch. Manual investigation stays available.
+    if dates and not any(_same_period(a, b) for a in dates for b in _YEARS.findall(text)):
+        return False
+    for phrase in re.findall(r'["“]([^"“”]+)["”]', query.query):
+        words = Relevance(phrase).words
+        if words and not words.issubset(matched):
+            return False
+    names = query.anchors & query.words
+    return (not names or bool(names & matched)) and len(matched) * 5 >= len(query.terms) * 3
+
+
 def _lead_fit(query, url, title, text):
     """Gate automatic reads only. A model can still inspect contrary evidence."""
     if re.search(r"/(?:19|20)\d{2}/(?:0?[1-9]|1[0-2])/?$", urlsplit(url).path):
@@ -382,9 +396,9 @@ def _lead_fit(query, url, title, text):
     dates = set(_YEARS.findall(query.query))
     if dates and title_dates and not any(_same_period(a, b) for a in dates for b in title_dates):
         return "date_mismatch"
-    if len(query.terms) < 4:
-        return "aligned"
     matched = query.overlap({"snippet": text})
+    if len(query.terms) < 4:
+        return "aligned" if len(query.words) < 2 or matched & query.words else "partial"
     # A near-verbatim query title on an unrelated long article slug is
     # often generated search spam. Leave it available for manual inspection.
     slug = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
@@ -394,12 +408,7 @@ def _lead_fit(query, url, title, text):
         return "unrelated_path"
     if len(query.words) >= 3 and len(matched & query.words) < 2:
         return "weak_subject"
-    # Saturated reranker scores also occur on pages sharing generic terms.
-    # Require a substantial match and the named subject for an early read.
-    names = query.anchors & query.words
-    if 2 * len(matched) < len(query.terms) or (names and not names & matched):
-        return "partial"
-    return "aligned"
+    return "aligned" if _specific_hit(query, matched, text, dates) else "partial"
 
 
 class UnreadLeads:
@@ -690,9 +699,11 @@ class ResearchNotes:
             self.read_nudges += 1
 
     def _read_trigger(self, attempted, plans):
+        if self.auto_reads >= 2:
+            return ""
         if self.productive >= 2 and self._best_url():
             return "two_searches"
-        if not self.productive or self.auto_reads >= 2 or not self._best_url():
+        if not self.productive or not self._best_url():
             return ""
         if self._promising():
             return "strong_unread"
@@ -780,7 +791,7 @@ class ResearchNotes:
     def _best_url(self):
         board = self._board()
         for row in self.unread.ranked():
-            if not _fit_rank(row.get("query_fit")):
+            if row.get("query_fit") != "aligned":
                 continue
             if self.progress.priority(row)[1] >= max(1, min(2, len(self.progress.terms))) and not (
                     board and board.failed(row)):
@@ -885,7 +896,8 @@ class ResearchNotes:
                 self.unread.add([h for h in hits if isinstance(h, dict) and not board.failed(h)]
                                 if board else hits, query)
                 for url, (_, row) in self.unread.pending.items():
-                    if url not in self.seen_leads and len(self.seen_leads) < 256 and self.progress.priority(row)[1]:
+                    if (url not in self.seen_leads and len(self.seen_leads) < 256
+                            and row["query_fit"] == "aligned" and self.progress.priority(row)[1]):
                         self.new_leads.add(url)
                         self.seen_leads.add(url)
 
