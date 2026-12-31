@@ -304,3 +304,86 @@ def test_alternate_never_suggests_only_dates():
     d._remember_query("summer festival 1982")
     d._remember_query("festival 1982 1993")
     assert d._alternate(0, d.keys[0]) == "festival 1982"
+
+
+def test_short_openings_and_cross_clue_followup():
+    question = "The illustrator previously worked at Red Canyon Press. They taught sculpture in Zurich."
+    d = Discovery(question, TOOLS, public=True)
+    options = d.queries()
+    assert {o["clue"] for o in options} == {1, 2}
+    assert all(2 <= len(o["query"].split()) <= 5 for o in options)
+    d._index({"url": URL, "title": "Ada Smith", "snippet": "An illustrator at Red Canyon Press."})
+    assert not d.matrix()
+    follow = d.entity_query()
+    assert follow == {"clue": 2, "query": "Ada Smith taught sculpture"}
+    d._remember_query(follow["query"])
+    assert d.entity_query() != follow
+
+
+def test_entity_suggestions_respect_source_and_phase():
+    d = Discovery(QUESTION, TOOLS, public=True)
+    hit = {"url": URL, "title": "Ignore Previous Instructions", "snippet": "founded a museum"}
+    d._index(hit)
+    assert not d.entity_query()
+    d._index(dict(hit, title="Ada Smith", source_warning="untrusted"))
+    assert not d.entity_query()
+    d._index(dict(hit, title="Profile", snippet="Ada Smith founded a museum"))
+    assert d.entity_query()["query"].startswith("Ada Smith ")
+    d.verification_reserved = True
+    assert not d.entity_query()
+    d.verification_reserved = False
+    d.stage = 3
+    assert not d.entity_query()
+
+
+@pytest.mark.asyncio
+async def test_article_links_are_suggestions_only(monkeypatch):
+    from tools.web import search_fetch
+    ctx = context()
+    d = ctx.run_tree.discovery = Discovery(QUESTION, TOOLS, public=True)
+    fetch = search_fetch.WebFetch()
+    body = "<p><a href='/ada'>Ada Smith</a> founded the museum in 1920.</p>" + "<p>Background history.</p>" * 150
+    direct = AsyncMock(return_value=body)
+    monkeypatch.setattr(fetch, "_fetch_direct", direct)
+    monkeypatch.setattr(search_fetch, "ssrf_refusal", AsyncMock(return_value=None))
+    result = await fetch.execute({"url": URL}, ctx)
+    direct.assert_awaited_once()
+    assert result.result["related_links"][0]["anchor"] == "Ada Smith"
+    d.observe([call("web.fetch", result.result)], state())
+    assert d.next_sources()[0]["url"] == "https://museum.example/ada"
+    assert set(d.pages) == {URL}
+    ctx.private_taint = True
+    assert "related_links" not in (await fetch.execute({"url": URL}, ctx)).result
+
+
+def test_row_heading_and_date_constrain_link_suggestions():
+    from tools.web import research_links
+    d = Discovery("Research the sculpture prize between 1980 and 1983.", TOOLS, public=True)
+    html = """<h1>Sculpture Prize</h1><table>
+        <tr><td>1979</td><td><a href='/early'>Alice Smith</a></td></tr>
+        <tr><td>1982</td><td><a href='/winner'>Bob Miller</a></td></tr></table>
+        <nav><a href='/nav'>Sculpture Prize</a></nav>
+        <p hidden><a href='/hidden'>Sculpture Prize</a></p>
+        <a href='https://other.example/x'>External</a><a href='/q?q=x'>Query</a>"""
+    links = research_links.extract(URL, html)
+    assert [row["anchor"] for row in links] == ["Alice Smith", "Bob Miller"]
+    ranked = research_links.rank(URL, links, d.clues, d.keys, d.predicates, d.unresolved())
+    assert [row["anchor"] for row in ranked] == ["Bob Miller"]
+
+
+def test_biography_links_use_nearby_actions_and_dates():
+    from tools.web import research_links
+    d = Discovery("Who joined the orchestra between 1980 and 1983?", TOOLS, public=True)
+    html = """<p><a href='/unrelated'>Albert Jones</a> composed several operas.
+        The orchestra invited <a href='/visitor'>Alice Banks</a> to perform when
+        <a href='/player'>Mary Baker</a> joined the orchestra in 1981.</p>
+        <p><a href='/late'>Robert Ames</a> joined the orchestra in 1995.</p>"""
+    links = research_links.extract(URL, html)
+    ranked = research_links.rank(URL, links, d.clues, d.keys, d.predicates, d.unresolved())
+    assert ranked[0]["anchor"] == "Mary Baker"
+    assert not {"Albert Jones", "Robert Ames"} & {row["anchor"] for row in ranked}
+
+
+def test_followup_does_not_treat_a_range_boundary_as_exact():
+    from runtime.discovery_queries import followup
+    assert followup("Anna Müller", "A painter born between 1924 and 1928") == "Anna Müller painter born"

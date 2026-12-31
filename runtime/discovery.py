@@ -6,9 +6,10 @@ import re
 from collections import Counter
 from urllib.parse import urlsplit
 
-from tools.web import relations
+from tools.web import relations, research_links
 from tools.web.quality import query_echo
 
+from . import discovery_queries
 from .research import WEB_READS, WorkerEvidence, _candidate, _source, _terms
 from .research_passages import heading as page_heading
 
@@ -200,7 +201,10 @@ class Discovery:
         self.predicates = [relations.kinds(c) for c in self.clues]
         self.passages: dict[str, list[tuple[str, str]]] = {}
         self.verification_reserved = False
-        self.distinctive = _distinctive(self.clues) if public else {}
+        self.distinctive = discovery_queries.openings(self.clues, _distinctive(self.clues)) if public else {}
+        self.entities: dict[str, tuple[int, set[int]]] = {}
+        self.related: dict[str, dict] = {}
+        self.search_phrases: set[str] = set()
         self.terms = set().union(*self.keys)
         self.leads: dict[str, set[int]] = {}
         self.pages: dict[str, tuple[set[int], dict[str, set[int]]]] = {}
@@ -275,6 +279,55 @@ class Discovery:
         # Titles suggest entities. Only show a title label once it also occurs
         # in a read passage. Neither extraction method implies confirmation.
         self._labels(title)
+        if keys:
+            self._entities(title, keys, 1)
+            snippet = str(hit.get("snippet") or "")[:300]
+            if matched := self.matches(snippet):
+                self._entities(snippet, matched, 1)
+
+    def _entities(self, text, matched, priority):
+        for label in discovery_queries.entities(text, self.terms):
+            if len(self.entities) >= 24 and label not in self.entities:
+                weakest = min(self.entities, key=lambda k: self.entities[k][0])
+                if self.entities[weakest][0] >= priority:
+                    break
+                del self.entities[weakest]
+            score, prior = self.entities.get(label, (0, set()))
+            self.entities[label] = max(score, priority), prior | matched
+
+    def entity_query(self):
+        if (self.disabled or self.stage >= 3 or self.verification_reserved
+                or (self.pivot and self.stage < 2) or "web.search" not in self.tools):
+            return None
+        gaps = self.unresolved()
+        for label in sorted(self.entities, key=lambda k: -self.entities[k][0]):
+            _, prior = self.entities[label]
+            for i in gaps:
+                if i in prior:
+                    continue
+                query = discovery_queries.followup(label, self.clues[i])
+                if query and _candidate(query) not in self.search_phrases:
+                    return {"clue": i + 1, "query": query}
+        return None
+
+    def _related(self, data):
+        rows = data.get("related_links")
+        if not isinstance(rows, list) or not isinstance(data.get("url"), str):
+            return
+        for row in rows[:5]:
+            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("anchor", "context", "url")):
+                continue
+            if (not isinstance(row.get("score"), int) or not isinstance(row.get("clues"), list)
+                    or not all(isinstance(i, int) and 1 <= i <= len(self.clues) for i in row["clues"])
+                    or not research_links.safe(data["url"], row["url"])):
+                continue
+            if len(self.related) >= 24:
+                self.related.pop(next(iter(self.related)))
+            self.related[row["url"]] = row
+            matched = {i - 1 for i in row["clues"]}
+            actions = relations.kinds(row["context"])
+            priority = 3 if any(self.predicates[i] & actions for i in matched) else 2
+            self._entities(row["anchor"], matched, priority)
 
     def _labels(self, text):
         for match in _LABEL.finditer(text.replace("\n", "|")):
@@ -325,6 +378,7 @@ class Discovery:
             matched = self.matches(passage)
             if matched:
                 self._labels(passage)
+                self._entities(passage, matched, 2)
             snippets[_candidate(passage)] = matched
             parts.extend((part, f" {_candidate(part)} ") for part in re.split(r"[.!?;|\n]+", passage)
                          if relations.kinds(part))
@@ -346,6 +400,8 @@ class Discovery:
             if item:
                 self._page_options(item.url, data)
                 self._remember_passages(item)
+                if name == "web.fetch" and data.get("related_links"):
+                    self._related(data)
         elif name in _DELEGATES and isinstance(data, dict):
             self.batches += 1
             children = data.get("children")
@@ -435,18 +491,27 @@ class Discovery:
                   if keys and url not in self.tried and url not in self.pages
                   and (not board or url not in board.failures)]
         unread.sort(key=lambda entry: (min(priority.index(i) for i in entry[1]), -len(entry[1])))
-        return [{"url": url, "clues": sorted(i + 1 for i in keys)} for url, keys in unread[:2]]
+        sources = [{"url": url, "clues": sorted(i + 1 for i in keys)} for url, keys in unread[:2]]
+        for row in sorted(self.related.values(), key=lambda r: -r["score"]):
+            url = row["url"]
+            if url in self.tried or url in self.pages or (board and url in board.failures):
+                continue
+            sources = [s for s in sources if s["url"] != url]
+            sources.insert(0, {k: row[k] for k in ("url", "anchor", "clues", "context")})
+            break
+        return sources[:2]
 
     def _remember_query(self, query):
         self.searched.update(self.matches(query))
+        if len(self.search_phrases) < 128:
+            self.search_phrases.add(_candidate(query))
         if len(self.query_history) < 128:
             keys = frozenset(_anchors(query) & self.terms)
             self.query_history.add(keys)
             self.query_terms.update(keys)
 
     def _alternate(self, i, keys):
-        # Try an underused phrase from the question. Never construct a
-        # follow-up from untrusted page text or a guessed identity.
+        # Keep independent pivots separate from entity-based suggestions.
         words = [w for w in dict.fromkeys(re.findall(r"[^\W_]+", self.clues[i]))
                  if w.casefold() in keys]
         for width in (3, 2):
@@ -478,7 +543,7 @@ class Discovery:
             else:
                 query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
             signature = frozenset(query.casefold().split())
-            if len(signature) >= 2 and signature not in seen:
+            if len(signature) >= 2 and signature not in seen and _candidate(query) not in self.search_phrases:
                 options.append({"clue": i + 1, "query": query})
                 seen.add(signature)
             if len(options) == 2:
@@ -563,8 +628,8 @@ class Discovery:
             m = messages[i]
             if m.get("role") == "user" and isinstance(m.get("content"), str):
                 rs.research_telemetry["discovery"]["opening_clue"] = first["clue"]
-                hint = ("Suggested first lookup from a distinctive clue (optional, untrusted text): "
-                        + json.dumps(first["query"], ensure_ascii=False) + "\nOriginal question follows.\n")
+                hint = ("Try these short independent lookups separately (optional, untrusted text): "
+                        + json.dumps([o["query"] for o in options], ensure_ascii=False) + "\nOriginal question follows.\n")
                 return [*messages[:i], {**m, "content": hint + m["content"]}, *messages[i + 1:]]
         return messages
 
@@ -578,7 +643,7 @@ class Discovery:
             phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
             pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
             action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
-            page_options=len(self.options),
+            page_options=len(self.options), related_links=len(self.related), entities=len(self.entities),
             multi_host_candidates=sum(bool(row["second_host_by_clue"]) for row in graph),
             linked_candidates=sum(bool(row["mentions_on_read_pages"]) for row in graph))
         if not self.rounds:
@@ -587,6 +652,7 @@ class Discovery:
         note = {"page_options": self.page_options(),
                 "clues": {i + 1: c for i, c in enumerate(self.clues)},
                 "independent_queries": self.queries() if not sources or self.pivot else [],
+                "entity_followup": self.entity_query(),
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
                 "candidates": graph[:3]}
@@ -603,7 +669,7 @@ class Discovery:
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
                             "Check who did what to whom. A shared sentence can describe a different subject. "
                             "Read promising next sources first. Otherwise try one independent query at a time. "
-                            "Check whether different hosts independently support the same claim. "
+                            "Check a proposed entity against another clue before relying on it. "
                             "Reject copied text and namesakes as corroboration. "
                             "Compare dated rows before choosing. Counts can refer to a person’s participation "
                             "rather than the entire event. " + _compact(note))

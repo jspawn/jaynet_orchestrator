@@ -360,12 +360,17 @@ to verification and six to synthesis. Dry turns are research turns adding
 no new lead, page or structured worker claim.
 
 For verified public questions with multiple clues, the first request can
-suggest a short lookup drawn from one clue. It favors relationships
-with named subjects or objects, then distinctive phrases. It favors names
-and terms that occur less often within the question. It has no corpus
-frequency data. The suggestion stays in a request-local copy of the user
-message. Later suggestions favor unsearched clues. The model chooses
-the query. The trace records the opening clue number in `opening_clue`.
+suggest up to two short searches from distinct clues. The model chooses
+which to run. Suggestions exist only in the request-local user message.
+The trace records the first clue number in `opening_clue`. Saved handoff
+fixtures must match the current opening query to be comparable.
+
+The research map can pair a name from a relevant result or passage with
+another unresolved clue. Static HTML reads can suggest up to five same-site
+HTTPS links using nearby relationships or dated table rows and their page
+heading. The best unread link can appear in `next_sources`. These are
+unverified leads. No automatic requests or extra calls are granted. The
+discovery trace counts `entities` and `related_links` without their text.
 
 With the stall hard stop enabled, the penultimate warning reserves
 verification when a public run has a lead, page or candidate report.
@@ -691,6 +696,50 @@ off. The `finish_reason` field in `model_turn` records the provider stop reason.
 (`reasoning_only`), and no observed content (`no_content`). These
 signals describe what reached the loop. A provider may remove reasoning
 before the harness sees it. The trace fields contain no reasoning text.
+
+### Measuring link discovery and local search
+
+Run `.venv/bin/python -m scripts.bench_discovery cases.json pages.json`
+to evaluate previously captured public pages offline. Both inputs are
+JSON arrays. Keep evaluation fixtures outside the checkout.
+
+```json
+[{
+  "id": "museum",
+  "queries": ["river museum", "gallery opening"],
+  "seeds": ["https://museum.example/archive"],
+  "urls": ["https://museum.example/gallery"]
+}]
+```
+
+```json
+[{
+  "url": "https://museum.example/archive",
+  "title": "Museum archive",
+  "content": "Annual reports of the museum.",
+  "links": [{
+    "url": "https://museum.example/gallery",
+    "anchor": "River gallery",
+    "context": "Gallery opening and visitor guide"
+  }]
+}]
+```
+
+Supply absolute public links with their visible anchor and optional
+surrounding text. The script performs no downloads. It uses two separate
+in-memory SQLite FTS5 indexes. Local search ranks passages from the first
+20,000 characters of every article. Link search ranks outgoing links
+from the case's seed pages, excluding the seeds themselves. Both use
+BM25 with extra weight on the title or anchor. Each query gives each of
+its first 50 distinct URLs one vote weighted by `1 / (10 + rank)`.
+Labels enter only when scoring. The `linked` count includes matching
+URLs that received no votes. Ranks start at one.
+
+Compare identical query budgets. Run once on discovered pages alone
+and separately with known sources added as a positive control. A high
+control score shows what the index can retrieve when those pages are
+available. Check which sources contain the requested fact, since a
+supporting link can match a label without answering the question.
 
 ### Comparing opening search results
 

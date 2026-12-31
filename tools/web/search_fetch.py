@@ -33,7 +33,14 @@ import httpx
 
 from runtime import eval_integrity, eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.web import direct_search, research_sections, search_rank, search_services, source_checks
+from tools.web import (
+    direct_search,
+    research_links,
+    research_sections,
+    search_rank,
+    search_services,
+    source_checks,
+)
 from tools.web.quality import query_echo, retrieval_error, search_page_error
 
 try:
@@ -855,6 +862,21 @@ async def _pdf_result(url, body, cap, offset, ctx=None):
     return ToolResult("ok", result)
 
 
+async def _article_links(ctx, result, html):
+    planner = getattr(getattr(ctx, "run_tree", None), "discovery", None)
+    if (getattr(planner, "disabled", True) or ctx.private_taint or ctx.run_depth
+            or planner.verification_reserved or planner.stage >= 3
+            or result.get("thin") or result.get("offset")):
+        return
+    source = result["url"]
+    links = await asyncio.to_thread(research_links.extract, source, html)
+    if links:
+        ranked = await asyncio.to_thread(research_links.rank, source, links, planner.clues,
+                                         planner.keys, planner.predicates, planner.unresolved())
+        if ranked:
+            result["related_links"] = ranked
+
+
 class WebFetch(Tool):
     name = "web.fetch"
     read_only = True
@@ -997,6 +1019,7 @@ class WebFetch(Tool):
         if result.get("thin") and current():
             result["hint"] = "Thin page. " + _ALTERNATE_HINT
         research_sections.remember(ctx, text, result)
+        await _article_links(ctx, result, html)
         return ToolResult(status="ok", result=result)
 
     async def _fetch_direct(self, url: str, timeout: int) -> str | bytes:

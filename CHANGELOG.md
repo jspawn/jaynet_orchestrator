@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.12 — 2026-12-31
+
+- **Search planning.** Public research can start with two short searches
+  from distinct clues. Follow-up suggestions pair a name from a result
+  or article with another unresolved clue.
+- **Article links.** Static HTML reads can suggest same-site links based
+  on nearby actions, dates and table rows. The model decides which leads
+  to follow within the existing tool budget.
+- **Discovery benchmark.** The offline benchmark checks whether captured
+  pages and their links make reference sources reachable.
+
 ## 1.86.11 — 2026-12-31
 
 - **Evidence selection.** Research retains complementary passages from
