@@ -444,6 +444,7 @@ class UnreadLeads:
 
     def __init__(self, question, progress=None):
         self.progress = progress
+        self.public_parent = False
         self.terms = progress.terms if progress else _terms(question)
         self.years = set(_YEARS.findall(question))
         self.pending: dict[str, tuple[float, dict]] = {}
@@ -482,6 +483,11 @@ class UnreadLeads:
                 relevance, text, str(row.get("title", ""))[:200]))
             if warning:
                 fit, explorable = "manual_review", False
+            if self.public_parent and fit == "aligned":
+                from .research_focus import subject_fit
+                subject = subject_fit(relevance.query, str(row.get("title") or "")[:200],
+                                      str(row.get("snippet") or "")[:300])
+                score += 0.3 * subject
             old_score, old_row = self.pending.get(url, (-1, {}))
             if (_fit_rank(fit), explorable, score) > (
                     _fit_rank(old_row.get("query_fit")), old_row.get("explorable", False), old_score):
@@ -498,6 +504,10 @@ class UnreadLeads:
     def _priority(self, pair):
         score, row = pair
         gaps, overlap = self.progress.priority(row) if self.progress else (0, 0)
+        if self.public_parent and row.get("query_fit") == "aligned":
+            # Extra incidental clue mentions should not outweigh the subject.
+            score += min(3, gaps) * .04
+            gaps = int(bool(gaps))
         return _fit_rank(row.get("query_fit")), row.get("explorable", False), gaps, score, overlap
 
     def ranked(self):
@@ -574,6 +584,7 @@ class ResearchNotes:
             schema["function"]["name"] in WEB_READS for schema in rs.tools_schema))
         from .eval_privacy import current
         self.tool_first = bool(not depth and self.can_read and current())
+        self.unread.public_parent = self.tool_first
         self.swarm = bool(self.worker and swarm and current())
         rs.research_active = True
         rs.research_swarm = self.swarm

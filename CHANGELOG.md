@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.13 — 2026-12-31
+
+- **Article selection.** Verified public research weighs the requested
+  subject type and relevance when choosing an article to read automatically.
+- **Follow-up searches.** After a relevant read, the planner prioritizes
+  missing relationships for the subject of the page. With leads available,
+  direct verification can begin earlier within the existing budget.
+- **Search limits.** Public research parents filter repeated queries and
+  allow up to two searches per turn, falling to one during verification
+  or on the turn after a relevant read. Recovery keeps its own limits.
+
 ## 1.86.12 — 2026-12-31
 
 - **Search planning.** Public research can start with two short searches

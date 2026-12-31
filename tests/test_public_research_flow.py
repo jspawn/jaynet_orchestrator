@@ -920,3 +920,20 @@ async def test_cached_pdf_continuation_preserves_clip_limit(public, monkeypatch)
     assert last.routing["cached_section"] and last.result["truncated"]
     assert last.result["content"] == text[offset:] and "PDF extraction limit" in last.result["hint"]
     page._fetch_direct.assert_awaited_once()
+
+
+def test_auto_read_prefers_subject_over_related_work(public):
+    notes, rs = _session(depth=0)
+    notes.progress.map_gaps = {0: {"metal", "band"}, 1: {"artist", "museum"}}
+    notes.progress.terms = {"metal", "band", "artist", "museum", "founded"}
+    notes.unread.terms = notes.progress.terms
+    hit = dict(url=URL, title="Copper Moon", snippet="Copper Moon is a metal band founded in 1993.",
+               rerank_score=.96)
+    other = dict(url=URL + "/work", title="Sky (song)",
+                 snippet="Sky is a song by the metal band. The artist founded a museum.", rerank_score=.95)
+    warned = dict(hit, url=URL + "/warned", source_warning="date", rerank_score=1)
+    notes.observe([dict(name="web.search", args={"query": "metal band"},
+                        result=ToolResult("ok", [other, warned, hit]))])
+    assert notes.read_reason == "strong_unread"
+    assert notes.auto_read(rs, rs.tools_schema) == URL
+    assert notes.read_count == 0

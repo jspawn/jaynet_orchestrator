@@ -372,6 +372,20 @@ heading. The best unread link can appear in `next_sources`. These are
 unverified leads. No automatic requests or extra calls are granted. The
 discovery trace counts `entities` and `related_links` without their text.
 
+In verified public parent runs the harness admits at most two searches
+per turn, falling to one during verification or immediately after a
+clue-bearing page. A search on that next turn should connect a discovered
+name to a missing clue or use two terms from an unresolved clue. Readers
+can still open a source directly. The search guard remembers six recent
+queries, distinguishes providers and clears its history on a relevant
+read. Private turns, workers and recovery keep their existing controls.
+
+With candidate names or related links available, direct follow-up begins
+at 45% budget pressure or after the first stall warning. This reserves
+more of the existing iterations for checking relationships. The normal
+synthesis threshold and hard stop still apply. Inspect `chain_phase`,
+`follow_page` and cumulative `search_refusals` in discovery telemetry.
+
 With the stall hard stop enabled, the penultimate warning reserves
 verification when a public run has a lead, page or candidate report.
 The map highlights the leading candidate and gaps. Direct web tools stay
@@ -549,7 +563,9 @@ When automatic fetching is unavailable, the model can still be prompted
 to read a page and search can be withheld for one turn.
 
 The shortlist favors pages that mention clues still missing from the
-research map. With a page reader available, the second and later searches
+research map. For aligned public parent results, an explicit subject type
+in the title or opening description and the reranker score help distinguish
+a subject from a work mentioning it. Extra clue matches have limited weight. With a page reader available, the second and later searches
 without new clue evidence count toward the stall limit, even if a provider
 returns results. Anonymous GET and HEAD requests in verified public
 research follow the same progress rule and do not count as writes.

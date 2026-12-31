@@ -657,6 +657,22 @@ class ResearchRecoveryGate(DispatchGate):
         return True
 
 
+class ResearchSearchGate(DispatchGate):
+    """Account for public parent searches before starting parallel calls."""
+    name = "research_search"
+
+    async def check(self, plan: dict, rs) -> bool:
+        planner = getattr(rs, "discovery", None)
+        if (plan["name"] != "web.search" or not planner or not planner.public or planner.disabled
+                or rs.private_taint or rs.wrap_up or rs.recovery_calls_left is not None):
+            return False
+        reason = planner.reserve_search(plan["args"], rs)
+        if not reason:
+            return False
+        plan["result"] = ToolResult("error", None, tool_name="web.search", error=reason)
+        return True
+
+
 class AdminOnlyGate(DispatchGate):
     """Role policy at execution time, not just selection:
     security.admin_only_tools (host shell, job/serve lifecycle, model
@@ -1479,6 +1495,7 @@ DISPATCH_GATES: list[type[DispatchGate]] = [
     StrengthAssistGate,
     DuplicateGate,
     NearDuplicateGate,
+    ResearchSearchGate,
     PrivacyGate,
     ConfirmationGate,
 ]

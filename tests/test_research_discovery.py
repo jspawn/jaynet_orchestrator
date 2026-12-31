@@ -387,3 +387,83 @@ def test_biography_links_use_nearby_actions_and_dates():
 def test_followup_does_not_treat_a_range_boundary_as_exact():
     from runtime.discovery_queries import followup
     assert followup("Anna Müller", "A painter born between 1924 and 1928") == "Anna Müller painter born"
+
+
+@pytest.mark.asyncio
+async def test_public_batch_reservations_preserve_provider_changes_and_reads():
+    from runtime.dispatch_guards import ResearchSearchGate
+    rs = state()
+    d = rs.discovery = Discovery(QUESTION, TOOLS, public=True)
+    gate = ResearchSearchGate(None)
+
+    async def denied(query, source="auto"):
+        plan = {"name": "web.search", "args": {"query": query, "source": source}}
+        blocked = await gate.check(plan, rs)
+        if blocked:
+            assert plan["result"].status == "error"
+        return blocked
+
+    assert not await denied("museum Zurich")
+    assert await denied("Zurich museum")
+    assert not await denied("museum Zurich", "wikipedia")
+    assert await denied("another subject")
+    assert not await gate.check({"name": "web.fetch", "args": {"url": URL}}, rs)
+    rs.budget.tick()
+    assert not await denied("another subject")
+    assert await denied("museum Zurich")
+    assert d.window.refusals == 3
+    rs.recovery_calls_left = 1
+    assert not await denied("museum Zurich")
+    assert rs.recovery_calls_left == 1
+    rs.recovery_calls_left = None
+    rs.private_taint = True
+    assert not await denied("museum Zurich")
+    rs.private_taint = False
+    rs.discovery = Discovery(QUESTION, TOOLS)
+    for _ in range(4):
+        assert not await denied("museum Zurich")
+
+
+def test_focus_after_read_preserves_rival_and_expires():
+    rs = state()
+    d = Discovery("Research the museum founder. Who taught sculpture in Zurich?", TOOLS, public=True)
+    d._index({"title": "Ada Smith", "url": URL, "snippet": "A museum founder."})
+    d.observe([call("web.fetch", {"url": URL, "content": "Ada Smith founded the museum. "
+                    "Bob Jones taught sculpture in Zurich."})], rs)
+    rs.budget.tick()
+    d.before_turn(rs)
+    assert d.entity_query() == {"query": "Ada Smith taught sculpture", "clue": 2}
+    assert d.reserve_search({"query": "famous people"}, rs)
+    assert not d.reserve_search({"query": "Bob Jones taught sculpture"}, rs)
+    assert d.reserve_search({"query": "Ada Smith taught sculpture"}, rs)
+    assert "Ada Smith" not in str(rs.messages)
+    messages = d.prepare(rs, [{"role": "tool", "content": "source"}])
+    assert "Ada Smith taught sculpture" in messages[-1]["content"]
+    assert "Ada Smith" not in str(rs.research_telemetry)
+    rs.budget.tick()
+    assert not d.reserve_search({"query": "famous people"}, rs)
+
+
+def test_promising_lead_reserves_earlier_direct_turns_without_extending_budget():
+    rs = state()
+    d = Discovery(QUESTION, TOOLS, public=True)
+    d._index({"title": "Ada Smith", "url": URL, "snippet": "founded a museum"})
+    rs.budget.iterations = 45
+    d.before_turn(rs)
+    assert d.chain_phase and d.direct_only and not rs.wrap_up
+    assert not d.reserve_search({"query": "Ada Smith taught sculpture"}, rs)
+    assert d.reserve_search({"query": "other candidates"}, rs)
+    rs.budget.iterations = 85
+    d.rounds = 1
+    d.before_turn(rs)
+    assert rs.wrap_up and rs.budget.max_iterations == 100
+
+
+def test_source_warnings_and_thin_pages_do_not_activate_focus():
+    rs = state()
+    d = Discovery(QUESTION, TOOLS, public=True)
+    d._index({"title": "Ada Smith", "url": URL, "snippet": "founded a museum", "source_warning": "date"})
+    d.observe([call("web.fetch", {"url": URL, "content": "Ada Smith founded a museum", "thin": True})], rs)
+    rs.stall_rung = 1
+    d.before_turn(rs)
+    assert not d.entities and not d.chain_phase and not d.window.focused(1)

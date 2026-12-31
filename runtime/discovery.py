@@ -11,6 +11,7 @@ from tools.web.quality import query_echo
 
 from . import discovery_queries
 from .research import WEB_READS, WorkerEvidence, _candidate, _source, _terms
+from .research_focus import SearchWindow
 from .research_passages import heading as page_heading
 
 _INTENT = re.compile(
@@ -201,6 +202,10 @@ class Discovery:
         self.predicates = [relations.kinds(c) for c in self.clues]
         self.passages: dict[str, list[tuple[str, str]]] = {}
         self.verification_reserved = False
+        self.window = SearchWindow()
+        self.article_titles: dict[str, str] = {}
+        self.chain_phase = False
+        self.page_subject = ""
         self.distinctive = discovery_queries.openings(self.clues, _distinctive(self.clues)) if public else {}
         self.entities: dict[str, tuple[int, set[int]]] = {}
         self.related: dict[str, dict] = {}
@@ -279,11 +284,40 @@ class Discovery:
         # Titles suggest entities. Only show a title label once it also occurs
         # in a read passage. Neither extraction method implies confirmation.
         self._labels(title)
+        if self.public:
+            self._remember_title(url, title)
         if keys:
             self._entities(title, keys, 1)
             snippet = str(hit.get("snippet") or "")[:300]
             if matched := self.matches(snippet):
                 self._entities(snippet, matched, 1)
+
+    def _remember_title(self, url, title):
+        if len(self.article_titles) >= 96:
+            self.article_titles.pop(next(iter(self.article_titles)))
+        self.article_titles[url] = title
+
+    def _chain_gaps(self):
+        gaps = self.unresolved()
+        if not self.public or not self.pages:
+            return gaps
+        # Mentioning a term elsewhere does not link it to this subject.
+        if self.page_subject:
+            candidate = _candidate(self.page_subject)
+            links, _ = self._links(candidate)
+            for i, cell in self._relationships(candidate, links).items():
+                if cell["status"] == "same sentence":
+                    gaps.pop(i - 1, None)
+                else:
+                    gaps.setdefault(i - 1, self.keys[i - 1])
+        return dict(sorted(gaps.items(), key=lambda item: not self.predicates[item[0]]))
+
+    def reserve_search(self, args, rs):
+        query = args.get("query") if isinstance(args, dict) else None
+        if not isinstance(query, str):
+            return ""
+        return self.window.reserve(query, rs.budget.iterations, self._chain_gaps(), self.entities,
+                                   self.chain_phase or self.stage >= 2, args.get("source", "auto"))
 
     def _entities(self, text, matched, priority):
         for label in discovery_queries.entities(text, self.terms):
@@ -299,11 +333,11 @@ class Discovery:
         if (self.disabled or self.stage >= 3 or self.verification_reserved
                 or (self.pivot and self.stage < 2) or "web.search" not in self.tools):
             return None
-        gaps = self.unresolved()
-        for label in sorted(self.entities, key=lambda k: -self.entities[k][0]):
+        gaps = self._chain_gaps()
+        for label in sorted(self.entities, key=lambda k: (k != self.page_subject, -self.entities[k][0])):
             _, prior = self.entities[label]
             for i in gaps:
-                if i in prior:
+                if i in prior and (label != self.page_subject or not self.predicates[i]):
                     continue
                 query = discovery_queries.followup(label, self.clues[i])
                 if query and _candidate(query) not in self.search_phrases:
@@ -402,6 +436,12 @@ class Discovery:
                 self._remember_passages(item)
                 if name == "web.fetch" and data.get("related_links"):
                     self._related(data)
+                if self.public and (matched := self.pages[item.url][0]):
+                    title = self.article_titles.get(item.url) or item.heading or ""
+                    self.page_subject = next(discovery_queries.entities(title, self.terms), "")
+                    if self.page_subject:
+                        self._entities(self.page_subject, matched, 4)
+                    return True
         elif name in _DELEGATES and isinstance(data, dict):
             self.batches += 1
             children = data.get("children")
@@ -430,8 +470,8 @@ class Discovery:
                 self.tried.add(str((p.get("args") or {}).get("url") or "").split("#", 1)[0][:512])
             if result.routing.get("reused_article"):
                 continue
-            if result.status == "ok":
-                self._observe_one(p["name"], result.result)
+            if result.status == "ok" and self._observe_one(p["name"], result.result):
+                self.window.after_page(rs.budget.iterations)
             if p["name"] in WEB_READS:
                 self.misses = self.misses + 1 if result.status != "ok" or not result.result else 0
         if tried:
@@ -449,6 +489,10 @@ class Discovery:
             stage = max(stage, 2)
         if self.dry >= 6:
             stage = 3
+        if self.public and (self.entities or self.related) and (fraction >= .45 or rs.stall_rung):
+            # Move broad exploration out of the way before stall verification.
+            self.chain_phase = True
+            stage = max(stage, 2)
         self.stage = max(self.stage, stage)
 
     def before_turn(self, rs):
@@ -463,11 +507,18 @@ class Discovery:
             rs.wrap_up = rs.wrap_up_noted = True
         action = _PHASES[self.stage]
         hint = _STEPS[self.stage]
-        if self.stage < 2 and self.pivot and (self.pivots < 2 or self.last_action == "pivot"):
+        if self.public and self.stage < 3 and not self.verification_reserved:
+            if self.chain_phase or self.window.focused(rs.budget.iterations):
+                action = "follow"
+                hint = ("Check a discovered subject against one missing relationship now. "
+                        "Read a relevant link or run one targeted search. If unsupported, try a rival.")
+            elif self.stage == 0:
+                hint += " Use at most two different searches per turn."
+        if action != "follow" and self.stage < 2 and self.pivot and (self.pivots < 2 or self.last_action == "pivot"):
             action = "pivot"
             hint = ("Change source type or use another available search provider. Drop assumed names "
                     "and dates. Start from a different clue. Avoid repeating unavailable URLs.")
-        elif (self.stage < 2 and len(self.clues) > 1 and "agent.fanout" in self.tools
+        elif (action != "follow" and self.stage < 2 and len(self.clues) > 1 and "agent.fanout" in self.tools
               and self.batches < 2 and self.tools.intersection({"web.search", "web.fetch", "web.request"})):
             hint += (" If delegation is permitted, use agent.fanout for independent clues. "
                      "Give each worker a distinct task and limit its tools to the web reads it needs.")
@@ -639,7 +690,8 @@ class Discovery:
             return messages
         graph = self.matrix()
         rs.research_telemetry["discovery"] = dict(
-            verification_reserved=self.verification_reserved,
+            verification_reserved=self.verification_reserved, chain_phase=self.chain_phase,
+            search_refusals=self.window.refusals, follow_page=self.window.focused(rs.budget.iterations),
             phase=_PHASES[self.stage], clues=len(self.clues), leads=len(self.leads),
             pages=len(self.pages), candidates=len(graph), dry_turns=self.dry, batches=self.batches,
             action=self.last_action, covered=len(set().union(*(k for k, _ in self.pages.values()))),
@@ -649,10 +701,12 @@ class Discovery:
         if not self.rounds:
             return self._opening(rs, messages)
         sources = self.next_sources() if self.stage < 3 else []
+        followup = self.entity_query()
+        prefer = self.public and followup and (self.pages or self.chain_phase)
         note = {"page_options": self.page_options(),
                 "clues": {i + 1: c for i, c in enumerate(self.clues)},
-                "independent_queries": self.queries() if not sources or self.pivot else [],
-                "entity_followup": self.entity_query(),
+                "entity_followup": followup,
+                "independent_queries": self.queries() if not prefer and (not sources or self.pivot) else [],
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
                 "candidates": graph[:3]}
@@ -668,7 +722,7 @@ class Discovery:
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
                             "Check who did what to whom. A shared sentence can describe a different subject. "
-                            "Read promising next sources first. Otherwise try one independent query at a time. "
+                            "Prefer a relevant source or entity follow-up before another broad search. "
                             "Check a proposed entity against another clue before relying on it. "
                             "Reject copied text and namesakes as corroboration. "
                             "Compare dated rows before choosing. Counts can refer to a person’s participation "
