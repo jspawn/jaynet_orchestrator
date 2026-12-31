@@ -59,3 +59,19 @@ def test_provider_rates_include_failures_but_exclude_skips():
         dict(provider="b", outcome="skipped", elapsed_ms=0)])
     assert report["a"] == dict(attempts=3, skipped=1, failures=1, median_ms=6, useful_rate=1 / 3)
     assert report["b"]["useful_rate"] is report["b"]["median_ms"] is None
+
+
+@pytest.mark.parametrize("stage,outcome", [
+    (None, "absent_from_pool"), ("original", "raw_only"),
+    ("screened", "lost_after_screening"), ("reranked", "lost_after_reranking"),
+    ("filtered", "outside_top_5"),
+])
+def test_target_outcome_reports_furthest_observed_stage(stage, outcome):
+    from scripts.bench_retrieval import target_outcome
+
+    rows = [{"stage": name, "target_ranks": [7] if name == stage else []}
+            for name in ("original", "screened", "reranked", "filtered", "relaxed")]
+    assert target_outcome(dict(stages=rows, rank=None, unavailable=False)) == outcome
+    assert target_outcome(dict(stages=rows, rank=None, unavailable=True)) == "unavailable"
+    assert target_outcome(dict(stages=rows, rank=4, unavailable=False)) == "hit_at_5"
+    assert target_outcome(dict(stages=[], rank=None, unavailable=False)) == "unobserved"

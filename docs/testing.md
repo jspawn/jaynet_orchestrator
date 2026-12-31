@@ -622,8 +622,9 @@ queries are excluded, listed in the output and cause a nonzero exit.
 Compare individual ranks and URLs since public indexes change over time.
 
 The research map suggests up to two independent queries from unresolved
-clues when it has no matching unread source. After a miss the suggestions
-shrink from five terms to three. In automatic research search, an empty
+clues when it has no matching unread source or the search stalls. After a
+miss it favors untouched clues, then underused three- or two-term phrases
+from the original question. It skips previously attempted keyword sets. In automatic research search, an empty
 plain reference lookup can retry once with a three-term phrase from the
 original query. The original relevance and integrity checks still apply.
 In eligible public runs a new unread lead covering a gap, matching at
@@ -655,13 +656,25 @@ parsing and URL deduplication. Its order reflects provider order. An empty
 target list means none of the labeled URLs matched at that stage.
 The diagnostic also lists terms and anchors removed by a retry. Only
 counts and target positions are retained for rejected results. The
-observer makes no additional requests.
+observer makes no additional requests. With `--stages`, `target_outcomes`
+counts each query once by the furthest stage reached by a labeled URL.
+`outside_top_5` means a target survived filtering but missed the displayed
+list. `absent_from_pool` means no observed raw lookup returned a target.
+Unavailable queries and runs without pool observations are separate.
+A missing label can also reflect incomplete fixture coverage.
 
 For automatic reads, the shortlist marks how closely the hit matches
 the query. Partial matches remain available for manual investigation.
 Month archives, conflicting title dates, weak subject matches and
 query-like titles on unrelated long URL paths are left for manual
 inspection. Generated listing pages are excluded from research results.
+
+After two search rounds without progress, an eligible unread result can
+trigger an automatic fetch even when the second search repeats a URL.
+The existing limit of two automatic reads and privacy checks still apply.
+In public parent runs with reading tools, a definite final answer without
+a substantive page read by the parent or its shared research team becomes
+an unverified abstention. A read alone does not establish correctness.
 
 In public exact-answer runs, an invalid format prompts a direct answer
 or a description of the unresolved point. An empty non-length completion

@@ -287,3 +287,20 @@ def test_matrix_separates_mentions_negation_and_gaps():
     msg = d.prepare(rs, [{"role": "tool", "content": "read"}])[0]["content"]
     assert '"check_clues": [2]' in msg
     assert "Ada Smith" not in str(rs.research_telemetry)
+
+
+def test_misses_rotate_original_phrases_without_repeating():
+    d = Discovery("Summer river festival director appointment ceremony.", TOOLS, public=True)
+    rs = state()
+    for query, expected in [("summer river festival", "director appointment ceremony"),
+                            ("ceremony director appointment", "river festival director")]:
+        d.observe([dict(name="web.search", args={"query": query}, result=ToolResult("error", None))], rs)
+        assert d.queries()[0]["query"] == expected
+
+
+def test_alternate_never_suggests_only_dates():
+    d = Discovery("Research summer festival 1982 1993.", TOOLS)
+    d._remember_query("summer festival")
+    d._remember_query("summer festival 1982")
+    d._remember_query("festival 1982 1993")
+    assert d._alternate(0, d.keys[0]) == "festival 1982"

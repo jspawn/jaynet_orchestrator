@@ -212,6 +212,8 @@ class Discovery:
         self.tried: set[str] = set()
         self.last_provider = ""
         self.searched: Counter[int] = Counter()
+        self.query_terms: Counter[str] = Counter()
+        self.query_history: set[frozenset[str]] = set()
         self.assigned: Counter[int] = Counter()
         self.stage = self.dry = self.misses = self.batches = self.rounds = 0
         self.disabled = False
@@ -353,7 +355,7 @@ class Discovery:
                 continue
             tried = True
             if p["name"] == "web.search":
-                self.searched.update(self.matches(str((p.get("args") or {}).get("query", ""))[:512]))
+                self._remember_query(str((p.get("args") or {}).get("query", ""))[:512])
             if p["name"] in {"web.fetch", "web.request"} and len(self.tried) < 128:
                 self.tried.add(str((p.get("args") or {}).get("url") or "").split("#", 1)[0][:512])
             if result.routing.get("reused_article"):
@@ -421,6 +423,32 @@ class Discovery:
         unread.sort(key=lambda entry: (min(priority.index(i) for i in entry[1]), -len(entry[1])))
         return [{"url": url, "clues": sorted(i + 1 for i in keys)} for url, keys in unread[:2]]
 
+    def _remember_query(self, query):
+        self.searched.update(self.matches(query))
+        if len(self.query_history) < 128:
+            keys = frozenset(_anchors(query) & self.terms)
+            self.query_history.add(keys)
+            self.query_terms.update(keys)
+
+    def _alternate(self, i, keys):
+        # Try an underused phrase from the question. Never construct a
+        # follow-up from untrusted page text or a guessed identity.
+        words = [w for w in dict.fromkeys(re.findall(r"[^\W_]+", self.clues[i]))
+                 if w.casefold() in keys]
+        for width in (3, 2):
+            options = []
+            for start in range(len(words) - width + 1):
+                phrase = " ".join(words[start:start + width])
+                signature = frozenset(_anchors(phrase))
+                if (signature in self.query_history or len(signature) < 2 or len(phrase) > 100
+                        or not any(w.isalpha() for w in signature)):
+                    continue
+                cost = sum(self.query_terms[w] for w in signature)
+                options.append((cost, start, phrase))
+            if options:
+                return min(options)[2]
+        return ""
+
     def queries(self):
         """Suggest two distinct, unresolved starting points at tool trust level."""
         if self.stage >= 3 or "web.search" not in self.tools:
@@ -429,7 +457,9 @@ class Discovery:
         options = []
         seen = set()
         for i in sorted(gaps, key=lambda j: (self.searched[j], -self.distinctive.get(j, (0, ""))[0])):
-            if i in self.distinctive and not self.searched[i]:
+            if self.searched[i] and (self.misses or self.pivot):
+                query = self._alternate(i, gaps[i])
+            elif i in self.distinctive and not self.searched[i]:
                 query = self.distinctive[i][1]
             else:
                 query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
@@ -541,7 +571,7 @@ class Discovery:
         sources = self.next_sources() if self.stage < 3 else []
         note = {"page_options": self.page_options(),
                 "clues": {i + 1: c for i, c in enumerate(self.clues)},
-                "independent_queries": self.queries() if not sources else [],
+                "independent_queries": self.queries() if not sources or self.pivot else [],
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
                 "candidates": graph[:3]}

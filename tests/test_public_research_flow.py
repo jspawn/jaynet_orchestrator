@@ -487,10 +487,22 @@ async def test_successful_search_only_streak_advances_stall_and_challenges_answe
     assert any("retained page" in str(m["content"]) for m in seen[-1] if m["role"] == "user")
 
 
-def test_no_auto_read_for_repeats_private_or_recovery(public):
+def test_repeat_opens_eligible_unread_result_once(public):
     notes, rs = _session(depth=0)
     lead = _search_round(1)
     notes.observe([lead])
+    notes.observe([lead])
+    assert notes.read_reason == "unread_after_repeat"
+    assert notes.auto_read(rs, rs.tools_schema) == URL + "/1"
+    notes.observe([_page(URL + "/1", "Artist founded a museum")])
+    notes.observe([lead])
+    notes.observe([lead])
+    assert not notes.auto_read(rs, rs.tools_schema)
+
+
+def test_no_auto_read_for_private_or_recovery(public):
+    notes, rs = _session(depth=0)
+    lead = _search_round(1)
     notes.observe([lead])
     assert not notes.read_due
     hidden = _search_round(2)
@@ -814,3 +826,33 @@ async def test_saved_opening_requires_confined_public_root(public, override):
         assert tree.hits is None
     finally:
         bench._OPENING.reset(token)
+
+
+@pytest.mark.parametrize("answer,expected", [("Someone", "unverified"), ("Unknown", "ok")])
+def test_search_results_alone_cannot_ground_public_answer(public, answer, expected):
+    notes, rs = _session(depth=0)
+    notes.observe([_search_round(1, "Someone founded the museum")])
+    notes.observe([_page(URL, "Someone founded the museum", private=True)])
+    rs.status, rs.final_answer = "ok", "FINAL ANSWER: " + answer
+    notes.finish(rs)
+    assert rs.status == expected
+    assert "Someone" not in rs.final_answer
+
+
+def test_public_answer_with_read_page_is_preserved(public):
+    notes, rs = _session(depth=0)
+    notes.observe([_page(URL, "Artist Ada founded the museum")])
+    rs.status, rs.final_answer = "ok", "FINAL ANSWER: Ada"
+    notes.finish(rs)
+    assert rs.status == "ok" and rs.final_answer.endswith("Ada")
+
+
+def test_substantive_worker_read_counts_but_report_alone_does_not(public):
+    parent, rs = _session(depth=0)
+    worker, _ = _session()
+    public.board.report(worker.reader, "Artist Ada founded the museum")
+    rs.status, rs.final_answer = "ok", "FINAL ANSWER: Ada"
+    assert parent._unsupported(rs.final_answer)
+    worker.observe([_page(URL, "Artist Ada founded the museum")])
+    parent.finish(rs)
+    assert rs.status == "ok" and rs.final_answer.endswith("Ada")

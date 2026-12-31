@@ -5,6 +5,19 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.10 — 2026-12-31
+
+- **Research reads.** After two search rounds without progress, public
+  research can open an eligible unread result even if its URL repeats.
+- **Query suggestions.** When searches stall, discovery favors unexplored
+  clues and underused phrases from the original question.
+- **Answer verification.** In public evaluations with reading tools, a
+  definite answer becomes an unverified abstention if neither the parent
+  nor its shared research team read a substantive page.
+- **Retrieval diagnostics.** The benchmark's `--stages` report distinguishes
+  missing targets from targets lost during processing or ranked below the
+  top five.
+
 ## 1.86.9 — 2026-12-31
 
 - **Research discovery.** Track relationships between candidates and clues,

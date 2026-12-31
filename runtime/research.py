@@ -657,6 +657,16 @@ class ResearchNotes:
     def _board(self):
         return self.case_board if self.case_board is current_board() else None
 
+    def _unsupported(self, answer):
+        """Search snippets and worker assertions alone cannot ground a public answer."""
+        if not self.tool_first or self.read_count:
+            return False
+        candidate = _final_candidate(answer)
+        if not candidate or candidate.startswith(_UNCERTAIN):
+            return False
+        board = self._board()
+        return not (board and board.pages)
+
     def finish(self, rs):
         if rs.status == "ok" and not self.worker and not (rs.final_answer or "").strip():
             rs.status = "unverified"
@@ -668,6 +678,11 @@ class ResearchNotes:
                 rs.final_answer = "No usable worker report." if issue == _BAD_REPORT else "No successful web lookup."
             else:
                 rs.final_answer = "FINAL ANSWER: Unable to determine — unresolved conflicting evidence"
+
+        if rs.status == "ok" and self._unsupported(rs.final_answer):
+            rs.status = "unverified"
+            rs.error_msg = "No substantive page read for the proposed research answer"
+            rs.final_answer = "FINAL ANSWER: Unable to verify — no substantive source was read"
 
         if self.swarm and rs.status == "ok" and not rs.private_taint and (board := self._board()):
             board.report(self.reader, rs.final_answer)
@@ -728,6 +743,10 @@ class ResearchNotes:
             return "partial_lead"
         if self.productive >= 2 and self._best_url():
             return "two_searches"
+        # A repeated result can still be unread. Do not wait for a second
+        # distinct URL while the model reformulates the same lookup.
+        if self.search_streak >= 2 and "web.search" in attempted and self._best_url():
+            return "unread_after_repeat"
         if not self.productive or not self._best_url():
             return ""
         if self._promising():

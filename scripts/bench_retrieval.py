@@ -39,6 +39,26 @@ class Stages:
         self.rows.append(row)
 
 
+def target_outcome(row):
+    """Deepest observed position of any labeled URL across attempts."""
+    if row["unavailable"]:
+        return "unavailable"
+    if row["rank"]:
+        return "hit_at_5"
+    seen = {s["stage"] for s in row["stages"] if s["target_ranks"]}
+    if "filtered" in seen:
+        return "outside_top_5"
+    if "reranked" in seen:
+        return "lost_after_reranking"
+    if "screened" in seen:
+        return "lost_after_screening"
+    if seen:
+        return "raw_only"
+    if any(s["stage"] in {"original", "shortened", "relaxed"} for s in row["stages"]):
+        return "absent_from_pool"
+    return "unobserved"
+
+
 def provider_summary(attempts):
     """Count actual attempts only. Direct aggregates its parallel reference sources."""
     groups = defaultdict(list)
@@ -84,12 +104,18 @@ async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
                          reranked=any("rerank_score" in hit for hit in hits)))
         if audit:
             rows[-1]["stages"] = audit.rows
+            rows[-1]["target_outcome"] = target_outcome(rows[-1])
     valid = [row for row in rows if not row["unavailable"]]
     ranks = [r["rank"] for r in valid if r["rank"]]
-    return dict(providers=provider_summary(attempts), mwmbl=mwmbl, requested_rerank=rerank, queries=len(rows), valid=len(valid),
-                hit_at_5=len(ranks) / len(valid) if valid else None,
-                mrr_at_5=sum(1 / rank for rank in ranks) / len(valid) if valid else None,
-                empty=sum(not row["urls"] for row in valid), results=rows)
+    report = dict(
+        providers=provider_summary(attempts), mwmbl=mwmbl, requested_rerank=rerank,
+        queries=len(rows), valid=len(valid),
+        hit_at_5=len(ranks) / len(valid) if valid else None,
+        mrr_at_5=sum(1 / rank for rank in ranks) / len(valid) if valid else None,
+        empty=sum(not row["urls"] for row in valid), results=rows)
+    if stages:
+        report["target_outcomes"] = dict(Counter(row["target_outcome"] for row in rows))
+    return report
 
 
 def main():
