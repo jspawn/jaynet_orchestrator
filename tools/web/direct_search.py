@@ -9,11 +9,25 @@ from urllib.parse import quote
 
 import httpx
 
-from . import search_services
+from . import relations, search_services
 
 SOURCES = ("wikipedia", "wikidata", "crossref", "openalex", "mwmbl")
 _next_mwmbl = 0.0
 _SCHOLARLY = re.compile(r"\b(doi|journal|paper|papers|publication|study|studies|research|trial|meta-analysis|citation|arxiv)\b", re.I)
+
+
+def _entity(query):
+    text = query.strip()
+    quoted = len(text) > 2 and text.startswith('"') and text.endswith('"')
+    words = text.strip('"').split()
+    if not 1 <= len(words) <= 5 or re.search(r'[?:|"]', text.strip('"')):
+        return False
+    if quoted or re.fullmatch(r"Q[1-9]\d*", text):
+        return True
+    if relations.kinds(text) or any(w.isdigit() for w in words):
+        return False
+    return words[0][0].isupper() and all(
+        w[0].isupper() or w in {"de", "of", "the", "and", "van", "von", "&"} for w in words)
 
 
 def sources(query, selected, mwmbl):
@@ -24,7 +38,7 @@ def sources(query, selected, mwmbl):
         return general
     if _SCHOLARLY.search(query):
         return ("openalex", "crossref") + general
-    return general + ("wikipedia", "wikidata")
+    return general + (("wikipedia", "wikidata") if _entity(query) else ("wikipedia",))
 
 
 def request(provider, query, limit):
@@ -78,19 +92,33 @@ def parse(provider, data):
             continue
 
 
+async def _pace_mwmbl():
+    """Wait in order, leaving room for the HTTP call and ranking. Never reserve a cancelled slot."""
+    global _next_mwmbl
+    loop = asyncio.get_running_loop()
+    budget = search_services.ACTIVE_SEARCH.get()
+    lock = budget.state.mwmbl_queue if budget else asyncio.Lock()
+    until = min(loop.time() + 4.5, budget.deadline - 2) if budget else loop.time() + 4.5
+    try:
+        async with asyncio.timeout_at(until):
+            async with lock:
+                while (delay := _next_mwmbl - time.monotonic()) > 0:
+                    if loop.time() + delay >= until:
+                        raise search_services.Deferred("Mwmbl queue full")
+                    await asyncio.sleep(delay)
+                if loop.time() >= until:
+                    raise search_services.Deferred("Mwmbl deadline")
+                _next_mwmbl = time.monotonic() + 1.05
+    except TimeoutError:
+        raise search_services.Deferred("Mwmbl queue full") from None
+
+
 async def search(providers, query, limit, user_agent):
     async with httpx.AsyncClient(timeout=6, headers={"User-Agent": user_agent}) as client:
         async def fetch(provider):
             global _next_mwmbl
             if provider == "mwmbl":
-                # Reserve before yielding. Queue one quick retry, bound swarm delays.
-                now = time.monotonic()
-                slot = max(now, _next_mwmbl)
-                if slot - now > 1.1:
-                    raise RuntimeError("Mwmbl busy")
-                _next_mwmbl = slot + 1.05
-                if slot > now:
-                    await asyncio.sleep(slot - now)
+                await _pace_mwmbl()
             url, params = request(provider, query, min(10, limit))
             async with asyncio.timeout(8):
                 response = await client.get(url, params=params)
@@ -167,6 +195,10 @@ class Relevance:
         overlaps = [self.overlap(row) for row in rows]
         if any(len(hit) * 2 >= len(self.terms) and self.supported(hit, None) for hit in overlaps):
             return None
+        # Leave ambiguous timelines to the date-aware fallback below.
+        relation = None if sum(k.isdigit() for k in self.terms) > 1 else relations.relationship(self.query)
+        if relation and set(_WORD.findall(relation[1].casefold())) < set(_WORD.findall(self.query.casefold())):
+            return relation[1]
         missing = self.terms.difference(*overlaps)
         keys = list(self.tokens)
         # Preserve a phrase instead of combining isolated high-scoring words.

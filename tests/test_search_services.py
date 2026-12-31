@@ -286,7 +286,7 @@ async def test_direct_index_outage_does_not_disable_siblings(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     monkeypatch.setattr(direct_search, "parse", lambda provider, data: [{**HIT, "engine": provider}])
     ctx = context(direct_search=True, tavily_enabled=False)
-    for query in ["museum", "museum guide"]:
+    for query in ["Museum", "Museum Guide"]:
         result = await WebSearch().execute({"query": query}, ctx)
         assert result.status == "ok"
     assert sum("wikidata" in url for url in calls) == 1
@@ -346,3 +346,61 @@ async def test_deadline_includes_relaxed_retry(monkeypatch):
         result = await tool.execute({"query": '"test query"'}, ctx)
     assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
     assert "deadline reached" in result.error and not ctx.run_tree.search_state.unavailable
+
+
+@pytest.mark.parametrize("query", ["Ada Lovelace", "New York City", "Q42", '"blue mountain"'])
+def test_wikidata_for_entity_queries(query):
+    assert "wikidata" in direct_search.sources(query, "auto", True)
+
+
+@pytest.mark.parametrize("query", ["artist born in Rome", "Life of Pi director",
+                                   "Museum Founded Paris", "world cup 1994", "site:example.org Ada"])
+def test_broad_queries_skip_wikidata_unless_explicit(query):
+    assert "wikidata" not in direct_search.sources(query, "auto", True)
+    assert direct_search.sources(query, "wikidata", True) == ("wikidata",)
+
+
+@pytest.mark.asyncio
+async def test_mwmbl_waits_for_a_third_request_and_accounts_locally(monkeypatch):
+    # A queued request may wait longer than the old single-slot threshold.
+    budget = search_services.SearchBudget(search_services.SearchState(), 10)
+    token = search_services.ACTIVE_SEARCH.set(budget)
+    now = [10.]
+    sleeps = []
+    monkeypatch.setattr(direct_search, "_next_mwmbl", 12.1)
+    monkeypatch.setattr(direct_search, "time", type("Clock", (), {"monotonic": lambda: now[0]}))
+
+    async def wait(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    try:
+        await direct_search._pace_mwmbl()
+        assert sleeps == pytest.approx([2.1])
+        direct_search._next_mwmbl = 70
+        with pytest.raises(search_services.Deferred):
+            await budget.request("mwmbl", direct_search._pace_mwmbl)
+        assert budget.attempts[-1]["outcome"] == "skipped"
+        assert not budget.state.unavailable and direct_search._next_mwmbl == 70
+    finally:
+        search_services.ACTIVE_SEARCH.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_mwmbl_cancelled_wait_does_not_consume_a_slot(monkeypatch):
+    budget = search_services.SearchBudget(search_services.SearchState(), 12)
+    token = search_services.ACTIVE_SEARCH.set(budget)
+    pending = direct_search.time.monotonic() + 2
+    monkeypatch.setattr(direct_search, "_next_mwmbl", pending)
+    try:
+        task = asyncio.create_task(direct_search._pace_mwmbl())
+        await asyncio.sleep(0)
+        assert budget.state.mwmbl_queue.locked()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not budget.state.mwmbl_queue.locked()
+        assert direct_search._next_mwmbl == pending
+    finally:
+        search_services.ACTIVE_SEARCH.reset(token)

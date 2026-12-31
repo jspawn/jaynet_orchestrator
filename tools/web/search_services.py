@@ -21,6 +21,7 @@ class SearchState:
         self.cache = {}
         self.pending = {}
         self.unavailable = set()
+        self.mwmbl_queue = asyncio.Lock()
 
     async def get(self, key, search, ttl):
         if ttl <= 0:
@@ -51,6 +52,10 @@ class SearchState:
 
 
 ACTIVE_SEARCH: ContextVar[SearchBudget | None] = ContextVar("active_search", default=None)
+
+
+class Deferred(RuntimeError):
+    """Local scheduling prevented dispatch. No network request occurred."""
 
 
 class ProviderBlocked(ValueError):
@@ -88,6 +93,10 @@ class SearchBudget:
             record.update(outcome="ok" if rows else "empty", raw=len(rows or []))
             self.urls.append((record, {r.get("url") for r in rows or [] if isinstance(r, dict)}))
             return rows
+        except Deferred:
+            record["outcome"] = "skipped"
+            record["reason"] = "local_queue"
+            raise
         except Exception as exc:
             record.update(outcome="error", error_type=type(exc).__name__)
             if isinstance(exc, httpx.HTTPStatusError):

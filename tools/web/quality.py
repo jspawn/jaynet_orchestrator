@@ -16,10 +16,13 @@ _NO_HITS = re.compile(
 def _listing(host, path):
     """Generated topic pages. Keep individual posts, jobs and product pages."""
     # Some sites encode long search terms in a path instead of ?q=.
+    if host == "trabajo.org" or host.endswith(".trabajo.org"):
+        if path.startswith(("/empleo-", "/empleos-", "/jobs-")) and path.count("+") >= 3:
+            return True
     if path.startswith(("/search/", "/tag/")) and len(re.findall(r"[^\W_]+", unquote_plus(path))) >= 7:
         return True
     return (((host == "instagram.com" or host.endswith(".instagram.com")) and path.startswith("/popular/"))
-            or ((host == "etsy.com" or host.endswith(".etsy.com")) and path.startswith("/market/"))
+            or ((host == "etsy.com" or host.endswith(".etsy.com")) and re.match(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/)?market/", path) is not None)
             or ((host == "jora.com" or host.endswith(".jora.com")) and ("-jobs-in-" in path or path.endswith("-jobs")))
             or (host == "pikwizard.com" and path.startswith("/s/template/")))
 

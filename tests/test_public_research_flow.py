@@ -770,3 +770,47 @@ def test_shortlist_keeps_explorable_partial_ahead_of_unusable_hits(public):
                     for j in range(5))
         notes.observe([plan])
     assert notes.auto_read(rs, rs.tools_schema) == URL + "/0"
+
+
+@pytest.mark.asyncio
+async def test_saved_opening_enters_public_loop_once(monkeypatch, public):
+    from scripts import bench_search_handoff as bench
+
+    search = search_fetch.WebSearch()
+    monkeypatch.setattr(search, "execute", AsyncMock(side_effect=AssertionError("live search")))
+    rt, seen = _runtime(_Registry([], real={"web.search": search}), [
+        _final("Unable to verify.\nFINAL ANSWER: Unknown")])
+    rt.__class__ = bench.DiagnosticRuntime
+    rt.config["tools"] = {"web": {"research_relevance": True}, "rag": {}}
+    query = "artist founded museum"
+    rows = bench.clean_rows([{"url": URL, "title": "Artist founded museum in 1920",
+                              "rerank_score": 1, "trusted": True}, {"url": "file:///tmp/test"}])
+    assert rows == [{"url": URL, "title": "Artist founded museum in 1920", "snippet": ""}]
+    tree = bench.OpeningTree(rt.config, query, rows)
+    monkeypatch.setattr(bench.search_rank, "local_endpoint", lambda _: None)
+    token = bench._OPENING.set(tree)
+    try:
+        await rt.run(QUESTION, owner="_eval", work_root=str(public.root), _run_tree=tree)
+    finally:
+        bench._OPENING.reset(token)
+    assert tree.sent and len(tree.hits) == 1
+    assert len(seen) == 1 and URL in str(seen[0])
+    assert tree.discovery.clues
+    search.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [{"private_taint": True}, {"run_depth": 1}, {"share_private": True}])
+async def test_saved_opening_requires_confined_public_root(public, override):
+    from scripts import bench_search_handoff as bench
+
+    tree = bench.OpeningTree({}, "museum history", [])
+    tree.sent = True
+    ctx = ToolContext("test", {}, None, work_root=str(public.root), owner="_eval", run_tree=tree, **override)
+    token = bench._OPENING.set(tree)
+    try:
+        with pytest.raises(RuntimeError, match="Unexpected diagnostic opening"):
+            await tree.execute("web.search", search_fetch.WebSearch(), {"query": tree.query}, ctx)
+        assert tree.hits is None
+    finally:
+        bench._OPENING.reset(token)

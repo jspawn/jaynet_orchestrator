@@ -354,7 +354,8 @@ to verification and six to synthesis. Dry turns are research turns adding
 no new lead, page or structured worker claim.
 
 For verified public questions with multiple clues, the first request can
-suggest a short lookup drawn from one clue. The heuristic favors names
+suggest a short lookup drawn from one clue. It favors relationships
+with named subjects or objects, then distinctive phrases. It favors names
 and terms that occur less often within the question. It has no corpus
 frequency data. The suggestion stays in a request-local copy of the user
 message. Later suggestions favor unsearched clues. The model chooses
@@ -377,6 +378,13 @@ candidate labels to clues and source URLs through word overlap in read
 passages. Title-derived names need a matching read passage. Worker claims
 remain labeled as reports. A mention, conflict or unlinked clue requires
 interpretation by the model. No similarity score establishes truth.
+The candidate matrix includes a `relationships` entry for each clue with
+a recognized action or role. A candidate can be missing, mentioned elsewhere
+in a passage, or appear in the same sentence as the action and a contextual
+term. Negation cues prompt review. During reserved verification the planner
+prioritizes missing links, loose mentions and possible negations. Check the
+direction of a relationship, the subject and the date against the source.
+All these cues are lexical and can miss paraphrases or confuse namesakes.
 The map is ephemeral and never written to the durable research collection.
 
 Inspect `model_start` → `discovery` for phase, action, clue coverage,
@@ -634,8 +642,7 @@ can run concurrently and share URLs, so their times and counts cannot
 be added. Use hit@5 and reciprocal rank to measure labeled target quality.
 
 For harness runs, inspect `search_providers` in the routing data of each
-`tool_result` event for
-the provider, outcome, elapsed milliseconds and raw and displayed counts
+`tool_result` event for the provider, outcome, elapsed milliseconds and raw and displayed counts
 per attempt. The counters contain no query text, URLs or excerpts.
 Interrupted attempts can occur when the search deadline expires.
 
@@ -665,6 +672,31 @@ off. The `finish_reason` field in `model_turn` records the provider stop reason.
 (`reasoning_only`), and no observed content (`no_content`). These
 signals describe what reached the loop. A provider may remove reasoning
 before the harness sees it. The trace fields contain no reasoning text.
+
+### Comparing opening search results
+
+For an unscored local diagnostic, use a fresh data directory and the
+same local proxy environment as the solo benchmark. Each saved
+`<case-id>.json` must contain a `query` matching the first planner
+suggestion and a `rows` array of up to ten public Tavily results.
+Only `url`, `title` and `snippet` are imported. Use approved, unmodified
+public cases and keep snapshots and traces outside the checkout.
+
+```bash
+export JAYNET_HOME="$PWD" JAYNET_DATA="$(mktemp -d)"
+touch "$JAYNET_DATA/.solo"
+.venv/bin/python -m scripts.bench_search_handoff --saved "$SNAPSHOTS" "$CASES"/*.yaml
+```
+
+The diagnostic alternates arm order across cases. Each trial spends
+one iteration on a scheduled `web.search` using fresh direct indexes or
+saved results. Both paths apply screening and local ranking. Subsequent
+searches use the ordinary public research tools with live Tavily disabled.
+Inspect `initial_search` and `retained` in the routing data of the first
+`tool_result`, then compare the next `model_start` discovery leads and
+unread shortlist with actual fetches. The timer includes the opening
+lookup, so a replay omits Tavily network latency. Completed JSON files
+are skipped on resume. Use a new directory for a different comparison.
 
 ### Solo reasoning and evidence replay
 

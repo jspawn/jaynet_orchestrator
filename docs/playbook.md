@@ -872,21 +872,36 @@ extending each layer).*
 ## Search providers
 
 The shipped `tools.web` settings send ordinary public searches to Mwmbl and
-English Wikipedia/Wikidata. Scholarly queries use OpenAlex and Crossref with
+English Wikipedia. Automatic Wikidata queries are limited to likely entity
+lookups such as short proper names, quoted labels and Q identifiers.
+Scholarly queries use OpenAlex and Crossref with
 Mwmbl. These are external requests even with a local model. For one provider
 only, pass `source` as `wikipedia`, `wikidata`, `crossref`, `openalex` or
 `mwmbl`. An explicit provider never falls through to another provider.
 Disable all direct queries with `direct_search: false`, or just the general
 index with `mwmbl_enabled: false`. The [keyless Mwmbl API](https://developer.mwmbl.org/)
-has per-IP quotas. Workers in the same process pace calls and skip busy slots.
+has per-IP quotas. Workers in a task wait in order for Mwmbl. Starts are
+spaced at least 1.05 seconds apart within the process. Queueing lasts at
+most 4.5 seconds and leaves two seconds for retrieval and ranking.
+The trace marks a deferral as a skip with reason `local_queue`.
 
 Direct results are ranked by how much of the query their titles and snippets
 cover, combined with local reranker scores when available. Dates and short
 acronyms alone make weak evidence for a long query. During public research,
-automatic reference search may retry a weak query once with four terms from
-the original. This can add up to five seconds and another request to each
+automatic reference search may retry a weak query once. It prefers a
+short phrase joining an action to nearby subjects or objects. For ambiguous
+timelines or missing relationships it uses a three- or four-term keyword
+window. This can add up to five seconds and another request to each
 selected index. Both sets of candidates are screened and ranked against the
 original query. Explicit providers and scholarly searches skip this step.
+
+During research, `rerank_score` measures similarity to the search query.
+Results with a suspicious title and path combination or a date outside
+the best matching original clue carry a separate `source_warning`.
+These appear last and remain available for manual review. Discovery and
+automatic reading skip them. A page can mention several events, so check
+the date in the article itself. Generated job and marketplace search
+lists are filtered out altogether.
 
 Automatic search tries the configured SearXNG endpoint after a direct miss.
 Set `searxng_enabled: false` to bypass it while retaining the endpoint.

@@ -259,3 +259,31 @@ def test_verification_reserved_before_final_stop():
     assert not rs.stall_hard_stop and rs.budget.iterations == 0
     rs.stall_rung += 1
     assert "Stop lookups" in _research_stall(rs, True)
+
+
+def test_relational_opening_keeps_employer_and_role_together():
+    question = "There was a widely reported story. The illustrator previously worked at Red Canyon Press."
+    d = Discovery(question, TOOLS, public=True)
+    assert d.queries()[0]["query"] == "illustrator worked Red Canyon Press"
+
+
+def test_matrix_separates_mentions_negation_and_gaps():
+    rs = state()
+    d = Discovery("Research the museum founder. Who taught sculpture in Zurich?", TOOLS, public=True)
+    d.observe([call("web.fetch", {"url": URL, "content": "Ada Smith visited. The museum founder spoke."})], rs)
+    row = d.matrix()[0]
+    assert row["relationships"][1]["status"] == "mention"
+    assert row["relationships"][2]["status"] == "missing"
+    d.observe([call("web.fetch", {"url": URL + "/2",
+               "content": "Ada Smith never taught sculpture in Zurich."})], rs)
+    row = d.matrix()[0]
+    assert row["relationships"][2]["status"] == "check negation"
+    assert row["relationships"][2]["source"] == URL + "/2"
+    assert "confirmed" not in str(row)
+    d.observe([call("web.fetch", {"url": URL + "/3",
+               "content": "Ada Smith was a museum founder."})], rs)
+    assert d.matrix()[0]["relationships"][1]["status"] == "same sentence"
+    assert d.reserve_verification(rs)
+    msg = d.prepare(rs, [{"role": "tool", "content": "read"}])[0]["content"]
+    assert '"check_clues": [2]' in msg
+    assert "Ada Smith" not in str(rs.research_telemetry)

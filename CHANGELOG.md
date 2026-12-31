@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.86.9 — 2026-12-31
+
+- **Research discovery.** Track relationships between candidates and clues,
+  flag possible negation and keep relevant actions in shorter search queries.
+- **Source review.** Filter generated listings and separate date and URL
+  warnings from relevance scores. Flagged results remain available for
+  manual review.
+- **Search diagnostics.** Replay saved opening results through the public
+  research loop and compare them with direct searches in isolated runs.
+
 ## 1.86.8 — 2026-12-30
 
 - **Provider availability.** After a connection failure, access challenge

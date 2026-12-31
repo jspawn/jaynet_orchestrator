@@ -271,3 +271,10 @@ def test_generated_listing_not_evidence(url):
     assert query_echo(url)
     assert not query_echo("https://www.instagram.com/p/real-post/")
     assert not query_echo("https://notetsy.com/market/river_valley")
+
+
+def test_relationship_retry_keeps_action_and_named_object():
+    from tools.web.direct_search import Relevance
+
+    query = "Which illustrator previously worked at Red Canyon Press"
+    assert Relevance(query).narrower([]) == "illustrator worked Red Canyon Press"

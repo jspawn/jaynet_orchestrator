@@ -33,7 +33,7 @@ import httpx
 
 from runtime import eval_integrity, eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.web import direct_search, search_rank, search_services
+from tools.web import direct_search, search_rank, search_services, source_checks
 from tools.web.quality import query_echo, retrieval_error, search_page_error
 
 try:
@@ -510,9 +510,23 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
     if research or backend == "direct":
         from runtime.research_board import current_board
         selected = _research_results(query, rows, backend, semantic=semantic)
+        if research:
+            planner = getattr(getattr(ctx, "run_tree", None), "discovery", None)
+            selected = _check_sources(selected, query, getattr(planner, "clues", ()))
+            if board := current_board():
+                selected = board.prioritize(selected)
+            selected = source_checks.prioritize(selected)
         _stage("filtered", query, selected)
-        board = current_board() if research else None
-        return board.prioritize(selected) if board else selected
+        return selected
+    return rows
+
+
+def _check_sources(rows, query, clues):
+    relevance = direct_search.Relevance(query)
+    for row in rows:
+        row.pop("source_warning", None)
+        if reason := source_checks.warning(relevance, row, clues):
+            row["source_warning"] = reason
     return rows
 
 
@@ -557,11 +571,12 @@ def _merge_hits(first, second, limit, query):
     rows = list(unique.values())
     if board := current_board():
         rows = board.prioritize(rows)
+    rows = source_checks.prioritize(rows)
     if limit > 1 and len(rows) > limit:
         host = urlparse(rows[0]["url"]).hostname
         other = next((i for i, row in enumerate(rows) if urlparse(row["url"]).hostname != host), None)
         if (other is not None and other >= limit and score(rows[other]) == score(rows[limit - 1])
-                and (not board or not board.failed(rows[other]))):
+                and not rows[other].get("source_warning") and (not board or not board.failed(rows[other]))):
             rows[limit - 1] = rows[other]
     return rows[:limit]
 

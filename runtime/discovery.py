@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from urllib.parse import urlsplit
 
+from tools.web import relations
 from tools.web.quality import query_echo
 
 from .research import WEB_READS, WorkerEvidence, _candidate, _source, _terms
@@ -81,6 +82,9 @@ def _distinctive(clues):
     counts = Counter(word.casefold() for words in tokens for word in words)
     options = {}
     for i, words in enumerate(tokens):
+        if pair := relations.relationship(clues[i]):
+            options[i] = (20 + pair[0], pair[1])
+            continue
         ranked = []
         seen = set()
         for pos, word in enumerate(words):
@@ -144,7 +148,13 @@ def _dated_facts(text):
 def _compact(note):
     """Keep the highest-coverage candidates and valid JSON on small contexts."""
     while len(json.dumps(note, ensure_ascii=False)) > 4000:
-        if len(note["candidates"]) > 1:
+        if any("source" in cell for row in note["candidates"]
+               for cell in row.get("relationships", {}).values()):
+            for row in note["candidates"]:
+                for cell in row.get("relationships", {}).values():
+                    cell.pop("source", None)
+                    cell.pop("text", None)
+        elif len(note["candidates"]) > 1:
             note["candidates"].pop()
         elif note["next_sources"]:
             note["next_sources"].pop()
@@ -186,6 +196,8 @@ class Discovery:
         self.tools = tools
         self.clues = _clues(question)
         self.keys = [_anchors(c) for c in self.clues]
+        self.predicates = [relations.kinds(c) for c in self.clues]
+        self.passages: dict[str, list[tuple[str, str]]] = {}
         self.verification_reserved = False
         self.distinctive = _distinctive(self.clues) if public else {}
         self.terms = set().union(*self.keys)
@@ -248,6 +260,8 @@ class Discovery:
         items[key] = value
 
     def _index(self, hit):
+        if hit.get("source_warning"):
+            return
         url = str(hit.get("url") or "").split("#", 1)[0]
         if not url.startswith(("https://", "http://")) or len(url) > 512 or query_echo(url):
             return
@@ -311,6 +325,11 @@ class Discovery:
                 if keys:
                     self._labels(item.excerpt)
                 self._remember(self.pages, item.url, (keys, _candidate(item.excerpt)), 40)
+                if item.url not in self.passages and len(self.passages) >= 40:
+                    self.passages.pop(next(iter(self.passages)))
+                self.passages[item.url] = [
+                    (part, f" {_candidate(part)} ") for part in re.split(r"[.!?;|\n]+", item.excerpt)
+                    if relations.kinds(part)]
         elif name in _DELEGATES and isinstance(data, dict):
             self.batches += 1
             children = data.get("children")
@@ -441,6 +460,25 @@ class Discovery:
                     comparisons.setdefault(clue, url[:180])
         return links, comparisons
 
+    def _relationships(self, candidate, links):
+        """Same-sentence cues only. Even an apparent link still needs source verification."""
+        checks = {i + 1: {"status": "mention" if i + 1 in links else "missing"}
+                  for i, predicates in enumerate(self.predicates) if predicates}
+        for url, parts in self.passages.items():
+            for part, text in parts:
+                if f" {candidate} " not in text:
+                    continue
+                actions = relations.kinds(part)
+                args = _anchors(part) - relations.KINDS.keys() - set(candidate.split())
+                negated = re.search(r"(?i)\b(?:never|not|no|denied|incorrectly|false)\b|n[’']t\b", part)
+                for clue, cell in checks.items():
+                    if cell["status"] == "check negation":
+                        continue
+                    if self.predicates[clue - 1] & actions and self.keys[clue - 1] & args:
+                        cell.update(status="check negation" if negated else "same sentence",
+                                    source=url[:130], text=part.strip()[:140])
+        return checks
+
     def matrix(self):
         rows = []
         for candidate in dict.fromkeys([*self.reports.rows, *self.labels]):
@@ -449,6 +487,7 @@ class Discovery:
             if not reports and not links:
                 continue
             rows.append({"candidate": reports[0]["candidate"] if reports else self.labels[candidate],
+                         "relationships": self._relationships(candidate, links),
                          "mentions_on_read_pages": links,
                          "second_host_by_clue": comparisons,
                          "unlinked": [i + 1 for i in range(len(self.clues)) if i + 1 not in links],
@@ -510,11 +549,14 @@ class Discovery:
             note["independent_queries"] = []
             if graph:
                 note["verify_candidate"] = graph[0]["candidate"]
-                note["check_clues"] = graph[0]["unlinked"] or list(graph[0]["mentions_on_read_pages"])
+                checks = graph[0]["relationships"]
+                weak = [i for i, c in checks.items() if c["status"] != "same sentence"]
+                note["check_clues"] = weak or graph[0]["unlinked"] or list(graph[0]["mentions_on_read_pages"])
         for index in range(len(messages) - 1, -1, -1):
             m = messages[index]
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
+                            "Check who did what to whom. A shared sentence can describe a different subject. "
                             "Read promising next sources first. Otherwise try one independent query at a time. "
                             "Check whether different hosts independently support the same claim. "
                             "Reject copied text and namesakes as corroboration. "

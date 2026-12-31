@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from urllib.parse import unquote, urlsplit
 
+from tools.web import source_checks
 from tools.web.direct_search import Relevance
 from tools.web.quality import query_echo
 
@@ -458,15 +459,20 @@ class UnreadLeads:
             row_score = float(rank) if isinstance(rank, (int, float)) and 0 <= rank <= 1 else None
             score = row_score or 0.0
             score += 0.1 * len(terms) + 0.05 * min(2, len(self.years.intersection(dates)))
+            warning = row.get("source_warning") or source_checks.warning(relevance, row)
             fit = _lead_fit(relevance, url, str(row.get("title", ""))[:200], text)
             explorable = (fit == "partial" and (row_score or 0) >= .7 and _explorable(
                 relevance, text, str(row.get("title", ""))[:200]))
+            if warning:
+                fit, explorable = "manual_review", False
             old_score, old_row = self.pending.get(url, (-1, {}))
             if (_fit_rank(fit), explorable, score) > (
                     _fit_rank(old_row.get("query_fit")), old_row.get("explorable", False), old_score):
                 self.pending[url] = (score, {"url": url, "snippet": text, "matching_terms": terms,
                                              "dates_to_check": dates, "relevance": row_score,
                                              "query_fit": fit})
+                if warning:
+                    self.pending[url][1]["source_warning"] = warning
                 if explorable:
                     self.pending[url][1]["explorable"] = True
         while len(self.pending) > 4:
