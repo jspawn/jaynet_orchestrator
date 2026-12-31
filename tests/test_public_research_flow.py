@@ -999,3 +999,31 @@ async def test_public_miss_retries_short_clue_under_same_budget(monkeypatch, pub
                                    "artist worked Blue River"])
 def test_compact_miss_preserves_scope(query):
     assert search_fetch.direct_search.compact_miss(query) is None
+
+
+@pytest.mark.asyncio
+async def test_public_loop_refuses_hidden_search_then_reopens(monkeypatch, public):
+    search, page = search_fetch.WebSearch(), search_fetch.WebFetch()
+    monkeypatch.setattr(search, "execute", AsyncMock(return_value=_search_round(1)["result"]))
+    monkeypatch.setattr(page, "execute", AsyncMock(return_value=ToolResult(
+        "ok", {"url": URL, "content": "Artist Ada founded the museum in 1920."})))
+    original = ResearchNotes.before_turn
+
+    def check_page(notes, rs):
+        original(notes, rs)
+        if rs.budget.iterations == 1:
+            notes.read_next = True
+
+    monkeypatch.setattr(ResearchNotes, "before_turn", check_page)
+    rt, seen = _runtime(_Registry([], real={"web.search": search, "web.fetch": page}), [
+        _tc("web.search", json.dumps({"query": "forbidden first search"})),
+        _tc("web.search", json.dumps({"query": "museum history"})),
+        _tc("web.fetch", json.dumps({"url": URL})),
+        _final("FINAL ANSWER: Ada")])
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root),
+                       tools=["web.search", "web.fetch"], budget_overrides={"max_iterations": 12})
+    assert out["status"] == "ok"
+    assert search.execute.await_count == 1
+    assert search.execute.await_args.args[0]["query"] == "museum history"
+    assert "web.search (blocked)" in out["tools_used"]
+    assert any(m["role"] == "tool" and "paused" in str(m["content"]) for m in seen[1])

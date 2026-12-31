@@ -844,13 +844,17 @@ class ResearchNotes:
                     if board := self._board():
                         board.page(self.reader, item)
 
-    def turn_tools(self, schemas, discovery=None):
+    def turn_tools(self, schemas, discovery=None, *, rs=None):
         """Withhold search for one turn only when a relevant lead can be opened."""
         if discovery and discovery.verification_reserved:
             self.read_due = self.read_next = False
         read = self.read_next
         self.read_next = False
-        if read and any(s["function"]["name"] in {"web.fetch", "web.request"} for s in schemas):
+        names = {s["function"]["name"] for s in schemas}
+        pause = read and "web.search" in names and bool(names & {"web.fetch", "web.request"})
+        if rs is not None:
+            rs.research_search_paused = pause
+        if pause:
             return [s for s in schemas if s["function"]["name"] != "web.search"]
         return schemas
 
@@ -1106,6 +1110,7 @@ class ResearchNotes:
             "unread_attached": len(self.unread.pending) if self.attached else 0,
             "clues_covered": len(self.progress.covered),
             "search_streak": self.search_streak, "automatic_reads": self.auto_reads,
+            "search_paused": getattr(rs, "research_search_paused", False),
             "answer_checked": self.answer_checked,
             "read_reason": self.read_reason, "cutoff_recovery": self.cutoff_pending,
             "evidence_pages": len(self.progress.pages), "stall_resets": self.progress.resets,

@@ -1896,7 +1896,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _turn_tools = ResearchRecoveryGate.schemas(repeats.schemas(_turn_tools), rs)
                 _turn_tools = tool_focus.presented(_turn_tools, eval_privacy.current())
                 if research_notes:
-                    _turn_tools = research_notes.turn_tools(_turn_tools, rs.discovery)
+                    _turn_tools = research_notes.turn_tools(_turn_tools, rs.discovery, rs=rs)
                 # Persist the budget note so the next request is a strict
                 # append-only extension of this prompt (hybrid prefix caches
                 # cannot reuse a snapshot whose ephemeral tail disappeared).

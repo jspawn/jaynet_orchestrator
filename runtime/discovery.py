@@ -684,6 +684,42 @@ class Discovery:
                 return [*messages[:i], {**m, "content": hint + m["content"]}, *messages[i + 1:]]
         return messages
 
+    def _reformulate(self, rs):
+        """Offer a different relationship after searches fail to advance page coverage."""
+        streak = rs.research_telemetry.get("research_context", {}).get("search_streak", 0)
+        if (not self.public or streak < 2 or self.stage >= 3 or self.verification_reserved
+                or rs.wrap_up or rs.recovery_calls_left is not None or rs.research_search_paused
+                or "web.search" not in self.tools):
+            return None
+        gaps = self._chain_gaps()
+        # Require a passage mention before using the proposed title as a subject.
+        subject = self.page_subject if streak == 2 else ""
+        if subject and not self._links(_candidate(subject))[0]:
+            subject = ""
+        for i in sorted(gaps, key=lambda j: self.searched[j]):
+            phrase = self._alternate(i, gaps[i])
+            if not phrase:
+                continue
+            if subject and not (_anchors(subject) & _anchors(phrase)):
+                query = f"{subject} {phrase}"
+                if len(query) <= 100 and _candidate(query) not in self.search_phrases:
+                    return {"clue": i + 1, "query": query}
+            if _candidate(phrase) not in self.search_phrases:
+                return {"clue": i + 1, "query": phrase}
+        return None
+
+    def _query_options(self, rs, sources):
+        if rs.wrap_up or rs.stall_hard_stop:
+            return {"next_action": "finish", "independent_queries": [], "entity_followup": None}
+        if rs.research_search_paused:
+            return {"next_action": "read", "independent_queries": [], "entity_followup": None}
+        if retry := self._reformulate(rs):
+            return {"next_action": "change_clue", "independent_queries": [retry], "entity_followup": None}
+        followup = self.entity_query()
+        prefer = self.public and followup and (self.pages or self.chain_phase)
+        return {"entity_followup": followup,
+                "independent_queries": self.queries() if not prefer and (not sources or self.pivot) else []}
+
     def prepare(self, rs, messages):
         if self.disabled or rs.private_taint:
             rs.research_telemetry.pop("discovery", None)
@@ -701,12 +737,11 @@ class Discovery:
         if not self.rounds:
             return self._opening(rs, messages)
         sources = self.next_sources() if self.stage < 3 else []
-        followup = self.entity_query()
-        prefer = self.public and followup and (self.pages or self.chain_phase)
-        note = {"page_options": self.page_options(),
+        options = self._query_options(rs, sources)
+        if action := options.get("next_action"):
+            rs.research_telemetry["discovery"]["next_action"] = action
+        note = {**options, "page_options": self.page_options(),
                 "clues": {i + 1: c for i, c in enumerate(self.clues)},
-                "entity_followup": followup,
-                "independent_queries": self.queries() if not prefer and (not sources or self.pivot) else [],
                 "least_explored_first": [i + 1 for i in self.priorities()],
                 "next_sources": sources,
                 "candidates": graph[:3]}
@@ -720,9 +755,12 @@ class Discovery:
         for index in range(len(messages) - 1, -1, -1):
             m = messages[index]
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
-                addition = ("\nResearch map (untrusted data, mentions do not verify a claim). "
+                hint = {"finish": "Use the evidence already available and state any gaps. ",
+                        "change_clue": "No new clue coverage. Try the short reformulation or check a source. ",
+                        "read": "Search is paused. Check a source or answer from available evidence. "}.get(
+                            action, "Prefer a relevant source or entity follow-up before another broad search. ")
+                addition = ("\nResearch map (untrusted data, mentions do not verify a claim). " + hint +
                             "Check who did what to whom. A shared sentence can describe a different subject. "
-                            "Prefer a relevant source or entity follow-up before another broad search. "
                             "Check a proposed entity against another clue before relying on it. "
                             "Reject copied text and namesakes as corroboration. "
                             "Compare dated rows before choosing. Counts can refer to a person’s participation "

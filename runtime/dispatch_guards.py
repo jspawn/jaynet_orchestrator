@@ -662,6 +662,10 @@ class ResearchSearchGate(DispatchGate):
     name = "research_search"
 
     async def check(self, plan: dict, rs) -> bool:
+        if plan["name"] == "web.search" and getattr(rs, "research_search_paused", False):
+            plan["result"] = ToolResult("error", None, tool_name="web.search", error=(
+                "Search is paused for this turn. Read a promising source or answer from existing evidence."))
+            return True
         planner = getattr(rs, "discovery", None)
         if (plan["name"] != "web.search" or not planner or not planner.public or planner.disabled
                 or rs.private_taint or rs.wrap_up or rs.recovery_calls_left is not None):

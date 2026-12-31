@@ -566,7 +566,18 @@ one normal iteration, runs through dispatch guards and emits
 `research_auto_read` with the trigger reason. The last iteration stays
 available for an answer.
 When automatic fetching is unavailable, the model can still be prompted
-to read a page and search can be withheld for one turn.
+to read a page and search can be withheld for one turn. During that turn,
+dispatch also refuses any attempted `web.search` call, including calls
+within a parallel batch. The restriction clears on the next turn.
+Check `search_paused` under `research_context` in the trace.
+
+After two search rounds without new clue coverage, a public parent can
+suggest one short query based on a less explored relationship. The first
+reformulation may pair the clue with a page subject mentioned in a read
+passage. Later attempts drop the subject to test a different lead.
+Suggestions remain untrusted tool data. The trace records
+`next_action` under `discovery` as `change_clue`, `read` or `finish` when applicable.
+The normal stall and budget limits still determine when research ends.
 
 The shortlist favors pages that mention clues still missing from the
 research map. For aligned public parent results, an explicit subject type

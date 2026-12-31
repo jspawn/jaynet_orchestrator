@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.2 — 2026-12-31
+
+- **Research pauses.** JayNet now blocks search calls during a reading
+  turn even if the model requests the hidden tool. Page reads stay available.
+- **Public discovery.** After two search rounds without new clue coverage,
+  JayNet suggests a query for a less explored clue. It can include a subject
+  supported by a source passage. The existing research budget still applies.
+
 ## 1.87.1 — 2026-12-31
 
 - **Public research.** The parent keeps thinking off during discovery.

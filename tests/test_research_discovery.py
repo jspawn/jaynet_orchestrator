@@ -467,3 +467,50 @@ def test_source_warnings_and_thin_pages_do_not_activate_focus():
     rs.stall_rung = 1
     d.before_turn(rs)
     assert not d.entities and not d.chain_phase and not d.window.focused(1)
+
+
+@pytest.mark.asyncio
+async def test_page_check_enforced_for_whole_batch_then_released():
+    from runtime.dispatch_guards import ResearchSearchGate
+    from runtime.research import ResearchNotes
+    rs = state()
+    d = rs.discovery = Discovery(QUESTION, TOOLS, public=True)
+    notes = ResearchNotes(QUESTION)
+    gate = ResearchSearchGate(None)
+    notes.read_next = True
+    offered = notes.turn_tools(rs.tools_schema, d, rs=rs)
+    assert "web.search" not in {s["function"]["name"] for s in offered}
+    for q in ("first", "second"):
+        plan = {"name": "web.search", "args": {"query": q}}
+        assert await gate.check(plan, rs) and "paused" in plan["result"].error
+    assert not await gate.check({"name": "web.fetch", "args": {"url": URL}}, rs)
+    assert not d.window.used
+    assert notes.turn_tools(rs.tools_schema, d, rs=rs) == rs.tools_schema
+    assert not await gate.check({"name": "web.search", "args": {"query": "first"}}, rs)
+    notes.read_next = True
+    d.verification_reserved = True
+    assert notes.turn_tools(rs.tools_schema, d, rs=rs) == rs.tools_schema
+    assert not rs.research_search_paused
+
+
+def test_search_streak_uses_page_subject_then_changes_clue():
+    rs = state()
+    d = Discovery("Research the museum founder. Who taught sculpture in Zurich?", TOOLS, public=True)
+    d._index({"title": "Ada Smith", "url": URL, "snippet": "Museum founder"})
+    d.observe([call("web.fetch", {"url": URL, "content": "Ada Smith was the museum founder."})], rs)
+    d._remember_query("museum founder")
+    ctx = rs.research_telemetry["research_context"] = {"search_streak": 2}
+    msg = [{"role": "tool", "content": "result"}]
+    result = d.prepare(rs, msg)
+    assert "Ada Smith taught sculpture Zurich" in result[-1]["content"]
+    assert "Ada Smith" not in str(rs.research_telemetry) and msg[-1]["content"] == "result"
+    ctx["search_streak"] = 3
+    assert d._reformulate(rs) == {"clue": 2, "query": "taught sculpture Zurich"}
+    d._remember_query("taught sculpture Zurich")
+    assert d._reformulate(rs)["query"] != "taught sculpture Zurich"
+    rs.research_search_paused = True
+    assert d._query_options(rs, [])["independent_queries"] == []
+    rs.research_search_paused = False
+    ctx["search_streak"] = 0
+    assert d._reformulate(rs) is None
+    assert not rs.wrap_up
