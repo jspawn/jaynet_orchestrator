@@ -76,6 +76,7 @@ class RunTree:
         self.failures: dict = {}
         self.failed_reads: dict[bytes, float] = {}
         self.articles: dict[bytes, dict] = {}
+        self.sections: dict[tuple, tuple[str, str, bool]] = {}
         self.search_state = None
         self.active = 0
         self.concurrent = (config.get("agent") or {}).get("max_active_children", 20)

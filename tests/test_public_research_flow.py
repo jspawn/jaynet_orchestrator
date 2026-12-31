@@ -856,3 +856,67 @@ def test_substantive_worker_read_counts_but_report_alone_does_not(public):
     worker.observe([_page(URL, "Artist Ada founded the museum")])
     parent.finish(rs)
     assert rs.status == "ok" and rs.final_answer.endswith("Ada")
+
+
+@pytest.mark.asyncio
+async def test_public_section_offsets_reuse_only_current_request(monkeypatch, public):
+    from runtime.run_tree import RunTree
+
+    tree = RunTree({})
+    ctx = ToolContext("one", {"tools": {"web": {"trafilatura_enabled": False}}}, None,
+                      owner="_eval", work_root=str(public.root), run_tree=tree)
+    page = search_fetch.WebFetch()
+    download = AsyncMock(return_value="<title>Archive</title><p>" + "A record. " * 160
+                         + "</p><h2>Credits</h2><table><tr><td>1999</td><td>Ada</td></tr></table>")
+    monkeypatch.setattr(page, "_fetch_direct", download)
+    monkeypatch.setattr(search_fetch, "ssrf_refusal", AsyncMock(return_value=None))
+
+    async def read(offset):
+        return await tree.execute("web.fetch", page, {"url": URL, "max_chars": 800, "offset": offset}, ctx)
+
+    first = await read(0)
+    section = next(s for s in first.result["sections"] if s["heading"] == "Credits")
+    second = await read(section["offset"])
+    assert second.routing["cached_section"] and not second.routing.get("reused_article")
+    assert second.result["content"].startswith("Credits\n| 1999 | Ada |")
+    assert download.await_count == 1
+    ctx.request_id = "two"
+    assert not (await read(section["offset"])).routing.get("cached_section")
+    ctx.request_id = "one"
+    ctx.private_taint = True
+    assert not (await read(section["offset"])).routing.get("cached_section")
+    assert download.await_count == 3
+
+
+def test_section_cache_rejects_restricted_or_unconfined_pages(public):
+    from runtime.run_tree import RunTree
+    from tools.web import research_sections
+
+    tree = RunTree({})
+    ctx = ToolContext("one", {}, None, owner="_eval", work_root=str(public.root), run_tree=tree)
+    result = dict(url=URL, content="article", truncated=True, via="direct", hint="more")
+    research_sections.remember(ctx, "article " * 100 + "browsecomp dataset", result)
+    assert not tree.sections
+    ctx.share_private = True
+    research_sections.remember(ctx, "article " * 100, result)
+    assert not tree.sections
+
+
+@pytest.mark.asyncio
+async def test_cached_pdf_continuation_preserves_clip_limit(public, monkeypatch):
+    from runtime.run_tree import RunTree
+
+    tree = RunTree({})
+    ctx = ToolContext("pdf", {}, None, owner="_eval", work_root=str(public.root), run_tree=tree)
+    page = search_fetch.WebFetch()
+    url = URL + ".pdf"
+    text = "Public archive. " * 90 + "\n[Page 2]\nDesign and credits\nCover design by Anya Lake."
+    monkeypatch.setattr(search_fetch, "ssrf_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(pdf_text, "extract", lambda _: (text, True))
+    monkeypatch.setattr(page, "_fetch_direct", AsyncMock(return_value=b"%PDF-"))
+    first = await tree.execute("web.fetch", page, {"url": url, "max_chars": 800}, ctx)
+    offset = next(s["offset"] for s in first.result["sections"] if s["heading"] == "[Page 2]")
+    last = await tree.execute("web.fetch", page, {"url": url, "offset": offset}, ctx)
+    assert last.routing["cached_section"] and last.result["truncated"]
+    assert last.result["content"] == text[offset:] and "PDF extraction limit" in last.result["hint"]
+    page._fetch_direct.assert_awaited_once()

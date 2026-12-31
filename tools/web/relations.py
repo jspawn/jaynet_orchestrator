@@ -6,7 +6,7 @@ _RELATIONS = (
     "founded founder founders established cofounder", "born birthplace",
     "worked employed employee employer", "graduated alumni alumnus alumna studied attended",
     "directed director", "designed designer", "published publisher", "wrote written author",
-    "reached", "joined", "retired retirement", "scored", "taught teacher", "released release",
+    "reached", "joined", "retired retirement", "scored scoring", "taught teacher", "released release",
     "starred starring actor actress cast", "moved relocated", "formed formation",
     "married spouse", "won winner", "played portrayed", "father", "mother",
     "references referenced", "named", "produced producer", "headquarters headquartered",

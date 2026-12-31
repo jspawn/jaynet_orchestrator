@@ -10,6 +10,7 @@ from tools.web import relations
 from tools.web.quality import query_echo
 
 from .research import WEB_READS, WorkerEvidence, _candidate, _source, _terms
+from .research_passages import heading as page_heading
 
 _INTENT = re.compile(
     r"(?:^|[.!?;:]\s*|\b(?:please|bitte|can you|could you|would you|to)\s+)"
@@ -202,7 +203,7 @@ class Discovery:
         self.distinctive = _distinctive(self.clues) if public else {}
         self.terms = set().union(*self.keys)
         self.leads: dict[str, set[int]] = {}
-        self.pages: dict[str, tuple[set[int], str]] = {}
+        self.pages: dict[str, tuple[set[int], dict[str, set[int]]]] = {}
         self.options: dict[str, tuple[int, dict]] = {}
         self.decades = re.findall(r"\b((?:19|20)?\d)0s\b", question[:4000])
         self.periods = [(int(lo), int(hi)) for lo, hi in re.findall(
@@ -276,7 +277,7 @@ class Discovery:
         self._labels(title)
 
     def _labels(self, text):
-        for match in _LABEL.finditer(text):
+        for match in _LABEL.finditer(text.replace("\n", "|")):
             label = match.group()
             if _anchors(label) - self.terms:
                 if len(self.labels) >= 40 and _candidate(label) not in self.labels:
@@ -284,13 +285,13 @@ class Discovery:
                 self.labels.setdefault(_candidate(label), label[:80])
 
     def _page_options(self, url, data):
-        # The best 300-character passage can omit both the page subject and
+        # Even multiple excerpts can omit both the page subject and
         # entire tables. Keep these as unverified leads, never as clue proof.
         text = data.get("content")
         if not isinstance(text, str):
             return
         text = text[:20000].strip()
-        heading = text.partition("\n")[0].strip(" #")
+        heading = page_heading(text) if not data.get("offset") else ""
         if not 3 <= len(heading) <= 80 or not heading[0].isupper() or "|" in heading:
             return
         overlap = self.terms & _anchors(text)
@@ -313,6 +314,27 @@ class Discovery:
     def page_options(self):
         return [option for _, option in sorted(self.options.values(), key=lambda p: -p[0])]
 
+    def select_source(self, data):
+        return _source(data, self.terms, self.terms, tuple(self.unresolved().values()), self.decades)
+
+    def _remember_passages(self, item):
+        _, old = self.pages.get(item.url, (set(), {}))
+        snippets = {}
+        parts = []
+        for passage in item.passages():
+            matched = self.matches(passage)
+            if matched:
+                self._labels(passage)
+            snippets[_candidate(passage)] = matched
+            parts.extend((part, f" {_candidate(part)} ") for part in re.split(r"[.!?;|\n]+", passage)
+                         if relations.kinds(part))
+        snippets.update(old)
+        snippets = dict(list(snippets.items())[:6])
+        self._remember(self.pages, item.url, (set().union(*snippets.values()), snippets), 40)
+        if item.url not in self.passages and len(self.passages) >= 40:
+            self.passages.pop(next(iter(self.passages)))
+        self.passages[item.url] = list(dict.fromkeys(parts + self.passages.get(item.url, [])))[:32]
+
     def _observe_one(self, name, data):
         if name == "web.search" and isinstance(data, list):
             for hit in data[:10]:
@@ -320,18 +342,10 @@ class Discovery:
                     continue
                 self._index(hit)
         elif name in {"web.fetch", "web.request"} and isinstance(data, dict):
-            item = _source(data, self.terms, self.terms)
+            item = self.select_source(data)
             if item:
                 self._page_options(item.url, data)
-                keys = self.matches(item.excerpt)
-                if keys:
-                    self._labels(item.excerpt)
-                self._remember(self.pages, item.url, (keys, _candidate(item.excerpt)), 40)
-                if item.url not in self.passages and len(self.passages) >= 40:
-                    self.passages.pop(next(iter(self.passages)))
-                self.passages[item.url] = [
-                    (part, f" {_candidate(part)} ") for part in re.split(r"[.!?;|\n]+", item.excerpt)
-                    if relations.kinds(part)]
+                self._remember_passages(item)
         elif name in _DELEGATES and isinstance(data, dict):
             self.batches += 1
             children = data.get("children")
@@ -477,17 +491,18 @@ class Discovery:
         origins = {}
         passages = set()
         comparisons = {}
-        for url, (keys, text) in self.pages.items():
-            if not keys or f" {candidate} " not in f" {text} " or text in passages:
-                continue
-            passages.add(text)
+        for url, (_, snippets) in self.pages.items():
             host = _host(url)
-            for i in sorted(keys):
-                clue = i + 1
-                links.setdefault(clue, url[:180])
-                origins.setdefault(clue, host)
-                if host != origins[clue]:
-                    comparisons.setdefault(clue, url[:180])
+            for text, keys in snippets.items():
+                if not keys or f" {candidate} " not in f" {text} " or text in passages:
+                    continue
+                passages.add(text)
+                for i in sorted(keys):
+                    clue = i + 1
+                    links.setdefault(clue, url[:180])
+                    origins.setdefault(clue, host)
+                    if host != origins[clue]:
+                        comparisons.setdefault(clue, url[:180])
         return links, comparisons
 
     def _relationships(self, candidate, links):

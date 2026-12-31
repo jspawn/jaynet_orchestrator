@@ -12,6 +12,7 @@ from tools.web import source_checks
 from tools.web.direct_search import Relevance
 from tools.web.quality import query_echo
 
+from . import research_passages
 from .research_board import current_board
 
 _TERMS = re.compile(r"[^\W\d_]{4,}")
@@ -80,6 +81,19 @@ class Source:
     excerpt: str
     score: int
     reads: int = 1
+    additional: tuple[str, ...] = ()
+    heading: str = ""
+
+    def passages(self):
+        return (self.excerpt, *self.additional)
+
+    def record(self):
+        result = {"url": self.url[:200], "excerpt": self.excerpt, "reads": self.reads}
+        if self.heading:
+            result["heading"] = self.heading
+        if self.additional:
+            result["additional_passages"] = self.additional
+        return result
 
 
 def _conflict(a, b, focus):
@@ -90,7 +104,7 @@ def _conflict(a, b, focus):
             and len(common) >= 2 and len(common & focus) >= min(2, len(focus)))
 
 
-def _source(data, terms, focus):
+def _source(data, terms, focus, gaps=(), decades=()):
     url = str(data.get("url") or "").split("#", 1)[0]
     try:
         parsed = urlsplit(url)
@@ -106,16 +120,13 @@ def _source(data, terms, focus):
         text = json.dumps(data["json"], ensure_ascii=False, default=str)
     if not isinstance(text, str) or not text.strip() or data.get("thin"):
         return None
-    text = " ".join(re.sub("<[^<>]{1,500}>", " ", text[:20000]).split())
-    # Overlapping passages keep adjacent dates and job titles together.
-    def rank(part):
-        words = _terms(part)
-        # Prefer dated passages about the actual question over introductory text.
-        return 8 * len(focus & words) + min(5, len(terms & words)) + 13 * int(bool(_YEARS.search(part)))
-    excerpt = max((text[i:i + 300] for i in range(0, len(text), 100)), key=rank, default="")
-    if not excerpt:
+    text = research_passages.clean(text, decades)
+    selected = research_passages.select(text, terms, focus, gaps)
+    if not selected:
         return None
-    return Source(url[:512], excerpt, rank(excerpt))
+    score, excerpt = selected[0]
+    title = research_passages.heading(text) if len(text) > 400 and not data.get("offset") else ""
+    return Source(url[:512], excerpt, score, additional=tuple(p for _, p in selected[1:]), heading=title)
 
 
 class ResearchProgress:
@@ -139,15 +150,21 @@ class ResearchProgress:
         self.resets = 0
 
     def record(self, item):
-        words = _terms(item.excerpt)
-        facts = (words - self.terms) | set(_YEARS.findall(item.excerpt))
-        if len(words & self.terms) < 2 or not facts or len(self.pages) >= 64:
-            return
-        if len(item.url) >= 512:
+        if len(self.pages) >= 64 or len(item.url) >= 512:
             return
         url = urlsplit(item.url)
         key = (url.netloc.lower(), url.path.rstrip("/"), url.query)
-        if key in self.pages or any(len(facts & old) >= .85 * len(facts) for old in self.passages):
+        if key in self.pages:
+            return
+        for passage in item.passages():
+            self._record_passage(item.url, key, passage)
+
+    def _record_passage(self, url, key, passage):
+        words = _terms(passage)
+        facts = (words - self.terms) | set(_YEARS.findall(passage))
+        if len(words & self.terms) < 2 or not facts:
+            return
+        if any(len(facts & old) >= .85 * len(facts) for old in self.passages):
             return
         self.pages.add(key)
         self.passages.append(facts)
@@ -157,9 +174,9 @@ class ResearchProgress:
             return
         self.covered.update(new)
         self.advanced = True
-        if len(self.anchors) < 3:
-            self.anchors[item.url] = {"url": item.url[:200], "excerpt": item.excerpt,
-                                      "matching_terms": sorted(set.union(*(matches[i] for i in new)))[:6]}
+        if len(self.anchors) < 3 and url not in self.anchors:
+            self.anchors[url] = {"url": url[:200], "excerpt": passage,
+                                 "matching_terms": sorted(set.union(*(matches[i] for i in new)))[:6]}
 
     def matches(self, words):
         # Require at least two terms together and half of the clause.
@@ -493,6 +510,7 @@ class ResearchNotes:
         self.terms = _terms(prompt)
         questions = re.findall(r"[^.!?\n]+[?]", prompt)
         self.focus = _terms(questions[-1]) if questions else set()
+        self.decades = re.findall(r"\b((?:19|20)?\d)0s\b", prompt)
         self.review = CandidateReview(self.terms)
         self.progress = ResearchProgress(prompt)
         self.pivots = 0
@@ -797,7 +815,9 @@ class ResearchNotes:
             if isinstance(result.result, dict):
                 if plan["name"] == "web.fetch" and result.result.get("content") and len(self.read_urls) < 64:
                     self.read_urls.add(str(result.result.get("url", "")))
-                item = _source(result.result, self.terms, self.focus)
+                gaps = self.progress.map_gaps
+                item = _source(result.result, self.terms, self.focus,
+                               tuple(gaps.values()) if gaps is not None else self.progress.clues, self.decades)
                 if item:
                     data = result.result
                     text = data.get("content") or data.get("body") or item.excerpt
@@ -997,9 +1017,13 @@ class ResearchNotes:
         previous = self.sources.get(item.url)
         if previous:
             previous.reads += 1
-            if previous.score >= item.score:
+            best, other = (previous, item) if previous.score >= item.score else (item, previous)
+            best.reads = previous.reads
+            best.heading = previous.heading or item.heading
+            parts = (best.excerpt, other.excerpt, *best.additional, *other.additional)
+            best.additional = tuple(dict.fromkeys(parts))[1:4]
+            if best is previous:
                 return
-            item.reads = previous.reads
         self.sources[item.url] = item
         self.dry_searches = 0
         self.fresh = self.fresh or not self.tool_first or item.score > 0
@@ -1010,12 +1034,11 @@ class ResearchNotes:
     def snapshot(self):
         ranked = sorted(self.sources.values(), key=lambda s: -s.score)
         pairs = [(a, b) for i, a in enumerate(ranked) for b in ranked[i + 1:]
-                 if _conflict(a.excerpt, b.excerpt, self.focus)]
+                 if any(_conflict(x, y, self.focus) for x in a.passages() for y in b.passages())]
         selected = list(dict.fromkeys([s.url for pair in pairs[:2] for s in pair]
                                       + [s.url for s in ranked]))[:6]
         return {**({"shared_untrusted": self.shared} if self.shared else {}),
-                "sources": [{"url": u[:200], "excerpt": self.sources[u].excerpt,
-                             "reads": self.sources[u].reads} for u in selected],
+                "sources": [self.sources[u].record() for u in selected],
                 "possible_date_conflicts": [[selected.index(a.url) + 1, selected.index(b.url) + 1]
                                             for a, b in pairs[:2]],
                 "prior_candidate_sources": [row for url, row in self.progress.anchors.items()

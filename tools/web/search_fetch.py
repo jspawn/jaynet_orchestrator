@@ -33,7 +33,7 @@ import httpx
 
 from runtime import eval_integrity, eval_privacy
 from runtime.tool_base import Tool, ToolContext, ToolResult
-from tools.web import direct_search, search_rank, search_services, source_checks
+from tools.web import direct_search, research_sections, search_rank, search_services, source_checks
 from tools.web.quality import query_echo, retrieval_error, search_page_error
 
 try:
@@ -322,7 +322,7 @@ def _tavily_key() -> str | None:
 _PRE_BLOCK_RE = re.compile(r"<pre\b[^>]*>(.*?)</pre>", re.DOTALL | re.IGNORECASE)
 
 
-def html_to_text(body: str) -> str:
+def html_to_text(body: str, *, structure=False) -> str:
     """Strip <script>/<style> and tags from HTML, returning collapsed plain text
     while preserving newlines and leading indentation inside <pre> blocks.
     Shared by web.fetch (direct GET) and web.render (post-JS DOM)."""
@@ -339,9 +339,16 @@ def html_to_text(body: str) -> str:
         return f" \x00PRE{len(saved) - 1}\x00 "
 
     body = _PRE_BLOCK_RE.sub(_stash_pre, body)
+    if structure:
+        body = re.sub(r"(?i)</(?:title|p|h[1-6]|tr|li|div)>|<br\s*/?>", "\n", body)
+        body = re.sub(r"(?i)<tr\b[^>]*>", "\n| ", body)
+        body = re.sub(r"(?i)</t[dh]>", " | ", body)
     text = re.sub(r"<[^>]+>", " ", body)
     text = html_lib.unescape(text)
-    text = re.sub(r"\s+", " ", text).strip()
+    if structure:
+        text = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+    else:
+        text = re.sub(r"\s+", " ", text).strip()
     for idx, block in enumerate(saved):
         text = text.replace(f"\x00PRE{idx}\x00", f"\n{block}\n")
     return text.strip()
@@ -827,7 +834,7 @@ class WebSearch(Tool):
         return _parse_ddg_html(html, n)
 
 
-async def _pdf_result(url, body, cap, offset):
+async def _pdf_result(url, body, cap, offset, ctx=None):
     from . import pdf_text
     try:
         text, clipped = await asyncio.to_thread(pdf_text.extract, body)
@@ -844,6 +851,7 @@ async def _pdf_result(url, body, cap, offset):
               "truncated": more or clipped, "original_length": len(text)}
     if hint or clipped:
         result["hint"] = hint or "PDF extraction limit reached. Later pages may be missing."
+    research_sections.remember(ctx, text, result, clipped)
     return ToolResult("ok", result)
 
 
@@ -917,7 +925,9 @@ class WebFetch(Tool):
 
         cfg = ctx.config.get("tools", {}).get("web", {})
         timeout = cfg.get("fetch_timeout_s", 15)
-        cap = min(max_chars, cfg.get("max_content_chars", 50000))
+        cap = max(1, min(max_chars, cfg.get("max_content_chars", 50000)))
+        if cached := research_sections.recall(ctx, url, offset, cap):
+            return cached
 
         try:
             html = await self._fetch_direct(url, timeout)
@@ -946,7 +956,7 @@ class WebFetch(Tool):
                               error=f"fetch failed: {type(e).__name__}: {e}")
 
         if isinstance(html, bytes):
-            return await _pdf_result(url, html, cap, offset)
+            return await _pdf_result(url, html, cap, offset, ctx)
         # Check raw markup too: extraction can erase the only challenge marker.
         from runtime.eval_privacy import active_research, current
         if active_research() and (reason := retrieval_error(url, {"body": html})):
@@ -961,7 +971,11 @@ class WebFetch(Tool):
             text = await asyncio.to_thread(extract_main_text, html)
         via = "trafilatura" if text else "direct"
         if not text:
-            text = html_to_text(html)
+            text = html_to_text(html, structure=bool(active_research()))
+        elif active_research():
+            title = re.search(r"(?is)<title\b[^>]*>([^<]{1,160})</title>", html[:32768])
+            if title and (label := html_lib.unescape(title[1]).strip()) and not text.startswith(label):
+                text = label + "\n" + text
         chunk, truncated, page_hint = _page(text, cap, offset)
         result = {"url": url, "content": chunk,
                   "truncated": truncated, "original_length": len(text),
@@ -982,6 +996,7 @@ class WebFetch(Tool):
                                        # diminishing-returns guard counts these
         if result.get("thin") and current():
             result["hint"] = "Thin page. " + _ALTERNATE_HINT
+        research_sections.remember(ctx, text, result)
         return ToolResult(status="ok", result=result)
 
     async def _fetch_direct(self, url: str, timeout: int) -> str | bytes:

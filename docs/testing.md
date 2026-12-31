@@ -256,9 +256,15 @@ hits remain available.
 Research evals reject anonymous reads that return HTTP errors, recognizable
 challenge pages, empty search results, recognizable empty application
 shells or HTML in place of a requested PDF. Short factual pages remain
-readable. Each run retains up to twelve
-public article excerpts outside transcript compaction and presents up to
-six as untrusted tool data. Repeated URLs count as one source. Overlapping
+readable. Each run retains up to twelve public sources outside transcript
+compaction and presents up to six as untrusted tool data. For each page,
+the selector ranks overlapping windows from the first 20,000 characters
+of the returned text. It favors unresolved clues, new terms, dates, table
+rows and relevant roles such as designer or author. It keeps up to three
+passages of at most 500 characters each and can add a fourth for a missing
+action. Headings and line breaks help distinguish subjects and credits.
+The discovery map checks candidate mentions within each passage separately.
+Repeated URLs count as one source. Overlapping
 subjects with different dates prompt review. These checks are heuristic.
 Worker assignments rotate between an alternative candidate, an attempt to
 disprove the leading candidate and a search starting from the requested fact.
@@ -736,6 +742,21 @@ For a local evidence replay, prepare a JSON array. Give each entry an
 `id`, `question`, `answers` (accepted names) and `pages` (objects with
 `url` and plain-text `content`). Use approved public article captures
 and record any truncation. Keep the fixture outside the repository.
+Before a live BrowseComp batch, run the offline coverage regression from
+dev. The focused tests include synthetic examples. The second command
+checks a saved fixture without contacting a model or search provider.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_bench_evidence.py tests/test_public_research_flow.py
+.venv/bin/python -m scripts.bench_evidence fixture.json --check-coverage
+```
+
+Use fixtures where the accepted names appear in the source material.
+The coverage check exits nonzero and lists case and mode pairs where
+an accepted name is missing. It checks evidence values individually,
+excluding the question clues and source URL metadata. Names used to
+score the replay never enter the selector or model prompt.
+
 Run the following from dev with an idle Saber server, using its exact served ID.
 
 ```sh
@@ -751,7 +772,12 @@ The optional comparison asks the model to weigh two candidates before
 answering. The score is a normalized exact name match. Presence measures
 whether the name occurs in the supplied evidence, not whether the facts
 verify it. Check missing evidence, abstentions and incomplete turns
-separately. These replays are diagnostic and never enter the eval store.
+separately. Use `--require-exact` to fail on any incorrect model output
+when testing a fixture with a perfect baseline. For other fixtures compare
+the JSON rows by case, mode and instruction against a saved run. Keep
+the same source snapshots across versions. A hand-selected source set
+tests evidence use and cannot measure live search quality. These replays
+are diagnostic and never enter the eval store.
 
 Automatic page reads normally require an aligned hit. For longer queries the title
 and snippet must cover at least 60 percent of terms, include any required
@@ -766,5 +792,14 @@ ineligible. Look for `partial_lead` in read telemetry.
 
 Public research reuses up to 16 successful, non-thin static web.fetch
 results within a run. URL fragments and timeout changes reuse the same
-page. Different offsets, lengths, query strings and JavaScript requests
-remain separate. Reuse earns no new page credit.
+page. Identical reads earn no new page credit.
+
+For truncated HTML and PDF reads in a confined public research request,
+the run can also retain up to eight extracted texts of at most 160,000
+characters each. A response can list up to eight later section headings
+and their offsets. Pass the same URL and a positive `offset` to `web.fetch`
+to read a different slice. A cache hit records `cached_section` in routing.
+New slices can supply additional evidence from the same source. Different
+requests, work roots, query strings and JavaScript reads do not share
+these texts. Private or blocked contexts cannot use this cache. If an
+article is too large or evicted, ordinary fetching still applies.
