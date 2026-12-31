@@ -624,6 +624,8 @@ class WebSearch(Tool):
                 or "wikipedia" not in providers):
             return rows
         shorter = direct_search.Relevance(query).narrower(rows)
+        if shorter and not rows and eval_privacy.current():
+            shorter = direct_search.compact_miss(query) or shorter
         if not shorter:
             return rows
         # Use only the original free reference providers. The combined pool
@@ -754,6 +756,9 @@ class WebSearch(Tool):
         # SearXNG/DDG even when plain-keyword queries succeed (seen live on
         # gaia-7d4a7d1d / gaia-cabe07ed). Retry once relaxed before failing.
         relaxed = _relax_search_query(query)
+        if (relaxed and cfg.get("research_relevance") and cfg.get("_source") == "auto"
+                and eval_privacy.current() and not ctx.private_taint):
+            relaxed = direct_search.compact_miss(query) or relaxed
         if relaxed and asyncio.get_running_loop().time() < cfg["_budget"].deadline:
             res2, errors2 = await self._try_backends(relaxed, n, {**cfg, "_relaxed": True}, endpoint, ctx)
             if res2:

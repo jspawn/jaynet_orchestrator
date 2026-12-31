@@ -5,6 +5,16 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.1 — 2026-12-31
+
+- **Public research.** The parent keeps thinking off during discovery.
+  A single bounded review becomes available after two distinct pages
+  contribute relevant evidence. If that review hits the first completion
+  cutoff, research continues with thinking off under the existing limits.
+- **Search retries.** After an empty lookup, eligible public searches can
+  retry a shorter phrase from the original query, favoring names and roles.
+  The retry shares the original deadline.
+
 ## 1.87.0 — 2026-12-31
 
 - **Strength strategy tracking & routing.** `runtime/strategies.py` now

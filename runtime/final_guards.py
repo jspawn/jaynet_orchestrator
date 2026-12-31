@@ -177,6 +177,14 @@ def _needs_tool_action(gctx: GuardContext, rs: RunState) -> bool:
     return False
 
 
+def _public_review_cutoff(rs):
+    """A planned review limit does not imply that the tool budget is exhausted."""
+    context = rs.research_telemetry.get("research_context", {})
+    return (context.get("bounded_thinking") and context.get("evidence_pages", 0) >= 2
+            and not rs.research_worker and not rs.private_taint and not rs.stall_hard_stop
+            and rs.recovery_calls_left is None)
+
+
 class CompletionCapGuard(FinalAnswerGuard):
     """A generation cut at the completion cap DURING REASONING comes back
     finish_reason 'length' with no content at all (thinking ate the whole
@@ -207,7 +215,15 @@ class CompletionCapGuard(FinalAnswerGuard):
         # even though the worker still has useful tool work and budget left.
         if switchable and rs.think_off_run and not rs.wrap_up and rs.tools_schema:
             from .eval_privacy import active_research
-            if active_research():
+            policy = active_research()
+            if policy and policy.public and not repeated and _public_review_cutoff(rs):
+                return Nudge("model_turn_capped",
+                             {"model": model, "think_off": True, "think_off_run": True,
+                              "completion_tokens": (self.gctx.turn.get("usage") or {}).get("completion_tokens")},
+                             "Evidence review reached its limit. Continue without thinking. "
+                             "Check the missing relationship with a short lookup or answer from the sources.",
+                             think_off=True, think_off_run=True)
+            if policy:
                 return Nudge("model_turn_capped",
                              {"model": model, "think_off": True, "think_off_run": True,
                               "recovery_tool_limit": _RECOVERY_CALLS,

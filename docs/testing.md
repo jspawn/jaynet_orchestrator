@@ -468,9 +468,14 @@ first report ends the run immediately. Check `research_context` in the
 trace for `iteration_limit`, `dry_searches` and the first `report_turn`.
 
 The public research brain starts with thinking disabled when it has a
-page reader. A new article with question terms or dates permits one
-reasoning pass, capped at 2,048 tokens or the lower configured limit.
-A search snippet alone cannot trigger this pass. The prompt retains up
+page reader. Discovery stays thinking-off. One review is available during
+expansion or verification when a fresh read brings the evidence count
+to at least two distinct pages. Each must match two question terms and
+add some new information. Pages may share a host. Search snippets, thin
+pages, repeat reads and mirrored passages do not qualify. The review uses
+at most 2,048 tokens or the lower configured limit. If the review hits the
+first completion cutoff, the parent resumes normal research with thinking
+off and the existing budget, privacy and stall controls. The prompt retains up
 to four unread links with matching terms and dates as untrusted tool data.
 An early abstention can prompt a single source check within the existing
 review budget. Sources disappear from the shortlist after an attempted read.
@@ -533,7 +538,8 @@ to require a usable value for at least one requested field. Without a
 recognizable schema the check looks for any populated value. This check
 cannot verify the factual accuracy of a value.
 
-After two reasoning cutoffs, fresh evidence can trigger one additional
+For research outside the verified public parent path, after two
+reasoning cutoffs fresh evidence can trigger one additional
 reasoning turn capped at 2,048 completion tokens or the lower configured cap.
 If that turn also reaches its cap, reasoning stays off. The agent may
 answer immediately or make up to five direct tool attempts to verify the
@@ -653,7 +659,11 @@ clues when it has no matching unread source or the search stalls. After a
 miss it favors untouched clues, then underused three- or two-term phrases
 from the original question. It skips previously attempted keyword sets. In automatic research search, an empty
 plain reference lookup can retry once with a three-term phrase from the
-original query. The original relevance and integrity checks still apply.
+original query. In public research, long misses favor a name and role.
+An existing relaxed retry for a quoted or Boolean query can also use a
+three-term clue. Explicit source selections, site filters and exclusions
+do not use this extra shortening. The retry shares the original deadline
+and source screening.
 In eligible public runs a new unread lead covering a gap, matching at
 least three terms and scoring at least 0.7 can trigger an immediate read
 within the existing two-read allowance. The map pairs candidate mentions

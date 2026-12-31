@@ -64,8 +64,7 @@ async def test_no_ledger_bounce_in_real_public_loop(monkeypatch, public):
     out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), think=True)
     assert out["status"] == "ok", out
     assert out["answer"].endswith("FINAL ANSWER: Ada")
-    assert len(calls) == 2 and not calls[0][0] and calls[1][0]
-    assert calls[1][1]["max_tokens"] <= 2048
+    assert [think for think, _ in calls] == [False, False]
     assert not out["open_must"]
 
 
@@ -120,7 +119,6 @@ def test_shortlist_and_actual_request_counts(public):
     assert "private-looking" not in str(messages)
     notes.observe([{"name": "web.fetch", "args": {"url": URL}, "result": ToolResult(
         "ok", {"url": URL, "content": "Museum established in 1920"})}])
-    assert notes.prepare(rs, messages, True, {})[1]
     assert not notes.prepare(rs, messages, True, {})[1]
     assert len(notes.unread.pending) == 1
     assert notes.retry(rs, "FINAL ANSWER: UNCERTAIN")
@@ -937,3 +935,67 @@ def test_auto_read_prefers_subject_over_related_work(public):
     assert notes.read_reason == "strong_unread"
     assert notes.auto_read(rs, rs.tools_schema) == URL
     assert notes.read_count == 0
+
+
+@pytest.mark.asyncio
+async def test_first_public_review_cap_keeps_ordinary_research(monkeypatch, public):
+    page = search_fetch.WebFetch()
+    urls = [URL, "https://art.example/records", "https://library.example/profile"]
+    texts = ["Artist Ada founded the museum in 1920.", "Museum archives list artist Ada as founder.",
+             "The artist served as museum curator."]
+    monkeypatch.setattr(page, "execute", AsyncMock(side_effect=[
+        ToolResult("ok", {"url": url, "content": text}) for url, text in zip(urls, texts)]))
+    rt, _ = _runtime(_Registry([], real={"web.fetch": page}), [])
+    calls = []
+
+    async def model(messages, tools_schema, model=None, think=True, sampling=None):
+        calls.append((think, sampling, bool(tools_schema)))
+        if len(calls) == 3:
+            return {"message": _final(""), "finish_reason": "length", "usage": {"completion_tokens": 2048}}
+        if len(calls) == 5:
+            return {"message": _final("FINAL ANSWER: Ada"), "usage": {}}
+        url = urls[page.execute.await_count]
+        return {"message": _tc("web.fetch", json.dumps({"url": url})), "usage": {}}
+
+    rt._model_turn = model
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), think=True)
+    assert out["status"] == "ok" and out["answer"].endswith("Ada")
+    assert [c[0] for c in calls] == [False, False, True, False, False]
+    assert calls[2][1]["max_tokens"] == 2048
+    assert calls[3][1]["max_tokens"] == 1024 and calls[3][2]
+    limits = eval_integrity.ACTIVE.get().limits
+    assert limits["completion_cutoff"] == [3]
+    assert "direct_tool_recovery_started" not in limits
+
+
+def test_review_requires_distinct_relevant_pages(public):
+    notes, rs = _session(0)
+    for url, text in [(URL, "Ada founded the museum."), (URL, "Museum founded by Beth."),
+                      (URL + "/mirror", "Ada founded the museum."), (URL + "/other", "A local weather report.")]:
+        notes.observe([_page(url, text)])
+        assert not notes.prepare(rs, [], True, {})[1]
+    notes.observe([_page(URL + "/record", "The artist founded a gallery in 1901.")])
+    _, review, sampling = notes.prepare(rs, [], True, {"max_tokens": 750})
+    assert review and sampling["max_tokens"] == 750
+    assert not notes.prepare(rs, [], True, {})[1]
+
+
+@pytest.mark.asyncio
+async def test_public_miss_retries_short_clue_under_same_budget(monkeypatch, public):
+    ctx = ToolContext("_eval", {"tools": {"web": {"research_relevance": True}}}, None)
+    search = search_fetch.WebSearch()
+    lookup = AsyncMock(return_value=(None, ["direct: no relevant results"]))
+    monkeypatch.setattr(search, "_try_backends", lookup)
+    query = 'artist worked "Blue River" graduate sculpture history exhibition'
+    await search.execute({"query": query}, ctx)
+    original, retry = lookup.await_args_list
+    assert original.args[0] == query and retry.args[0] == "worked Blue River"
+    assert original.args[2]["_budget"] is retry.args[2]["_budget"]
+    assert retry.args[2]["_relaxed"]
+
+
+@pytest.mark.parametrize("query", ["site:example.com artist worked Blue River summer records",
+                                   "artist worked Blue River -summer records festival",
+                                   "artist worked Blue River"])
+def test_compact_miss_preserves_scope(query):
+    assert search_fetch.direct_search.compact_miss(query) is None

@@ -219,3 +219,28 @@ class Relevance:
         if sum(key in self.words for key in best) < 2:
             return None
         return " ".join(self.tokens[key] for key in best)
+
+
+def compact_miss(query):
+    """Pick one short, ordered clue for a public no-hit retry without new terms."""
+    if re.search(r'[:()|+*]|(?:^|\s)-|\bNOT\b', query):
+        return None
+    plain = re.sub(r'["“”]|\b(?:OR|AND)\b', ' ', query)
+    relevance = Relevance(plain)
+    if not 6 <= len(relevance.terms) <= 32:
+        return None
+    # Keep names intact, including short initials. Prefer a name paired with
+    # a role over an arbitrary sequence of places or speculative dates.
+    tokens = [w for w in plain.split() if len(w) >= 2 and w.casefold() not in QUERY_NOISE
+              and any(c.isalpha() for c in w)]
+    if len(tokens) < 4:
+        return None
+
+    def score(window):
+        names = sum(w[0].isupper() for w in window)
+        actions = bool(relations.kinds(" ".join(window)))
+        return (names > 0 and actions, min(names, 2), actions, sum(len(w) >= 6 for w in window))
+
+    windows = [tokens[i:i + 3] for i in range(len(tokens) - 2)]
+    best = max(windows, key=score)
+    return " ".join(best) if len(set(best)) >= 2 else None

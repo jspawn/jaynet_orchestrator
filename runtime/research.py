@@ -568,6 +568,7 @@ class ResearchNotes:
         self.evidence = WorkerEvidence()
         self.comparison_sent = False
         self.recovered = False
+        self.new_evidence = False
         self.fresh = False
 
         self.worker = False
@@ -592,7 +593,7 @@ class ResearchNotes:
             self.case_board = board
             self.reader = board.join() if depth else 0
         if self.worker or self.tool_first:
-            # prepare() permits one bounded reasoning turn after a fresh article.
+            # prepare() gates a single bounded evidence review.
             rs.think_off_run = True
 
     def issue(self, answer, *, retry=False):
@@ -734,9 +735,11 @@ class ResearchNotes:
         self.read_due = False
         before = self.report_count
         reads = self.read_count
+        pages = len(self.progress.pages)
         if self.swarm:
             self._search_progress(plans)
         self._collect(plans)
+        self.new_evidence = len(self.progress.pages) > pages
         self._track_searches(plans, recovery_calls_left, self.read_count > reads)
         return self._guidance(plans, before, recovery_calls_left)
 
@@ -1062,11 +1065,20 @@ class ResearchNotes:
                 "unverified_worker_leads": self.leads, "failed_hosts": self.failed_hosts,
                 "unverified_worker_claims": self.evidence.comparison()}
 
+    def _review_ready(self, rs):
+        if not self.tool_first:
+            return self.fresh
+        planner = rs.discovery
+        return (self.new_evidence and len(self.progress.pages) >= 2
+                and not rs.private_taint and not rs.stall_hard_stop and not self.read_due
+                and rs.recovery_calls_left is None and not self.cutoff_pending
+                and (not planner or planner.disabled or planner.stage in (1, 2)))
+
     def prepare(self, rs, messages, think, sampling):
         """One limited reconsideration after a tool-only recovery turn produced evidence."""
         recover = (think and rs.think_off_run and not rs.think_off_next and not self.recovered
-                   and self.fresh and not rs.wrap_up)
-        self.fresh = False
+                   and not rs.wrap_up and self._review_ready(rs))
+        self.fresh = self.new_evidence = False
         if self.cutoff_pending or (self.answer_checked and rs.wrap_up):
             recover = False
             limit = (sampling or {}).get("max_tokens") or 1024
