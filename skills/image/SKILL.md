@@ -1,12 +1,12 @@
 ---
 name: image
-description: Get information out of an image — OCR text from a screenshot or scan, or describe what a picture shows. Load when an image is uploaded and you need the text in it or need to understand what it depicts.
+description: OCR text from screenshots/scans or describe uploaded images (auto-loaded on image attachment).
 ---
 # Reading images
 
 This skill is for understanding an EXISTING image. If the user wants an
-image CREATED (draw, paint, generate a picture), load the `imagegen` skill
-instead — it uses the local `image.generate` tool.
+image CREATED (draw, paint, generate a picture), use the local `image.generate`
+tool instead.
 
 ## 1. Pick the right vision strength — automatic routing, no user prompt needed
 

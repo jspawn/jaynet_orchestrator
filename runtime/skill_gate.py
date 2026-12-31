@@ -57,8 +57,8 @@ def initial_skill_choices(user_message: str, *, source_message: str = "",
     if long_document and "long-document" not in seen:
         choices.append(("long-document", "document_size"))
         seen.add("long-document")
-    if _DIAGNOSIS_RE.search(probe) and "diagnosing-bugs" not in seen:
-        choices.append(("diagnosing-bugs", "explicit_diagnosis"))
+    if _DIAGNOSIS_RE.search(probe) and "debug-and-fix" not in seen:
+        choices.append(("debug-and-fix", "explicit_diagnosis"))
     return choices
 
 

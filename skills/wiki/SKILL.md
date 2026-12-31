@@ -1,11 +1,6 @@
 ---
 name: wiki
-description: >
-  Maintain the user's persistent LLM wiki: a directory of interlinked markdown
-  pages (index.md + log.md + topic pages) that compiles knowledge once and
-  keeps it current, instead of re-deriving it per question. Load when the user
-  invokes /llmwiki or asks to view, add, update, remove, or organize
-  information in their wiki.
+description: Maintain the user's persistent LLM wiki (index.md, log.md, topic pages). Load for /llmwiki or wiki view/add/update/organize requests.
 ---
 
 # Wiki — a persistent, LLM-maintained knowledge base

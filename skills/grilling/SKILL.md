@@ -1,9 +1,6 @@
 ---
 name: grilling
-description: >
-  Relentless clarify-first interview: grill the user about a plan, design, or
-  request until every branch of the decision tree is resolved. Load when the
-  user wants to stress-test their thinking or says "grill me".
+description: Clarify-first interview grilling every branch of a plan or design until decisions are resolved. Load when asked to "grill me" or stress-test a plan.
 ---
 
 # Grilling — interview first, act after shared understanding

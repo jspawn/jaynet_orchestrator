@@ -559,21 +559,21 @@ class DiagnosticSkillGuard(PreTurnGuard):
         if (self.attempted or self.tctx.depth != 0 or rs.wrap_up
                 or not cfg.get("enabled", True) or not self.after
                 or rs.fail_count < self.after
-                or "diagnosing-bugs" in rs.loaded_skills):
+                or "debug-and-fix" in rs.loaded_skills):
             return None
         self.attempted = True
         from runtime.skill_gate import autoload_payload, render_autoload
         payload = autoload_payload(
-            self.tctx.runtime, "diagnosing-bugs", allowed=rs.allowed,
+            self.tctx.runtime, "debug-and-fix", allowed=rs.allowed,
             disabled_skills=getattr(self.tctx.ctx, "disabled_skills", ()),
             skill_additions=getattr(self.tctx.ctx, "skill_additions", {}))
         if payload is None:
             return None
-        rs.loaded_skills.add("diagnosing-bugs")
+        rs.loaded_skills.add("debug-and-fix")
         return PreTurnAction(
             message=render_autoload(payload, "repeated_failure"),
             events=[("skill_autoload", {
-                "skill": "diagnosing-bugs", "trigger": "repeated_failure"})])
+                "skill": "debug-and-fix", "trigger": "repeated_failure"})])
 
 
 class TaskStateGuard(PreTurnGuard):

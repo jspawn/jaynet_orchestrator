@@ -1,6 +1,6 @@
 ---
 name: pptx
-description: Extract slide text from, or CREATE, PowerPoint .pptx files. Load when a .pptx is uploaded/referenced and you need its text, or when the user asks to create/write/generate a slide deck or presentation.
+description: Read or create PowerPoint (.pptx) decks (auto-loaded on .pptx attachment).
 ---
 # Reading PowerPoint (.pptx) files
 

@@ -1,6 +1,6 @@
 ---
 name: fable-judge
-description: Adversarial verification of finished work — treats any completion report as unverified claims and re-checks them by direct observation. Load after substantive work, or when any agent or tool claims "done".
+description: Adversarial verification of finished work — extract claims, re-execute independently, hunt fraud patterns, emit VERIFIED/CAVEATS/REFUTED verdict.
 ---
 # The Fable Judge
 

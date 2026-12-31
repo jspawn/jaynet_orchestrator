@@ -1,12 +1,9 @@
 ---
 name: deep-research
 description: >
-  Run deep, iterative web research on a topic: plan sub-questions, crawl with
-  dedup into a temporary RAG collection, distil follow-up questions, optionally
-  fan out to sub-agents, rank by source quality, and produce a cited summary.
-  Load when the user asks to "research", "deep dive", "investigate thoroughly",
-  "find everything about", or wants a sourced report rather than a quick answer.
-  For a handful of sources and a quick synthesis, use web-research instead.
+  Exhaustive budgeted web research via research.* tools (plan, crawl with dedup
+  into temp RAG, rank, cite). Load for deep dives/full reports; use
+  web-research for quick lookups.
 ---
 # Deep research — plan, crawl, distil, rank, cite
 

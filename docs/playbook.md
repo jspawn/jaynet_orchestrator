@@ -155,16 +155,15 @@ so skills cost nothing until used.
 
 Skills come in four flavours:
 
-- **Workflow playbooks** — `coding`, `deep-research`, `tdd`,
-  `diagnosing-bugs`, `codebase-review`, `web-research`, `long-document`,
-  `project-charter` (interview a new project into existence). They
-  orchestrate existing tools into a discipline.
-- **Method playbooks** — the `fable-*` family (classify → define done →
-  evidence → act → verify → report), `grilling` (relentless clarification),
+- **Workflow playbooks** — `coding`, `coding-projects`, `code-review`,
+  `deep-research`, `tdd`, `long-document`, `project-charter` (interview a new
+  project into existence). They orchestrate existing tools into a discipline.
+- **Method playbooks** — `fable-judge` (adversarial independent verification of
+  claimed completion), `grilling` (relentless clarification),
   `writing-great-skills` (meta: how to write skills).
 - **Procedures** — the `shape:`-tagged family (`implement-from-spec`,
-  `debug-and-fix`, `research-and-verify`): distilled
-  frontier-model
+  `debug-and-fix`, `web-research` [`shape: research-and-verify`],
+  `coupled-systems`): distilled frontier-model
   *process* for a task shape, born from eval failure clusters. A confident
   keyword match auto-loads one at run start (small brains rarely
   `skill.load` on their own), and its frontmatter `checkpoints:` are
@@ -186,7 +185,7 @@ Skills come in four flavours:
   agent how to drive them. Server-resolved attachment extensions auto-load the
   matching driver with absolute helper paths. Oversized text auto-loads
   `long-document`; explicit diagnosis or a repeated failure streak loads
-  `diagnosing-bugs`. These deterministic gates emit `skill_autoload` and load
+  `debug-and-fix`. These deterministic gates emit `skill_autoload` and load
   instructions only — they never execute tools (`agent.skill_autoload`).
 
 ### 2.3 Chains — fixed pipelines
@@ -675,7 +674,7 @@ These pairings are designed as systems, and it shows:
 2. **The coding pipeline.** `architect` plans → `specialist.delegate` executes per
    unit in a worktree → repo-map + JAYNET.md orient every child → verify
    gate compares against a pre-run baseline → git tools merge or discard.
-   Skills `coding`/`coding-projects`/`tdd`/`diagnosing-bugs` sit on top and
+   Skills `coding`/`coding-projects`/`tdd`/`debug-and-fix` sit on top and
    pick the right lane by task size.
 3. **Knowledge surfaces with a treaty.** memory/kg/rag/wiki each have a
    stated jurisdiction; the wiki skill even polices the borders ("cite the

@@ -1,6 +1,6 @@
 ---
 name: selftest
-description: Run a self-test of the whole toolset — call every available tool once with the smallest safe input and report what works. Load when the user asks to test, check, verify, or smoke-test the tools/the orchestrator, or asks "do all the tools work".
+description: Smoke-test available tools once with minimal safe inputs and report results. Load via /selftest or when asked to test all tools.
 ---
 # Toolset self-test
 

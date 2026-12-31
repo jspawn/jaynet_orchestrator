@@ -1,12 +1,9 @@
 ---
 name: coding
 description: >
-  Write, build, fix, debug, refactor, test, or lint code — the tight inner loop:
-  navigate → change → verify → checkpoint, with heavy lifting delegated to the
-  specialist GPU (specialist.delegate) and complex builds planned first (architect /
-  coding-projects). Load for any coding task. Complements coding-projects
-  (multi-unit planning across runs) and codebase-review (understanding or
-  auditing a repo you don't know).
+  Inner coding loop (navigate → change → verify → checkpoint) with
+  specialist.delegate for heavy edits. Load for code edits; use coding-projects
+  for multi-run builds and code-review for audits.
 ---
 # Coding — delegate, then navigate, change, verify, checkpoint
 

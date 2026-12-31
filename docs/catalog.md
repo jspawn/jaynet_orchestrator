@@ -452,41 +452,35 @@ Know-how documents the brain loads on demand (built-ins below; the Studio adds c
 
 | Skill | Description |
 |---|---|
-| `archives` | Inspect, extract, or create .zip / .tar / .tar.gz/.tgz / .tar.bz2 / .tar.xz archives. Load when an archive is uploaded or referenced, or when asked to bundle/package files into an archive. |
-| `audio` | Transcribe audio files (voice notes, recordings, podcasts) to text with the local whisper server. Load when the user uploads or references an audio file and wants a transcript or its content. |
-| `codebase-review` | UNDERSTAND, review, or audit a repository you don't already know — orient, read only what matters (delegating big sub-areas), and report findings with file:line references. Load to explore/audit/under… |
-| `coding` | Write, build, fix, debug, refactor, test, or lint code — the tight inner loop: navigate → change → verify → checkpoint, with heavy lifting delegated to the specialist GPU (specialist.delegate) and com… |
-| `coding-projects` | Plan and drive a BUILD too big for one run — a multi-file or multi-step feature or project. Load when the work spans several units and needs sequencing across runs (plan → one unit per run → checkpoin… |
-| `coupled-systems` | Coordinate a task whose parts depend on each other — a migration, a cross-cutting refactor, a plan or schedule with shared resources, a multi-component design. Load when a locally correct change can s… |
-| `debug-and-fix` | Fix a reported bug, failing test, or broken build where success is the check going green again. Load when the request centers on something that FAILS — a test suite, a script, an error message. The pr… |
-| `deep-research` | Run deep, iterative web research on a topic: plan sub-questions, crawl with dedup into a temporary RAG collection, distil follow-up questions, optionally fan out to sub-agents, rank by source quality,… |
-| `diagnosing-bugs` | Diagnosis loop for hard bugs and performance regressions: build a tight pass/fail feedback loop first, then reproduce → minimise → hypothesise → instrument → fix with regression test. Load when the us… |
-| `diff-review` | Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes — Standards (repo conventions + a Fowler smell baseline) and Spec (does the diff match what was actually aske… |
-| `docx` | Read, extract from, or CREATE Microsoft Word (.docx) files. Load when a .docx is uploaded/referenced and you need its contents, or when the user asks to create/write/generate a Word document. |
-| `fable-judge` | Adversarial verification of finished work — treats any completion report as unverified claims and re-checks them by direct observation. Load after substantive work, or when any agent or tool claims "d… |
-| `fable-loop` | Orchestrated execution for complex tasks — parallel evidence subagents, a committed plan, surgical main-thread execution, adversarial verifiers, and an audited report. Load for tasks that fan out or r… |
-| `fable-method` | A structured problem-solving loop — classify the ask, define done, gather evidence, decide, act surgically, verify by observation, report outcome-first. Load for any multi-step task no task-specific s… |
-| `gpu-serve` | Launch or manage a model / embedding server on a specific GPU on this workstation (dual Radeon R9700, ROCm). Load when asked to serve a model, free VRAM, run an embedder/reranker, or put work on GPU 1… |
-| `grilling` | Relentless clarify-first interview: grill the user about a plan, design, or request until every branch of the decision tree is resolved. Load when the user wants to stress-test their thinking or says… |
-| `image` | Get information out of an image — OCR text from a screenshot or scan, or describe what a picture shows. Load when an image is uploaded and you need the text in it or need to understand what it depicts… |
-| `implement-from-spec` | Implement an algorithm, conversion, or attack from a given spec, paper, or task description where success is judged by concrete checks on delivered files (typical benchmark shape: "write /app/x that p… |
-| `infra` | Operate the local stack — serve and manage models, check service health, run allowlisted ops commands, launch jobs and evals, and convene model councils. Load for serving, ops, jobs, evals, or model c… |
-| `j-space` | Deliberate-workspace discipline for hard tasks: multi-step or chained reasoning, long-horizon agentic work, keeping a goal alive through long mechanical stretches, calibrated confidence, recovering fr… |
+| `archives` | Inspect, extract, or create .zip / .tar* archives (auto-loaded on archive attachment). |
+| `audio` | Transcribe audio files via local Whisper (auto-loaded on audio attachment). |
+| `code-review` | Understand/audit an unfamiliar repository OR review a branch/PR diff since a commit/tag along two separate axes (Standards + Spec) with file:line evidence. |
+| `coding` | Inner coding loop (navigate → change → verify → checkpoint) with specialist.delegate for heavy edits. Load for code edits; use coding-projects for multi-run builds and code-review for audits. |
+| `coding-projects` | Plan and drive a multi-unit build across runs (plan → one unit per run → checkpoint). Load for large features/projects; use coding for single-unit edits and code-review for audits. |
+| `coupled-systems` | Coordinate coupled tasks (migrations, cross-cutting refactors, shared state) where local edits break distant parts: constraints → dependency map → propagate → verify edges. |
+| `debug-and-fix` | Reproduce, diagnose, and fix bugs, failing tests, broken builds, or performance regressions — tight feedback loop, root cause, single fix, regression test. |
+| `deep-research` | Exhaustive budgeted web research via research.* tools (plan, crawl with dedup into temp RAG, rank, cite). Load for deep dives/full reports; use web-research for quick lookups. |
+| `docx` | Read or create Microsoft Word (.docx) documents (auto-loaded on .docx attachment). |
+| `fable-judge` | Adversarial verification of finished work — extract claims, re-execute independently, hunt fraud patterns, emit VERIFIED/CAVEATS/REFUTED verdict. |
+| `grilling` | Clarify-first interview grilling every branch of a plan or design until decisions are resolved. Load when asked to "grill me" or stress-test a plan. |
+| `image` | OCR text from screenshots/scans or describe uploaded images (auto-loaded on image attachment). |
+| `implement-from-spec` | Implement an algorithm, conversion, or deliverable from a spec/paper judged by concrete file or test checks: contract → smallest end-to-end version → iterate on real errors → verify. |
+| `infra` | Operate the local stack — check GPU VRAM, serve/swap models or RAG embedders, check service health, run allowlisted ops commands, jobs, evals, or model councils. |
+| `j-space` | Deliberate workspace discipline for hard multi-step reasoning, long-horizon work, calibrated confidence, or suspicious input. Load when asked to think deeper or harder. |
 | `long-document` | Summarise or analyse a document (or many files) too large to fit comfortably in context. Load when working with very long text. |
-| `mermaid` | Render and verify diagrams with mermaid-cli (mmdc) — flowcharts, architecture sketches, sequence diagrams. Load when the user asks for a diagram/chart/drawing, when documentation needs a visual, or wh… |
-| `pdf` | Read/OCR existing PDF files, or CREATE new PDFs. Load when a .pdf is uploaded/referenced and you need its contents, or when the user asks to create/write/generate a PDF. |
-| `plugin-authoring` | Build a JayNet plugin end to end: decide when a plugin (not a skill, chain or plain tool) is the right vehicle, scaffold manifest/tools/hooks/routes/ admin-UI, honor the trust and privacy rules, test… |
-| `pptx` | Extract slide text from, or CREATE, PowerPoint .pptx files. Load when a .pptx is uploaded/referenced and you need its text, or when the user asks to create/write/generate a slide deck or presentation. |
-| `project-charter` | Charter interview for a new project: ask one question at a time (with your recommended answer) and compile the answers into the project's LLM wiki as its first charter pages (overview, goals, constrai… |
-| `research-and-verify` | Find a specific fact, source, URL, version, or dataset where the answer must be RIGHT and is judged against ground truth (typical shape: "find the official X and write it to file Y"). Load when the ta… |
-| `selftest` | Run a self-test of the whole toolset — call every available tool once with the smallest safe input and report what works. Load when the user asks to test, check, verify, or smoke-test the tools/the or… |
-| `swarm` | Fan out independent batch, extraction, triage, summarization, or best-of-N subtasks in parallel across fast small-model swarm workers via `agent.fanout(strength="swarm")`. Load when a request splits i… |
-| `tdd` | Test-driven development — the red → green loop with tests worth keeping: behavior through public interfaces, pre-agreed seams, vertical slices. Load when building features or fixing bugs test-first, w… |
-| `toolsmith` | When you catch yourself repeating the SAME mechanical multi-step computation or procedure several times within a run, distil it once into a small, VERIFIED helper script in the workspace and reuse it… |
-| `web-research` | Answer a question from a HANDFUL of web sources with a quick, sourced synthesis — plan, gather, cross-check, cite. Load for open-ended or current-information questions that need a few sources or a com… |
-| `wiki` | Maintain the user's persistent LLM wiki: a directory of interlinked markdown pages (index.md + log.md + topic pages) that compiles knowledge once and keeps it current, instead of re-deriving it per qu… |
-| `writing-great-skills` | Reference for writing and editing skills well — the vocabulary and principles that make a skill predictable. Load when creating, reviewing, or pruning a skill, or when a skill misbehaves: won't fire,… |
-| `xlsx` | Read data from, or CREATE, Excel .xlsx spreadsheets. Load when an .xlsx is uploaded/referenced and you need its data, or when the user asks to create/write/generate a spreadsheet. |
+| `mermaid` | Render and verify Mermaid diagrams (flowcharts, sequence, architecture) with mmdc. Load when creating or checking a diagram. |
+| `pdf` | Read/OCR or create PDF files (auto-loaded on .pdf attachment). |
+| `plugin-authoring` | Create, debug, or package a JayNet .jayplugin (manifest, tools, hooks, routes, admin UI, trust/privacy rules). Load when building or troubleshooting a plugin. |
+| `pptx` | Read or create PowerPoint (.pptx) decks (auto-loaded on .pptx attachment). |
+| `project-charter` | Interview one question at a time and compile answers into a new project's wiki charter pages. Load for /charter or new-project chartering. |
+| `selftest` | Smoke-test available tools once with minimal safe inputs and report results. Load via /selftest or when asked to test all tools. |
+| `swarm` | Fan out 3+ independent items (files, URLs, sections, candidates) in parallel via `agent.fanout(strength="swarm")`, then verify and merge. |
+| `tdd` | Test-driven development (red → green vertical slices through public seams). Load when building or fixing test-first or when TDD is requested. |
+| `toolsmith` | Distil a repeated in-run rote task (parsing, transforming, checking) into a small verified workspace helper script instead of redoing it by hand. Not for tool failures or general coding. |
+| `web-research` | Multi-source web research and ground-truth lookup: plan facets, search broadly, verify every claim against two independent sources, and cite or deliver in the exact requested format. |
+| `wiki` | Maintain the user's persistent LLM wiki (index.md, log.md, topic pages). Load for /llmwiki or wiki view/add/update/organize requests. |
+| `writing-great-skills` | Principles for creating, reviewing, or pruning skills (triggers, structure, failure modes). Load via /wgs or when authoring/fixing a skill. |
+| `xlsx` | Read or create Excel (.xlsx) spreadsheets (auto-loaded on .xlsx attachment). |
 
 ## Chains
 

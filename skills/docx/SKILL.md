@@ -1,6 +1,6 @@
 ---
 name: docx
-description: Read, extract from, or CREATE Microsoft Word (.docx) files. Load when a .docx is uploaded/referenced and you need its contents, or when the user asks to create/write/generate a Word document.
+description: Read or create Microsoft Word (.docx) documents (auto-loaded on .docx attachment).
 ---
 # Reading Word (.docx) files
 

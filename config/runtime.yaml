@@ -572,9 +572,12 @@ agent:
       research-and-verify: ["find the official", "official codebase",
                             "official repo", "official implementation",
                             "look up the", "find the source"]
+      coupled-systems: ["cross-cutting refactor", "schema migration",
+                        "migration across", "shared state",
+                        "keep in sync", "coupled system"]
   # Deterministic skill gates: attachment extensions/MIME metadata load their
   # format skill; oversized text loads long-document; an explicit diagnosis
-  # request or a repeated failure streak loads diagnosing-bugs. Instructions
+  # request or a repeated failure streak loads debug-and-fix. Instructions
   # only — no tool is auto-executed. Each skill loads at most once per run.
   skill_autoload:
     enabled: true

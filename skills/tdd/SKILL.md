@@ -1,10 +1,6 @@
 ---
 name: tdd
-description: >
-  Test-driven development — the red → green loop with tests worth keeping:
-  behavior through public interfaces, pre-agreed seams, vertical slices.
-  Load when building features or fixing bugs test-first, when the user mentions
-  TDD or red-green-refactor, or when a change needs durable test coverage.
+description: Test-driven development (red → green vertical slices through public seams). Load when building or fixing test-first or when TDD is requested.
 ---
 
 # TDD — red → green, one vertical slice at a time

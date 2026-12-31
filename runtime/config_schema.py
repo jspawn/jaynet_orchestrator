@@ -278,6 +278,9 @@ class ProcedureSelectorConfig(_Section):
         "research-and-verify": ["find the official", "official codebase",
                                 "official repo", "official implementation",
                                 "look up the", "find the source"],
+        "coupled-systems": ["cross-cutting refactor", "schema migration",
+                            "migration across", "shared state",
+                            "keep in sync", "coupled system"],
     }
 
 

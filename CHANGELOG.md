@@ -5,6 +5,25 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.0 — 2026-12-31
+
+- **Strength strategy tracking & routing.** `runtime/strategies.py` now
+  counts `test.run`, `lint.run`, and non-write `code.run`/`code.execute`
+  after edits as verification (not only `code.check`), scans up to 2,000
+  chars for depth-0 intent inference, adopts the router's detected strength
+  when intent falls back to `allround`, and suppresses redundant opening
+  strategy nudges when an overlapping procedure is already auto-loaded.
+- **Skill consolidation (35 → 29) & catalog diet (−57% tokens).** Merged
+  overlapping skills: `diagnosing-bugs` → `debug-and-fix` (unified across
+  explicit diagnosis, procedure autoload, and repeated-failure guards),
+  `gpu-serve` → `infra`, `research-and-verify` → `web-research` (preserving
+  `shape: research-and-verify` and checkpoints), `codebase-review` +
+  `diff-review` → `code-review`, and collapsed `fable-method`/`fable-loop`
+  down to `fable-judge`. Wired `coupled-systems` into
+  `agent.procedure_selector.shapes`, tightened all remaining catalog
+  descriptions (`11,834 → 5,090` chars, ~1,686 tokens saved per prompt),
+  and regenerated `docs/catalog.md`.
+
 ## 1.86.13 — 2026-12-31
 
 - **Article selection.** Verified public research weighs the requested

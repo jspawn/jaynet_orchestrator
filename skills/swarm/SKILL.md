@@ -1,6 +1,6 @@
 ---
 name: swarm
-description: Fan out independent batch, extraction, triage, summarization, or best-of-N subtasks in parallel across fast small-model swarm workers via `agent.fanout(strength="swarm")`. Load when a request splits into 3+ independent items (files, URLs, sections, candidates) that benefit from parallel map-reduce while you verify and merge the results.
+description: Fan out 3+ independent items (files, URLs, sections, candidates) in parallel via `agent.fanout(strength="swarm")`, then verify and merge.
 ---
 # Parallel map-reduce with swarm workers
 

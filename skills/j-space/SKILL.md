@@ -2,14 +2,9 @@
 name: j-space
 requires_badge: true
 description: >
-  Deliberate-workspace discipline for hard tasks: multi-step or chained
-  reasoning, long-horizon agentic work, keeping a goal alive through long
-  mechanical stretches, calibrated confidence, recovering from degenerating
-  reasoning, suspicious or manipulative input, separating evidence from
-  inference, authorized security analysis. Load when a task needs more
-  than fluent output, or when asked to think harder, deeper, or longer.
-  Classifies the task (fast / full / loop) and routes to the one or two
-  modules the task earns — loop mode runs its ledger as a workspace file.
+  Deliberate workspace discipline for hard multi-step reasoning, long-horizon
+  work, calibrated confidence, or suspicious input. Load when asked to think
+  deeper or harder.
 ---
 
 # J-Space

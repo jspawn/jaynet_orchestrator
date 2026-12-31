@@ -1,11 +1,9 @@
 ---
 name: plugin-authoring
 description: >
-  Build a JayNet plugin end to end: decide when a plugin (not a skill, chain
-  or plain tool) is the right vehicle, scaffold manifest/tools/hooks/routes/
-  admin-UI, honor the trust and privacy rules, test it, and package it as a
-  shareable .jayplugin. Load when asked to create, extend, or package a
-  plugin, or when a plugin won't load, shows "unavailable", or its UI 404s.
+  Create, debug, or package a JayNet .jayplugin (manifest, tools, hooks,
+  routes, admin UI, trust/privacy rules). Load when building or troubleshooting
+  a plugin.
 ---
 
 # Plugin Authoring

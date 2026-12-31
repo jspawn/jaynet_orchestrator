@@ -133,6 +133,7 @@ class RunState:
     stuck_signals: list[str] = field(default_factory=list)
     stuck_fired: bool = False
     web_calls: int = 0
+    routed_strength: str = ""
     strategy: Any = None
     discovery: Any = None
     research_active: bool = False

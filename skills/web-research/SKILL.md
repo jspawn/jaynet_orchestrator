@@ -1,63 +1,59 @@
 ---
 name: web-research
-description: Answer a question from a HANDFUL of web sources with a quick, sourced synthesis — plan, gather, cross-check, cite. Load for open-ended or current-information questions that need a few sources or a comparison. For an exhaustive, budgeted investigation with dedup, per-source provenance and a full cited report, use deep-research instead.
+shape: research-and-verify
+checkpoints:
+  - Artifact definition note.set written (what, format, "right" means)
+  - Every item has 2-3 candidates, not one
+  - Every accepted candidate has TWO independent signals
+  - Deliverable file written as items verified, not one end-burst
+  - Output diffed against the required schema; file exists (fs.list)
+description: >
+  Multi-source web research and ground-truth lookup: plan facets, search
+  broadly, verify every claim against two independent sources, and cite or
+  deliver in the exact requested format.
 ---
-# Multi-source web research
+# Web research & verification
 
-A playbook for going beyond a single lookup. Goal: a synthesised, sourced answer —
-not a pile of links.
+For an exhaustive, budgeted crawl with dedup into a temporary RAG collection,
+use `deep-research`. For quick multi-source synthesis or ground-truth lookups
+("find the official X / current Y"), follow these steps in order. Training data
+rots — never answer current or "official" lookups from memory.
 
-## 1. Plan
+## 1. Define the target (one pass)
+Break open questions into 2–5 facets, or for ground-truth lookups `note.set`:
+- **Exact target:** URL, version, name, or number per item.
+- **Deliverable format:** if a named output file/schema is requested, write
+  partial verified results early and refresh as items confirm.
+- **What "right" means:** e.g. "official" = author/org's own page/repo, not a
+  fork, mirror, or aggregator.
 
-Break the question into 2–5 sub-questions or facets. Note what would *change your
-answer* so you know when you've found enough.
+## 2. Search broadly & read primary sources
+- `web.search` each facet separately (distinct queries beat one broad query);
+  include the current year for time-sensitive facts and shortlist 2–3 candidates
+  per item.
+- `web.fetch` promising primary sources (docs, papers, filings, vendor releases)
+  — snippets are thin. For broad sweeps, fan out via `agent.spawn` with
+  `tools=["web.search","web.fetch"]`.
+- **Empty / JS-only pages (SPAs, geoportals, dashboards):** don't retry plain
+  `web.fetch`. Pivot in order:
+  1. **Find the backing API/data** (best) — e.g. WFS/WMS/OGC (`GetCapabilities`),
+     open-data registries, or REST/JSON APIs; read error text for exact formats.
+  2. **`web.fetch` with `js=true`** — headless browser fallback when no API exists.
 
-## 2. Gather
+## 3. Cross-check against TWO independent signals
+One source is a rumor. Corroborate key claims across ≥2 independent sources
+(e.g. paper page links the repo AND org's GitHub hosts it; vendor docs + release
+note). Mirrors/aggregators do not count as a second signal. Flag disagreements
+explicitly rather than averaging them away.
 
-- `web.search` each facet separately (distinct queries beat one broad query).
-- `web.fetch` the few most promising results for full text — snippets are thin.
-- Prefer primary/authoritative sources (official docs, papers, filings, vendor
-  pages) over aggregators; note the date for anything time-sensitive.
+## 4. Deliver & state limits
+- Organize by facet with source URLs attached to each claim; note the date for
+  fast-moving topics and state clearly what stayed unverifiable or paywalled.
+- If a deliverable file was requested, diff against the schema and confirm it
+  exists with `fs.list`.
 
-For a broad sweep, fan out with sub-agents so the raw pages stay out of your
-context: `agent.spawn(task="Research <facet>; return 5 bullet findings with source
-URLs", tools=["web.search","web.fetch"])`, then combine their briefs.
-
-**When a page comes back as just a title or empty (JS-heavy single-page apps, gov
-portals, dashboards):** don't re-fetch it with `web.fetch` — the content isn't in the
-HTML. Two pivots, in order of preference:
-1. **Find the data/API behind it** (best — cheaper and structured). For geoportals
-   and map sites look for **WFS/WMS/OGC** services, "OGD"/open-data registries, or a
-   documented REST/JSON API (`web.search "<site> WFS GetCapabilities"`,
-   `"<org> open data API"`). Hit `GetCapabilities` first to learn the real layer names
-   and parameters before requesting features, and read the server's own error text
-   (it usually names the permitted `OUTPUTFORMAT`/version) instead of guessing.
-2. **`web.fetch` with `js=true`** — if there's no usable API and you just need the
-   rendered text, load it through the headless browser. Slower; use it as the
-   fallback, not the first move.
-
-## 3. Cross-check and synthesise
-
-- Corroborate key claims across ≥2 independent sources; flag disagreement rather
-  than averaging it away.
-- Write the answer in your own words, organised by the question's facets, with
-  source URLs attached to the claims they support.
-
-## 4. Be honest about limits
-
-Distinguish well-supported from thin/single-source claims, note anything you
-couldn't verify, and give the date for fast-moving topics. If the question needs
-data behind a login or paywall you can't reach, say so.
-
-If the findings are worth reusing later in the conversation, consider
-`rag.index`-ing them so you can `rag.search` without re-fetching.
-
-## 5. Knowledge & memory (durable)
-- `rag.index` / `rag.search` / `rag.collections` — ingest and query documents in
-  named collections (semantic retrieval; `rag.delete` reclaims space).
-- `kg.upsert_entity` / `kg.add_relation` / `kg.query` / `kg.neighbors` — track
-  relationships between files, models, concepts, components in the knowledge graph.
-- `memory.append` — durable facts/preferences/fixed-bug notes (search first with
-  `memory.search`/`memory.get` to avoid duplicates); `memory.list`/`memory.delete`
-  to manage. Don't use these for THIS session's events — the conversation is that.
-
+## 5. Escalation rungs (when stuck)
+1. Rephrase with exact title in quotes, `site:` filters, or org name.
+2. Go one level up (paper/vendor landing page instead of search snippets).
+3. `specialist.delegate` a bulk lookup batch with your tally.
+4. Still unverifiable → deliver the verified items and name the gap; never guess.

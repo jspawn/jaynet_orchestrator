@@ -1,6 +1,6 @@
 ---
 name: audio
-description: Transcribe audio files (voice notes, recordings, podcasts) to text with the local whisper server. Load when the user uploads or references an audio file and wants a transcript or its content.
+description: Transcribe audio files via local Whisper (auto-loaded on audio attachment).
 ---
 # Transcribing audio
 

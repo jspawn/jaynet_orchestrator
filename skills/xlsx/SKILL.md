@@ -1,6 +1,6 @@
 ---
 name: xlsx
-description: Read data from, or CREATE, Excel .xlsx spreadsheets. Load when an .xlsx is uploaded/referenced and you need its data, or when the user asks to create/write/generate a spreadsheet.
+description: Read or create Excel (.xlsx) spreadsheets (auto-loaded on .xlsx attachment).
 ---
 # Reading Excel (.xlsx) files
 

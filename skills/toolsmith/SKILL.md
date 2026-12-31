@@ -1,6 +1,9 @@
 ---
 name: toolsmith
-description: When you catch yourself repeating the SAME mechanical multi-step computation or procedure several times within a run, distil it once into a small, VERIFIED helper script in the workspace and reuse it instead of redoing the steps by hand. Load on recognising in-run repetition of a rote task (parsing, transforming, extracting, checking, generating). NOT for working around a failing tool (diagnose or pivot instead), and NOT for planning a build (coding-projects) or editing a codebase (coding).
+description: >
+  Distil a repeated in-run rote task (parsing, transforming, checking) into a
+  small verified workspace helper script instead of redoing it by hand. Not for
+  tool failures or general coding.
 ---
 
 # Toolsmith: turn a repeated step into a small, verified helper

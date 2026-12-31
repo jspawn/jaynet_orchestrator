@@ -1,6 +1,6 @@
 ---
 name: archives
-description: Inspect, extract, or create .zip / .tar / .tar.gz/.tgz / .tar.bz2 / .tar.xz archives. Load when an archive is uploaded or referenced, or when asked to bundle/package files into an archive.
+description: Inspect, extract, or create .zip / .tar* archives (auto-loaded on archive attachment).
 ---
 # Inspecting, extracting and creating archives
 

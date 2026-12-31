@@ -76,13 +76,21 @@ _INTENTS = (
 _SMALL = re.compile(r"\b(?:typo|one[- ]liner|single word|just the answer|quick fix)\b", re.I)
 _DEEP = re.compile(r"\b(?:comprehensive|thorough|deep|multi-step|end.to.end|exhaustive)\b", re.I)
 _CODE = {"coding", "bugtrace", "security"}
-_EXEC = {"code.check", "code.run", "code.execute"}
+_EXEC = {"code.run", "code.execute"}
+_VERIFY = {"code.check", "test.run", "lint.run"}
 _CHILD = {"specialist.delegate", "code.delegate", "agent.spawn", "agent.fanout"}
+_PROC_OVERLAP = {
+    "debug-and-fix": {"bugtrace", "coding"},
+    "implement-from-spec": {"coding"},
+    "research-and-verify": {"research"},
+    "web-research": {"research"},
+    "coupled-systems": {"coding", "multi-step", "orchestration"},
+}
 
 
 def _infer(question):
     for family, pattern in _INTENTS:
-        if re.search(r"\b(?:" + pattern + r")\b", question[:300], re.I):
+        if re.search(r"\b(?:" + pattern + r")\b", question[:2000], re.I):
             return family
     return "allround"
 
@@ -108,6 +116,11 @@ def install(rs, ctx, question, notes, overrides):
     family = ALIASES.get(strength, strength)
     if family in {"", "allround"}:
         family = _infer(question)
+    if family == "allround":
+        routed = getattr(rs, "routed_strength", "")
+        if isinstance(routed, str) and (routed in FAMILIES or routed in ALIASES):
+            family = ALIASES.get(routed, routed)
+            strength = strength or routed
     settings = (ctx.config.get("agent") or {}).get("strategies") or {}
     settings = settings if isinstance(settings, dict) else {}
     override = overrides.get("_strategy_level")
@@ -158,7 +171,11 @@ class Strategy:
     def _signal(self, p):
         name, result = p["name"], p["result"]
         data = result.result if isinstance(result.result, dict) else {}
-        failed, signature = _exec_failure(name, result) if name in _EXEC else (result.status != "ok", None)
+        is_exec = name in _EXEC or name == "code.check"
+        failed, signature = _exec_failure(name, result) if is_exec else (result.status != "ok", None)
+        if name in _VERIFY and not failed:
+            if data.get("ok") is False or (isinstance(data.get("exit_code"), int) and data["exit_code"] != 0):
+                failed = True
         if failed:
             self.counts["errors"] += 1
             if signature:
@@ -166,13 +183,18 @@ class Strategy:
                 self.last_failure = signature
         if name in _CHILD:
             self.counts["delegations"] += 1
-        if name == "code.check":
+        is_write = _gate_write_like(name, p.get("args"))
+        if name in _VERIFY:
             if result.status != "ok":
                 failed = True
-            if failed or data.get("ok") is True or data.get("exit_code") == 0:
+            if failed or data.get("ok") is True or data.get("exit_code") == 0 or name != "code.check":
                 self.checked = not failed
                 self.counts["checks"] += 1
-        elif not failed and (_gate_write_like(name, p.get("args")) or (name in _CHILD and data.get("files_changed"))):
+        elif name in _EXEC and not is_write and self.counts["edits"]:
+            if failed or data.get("ok") is True or data.get("exit_code") == 0 or result.status == "ok":
+                self.checked = not failed
+                self.counts["checks"] += 1
+        elif not failed and (is_write or (name in _CHILD and data.get("files_changed"))):
             self.counts["edits"] += 1
             self.checked = None
         elif not failed:
@@ -264,6 +286,9 @@ class Strategy:
             return
         hint = self._hint(rs)
         if not self.last_hint:
+            if self.family in _PROC_OVERLAP.get(getattr(rs, "proc_name", None) or "", ()):
+                self.last_hint = _GUIDE.get(self.family, "")
+                return
             hint = _GUIDE.get(self.family, "")
         if hint and hint != self.last_hint and self.counts["nudges"] < (5 if self.level == "deep" else 3):
             rs.messages.append({"role": "system", "content": (

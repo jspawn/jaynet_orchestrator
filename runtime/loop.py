@@ -159,6 +159,9 @@ _DEFAULT_PROCEDURE_SHAPES = {
     "research-and-verify": ["find the official", "official codebase",
                             "official repo", "official implementation",
                             "look up the", "find the source"],
+    "coupled-systems": ["cross-cutting refactor", "schema migration",
+                        "migration across", "shared state",
+                        "keep in sync", "coupled system"],
 }
 
 # The stall ladder rung texts moved to runtime/turn_guards.py with the
@@ -2853,6 +2856,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     # latency, and what the keyword router WOULD have picked —
                     # the agreement question is answerable from trace.db — D023.
                     await emit("route_decision", 0, _route_meta)
+                    if isinstance(_route_meta.get("tag"), str):
+                        rs.routed_strength = _route_meta["tag"]
                 if _nudge:
                     rs.messages.insert(-1, {"role": "system", "content": _nudge})
             # Trusted attachment/size/diagnosis signals load instructions without
@@ -2888,8 +2893,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 user_message, rs.allowed,
                 skill_additions=(run_overrides or {}).get("skill_additions"),
                 disabled_skills=(run_overrides or {}).get("disabled_skills"))
-            if _proc and not (_proc[0] == "debug-and-fix"
-                              and "diagnosing-bugs" in rs.loaded_skills):
+            if _proc and _proc[0] not in rs.loaded_skills:
                 rs.proc_name, _pbody, rs.proc_checkpoints = _proc
                 rs.loaded_skills.add(rs.proc_name)
                 rs.messages.insert(-1, {"role": "system", "content": (

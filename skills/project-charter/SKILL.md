@@ -1,10 +1,6 @@
 ---
 name: project-charter
-description: >
-  Charter interview for a new project: ask one question at a time (with your
-  recommended answer) and compile the answers into the project's LLM wiki as
-  its first charter pages (overview, goals, constraints, glossary, decisions).
-  Load when the user invokes /charter or wants to charter a new project.
+description: Interview one question at a time and compile answers into a new project's wiki charter pages. Load for /charter or new-project chartering.
 ---
 
 # Project charter — interview a new project into its wiki

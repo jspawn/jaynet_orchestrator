@@ -9,13 +9,9 @@ checkpoints:
   - Spec's own check command ran and passed
   - Every deliverable file from the contract exists (fs.list)
 description: >
-  Implement an algorithm, conversion, or attack from a given spec, paper, or
-  task description where success is judged by concrete checks on delivered
-  files (typical benchmark shape: "write /app/x that passes the tests").
-  Load when the task names exact output files, test criteria, or a reference
-  document to implement. The procedure frontier models run implicitly:
-  restate → smallest end-to-end version → run → iterate on real errors →
-  verify against the spec's OWN checks.
+  Implement an algorithm, conversion, or deliverable from a spec/paper judged
+  by concrete file or test checks: contract → smallest end-to-end version →
+  iterate on real errors → verify.
 ---
 # Implement from spec — the procedure
 

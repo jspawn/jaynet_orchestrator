@@ -1,10 +1,6 @@
 ---
 name: writing-great-skills
-description: >
-  Reference for writing and editing skills well — the vocabulary and principles
-  that make a skill predictable. Load when creating, reviewing, or pruning a
-  skill, or when a skill misbehaves: won't fire, fires on the wrong things,
-  rushes steps, or has grown bloated.
+description: Principles for creating, reviewing, or pruning skills (triggers, structure, failure modes). Load via /wgs or when authoring/fixing a skill.
 ---
 
 # Writing Great Skills

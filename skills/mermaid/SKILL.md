@@ -1,6 +1,6 @@
 ---
 name: mermaid
-description: Render and verify diagrams with mermaid-cli (mmdc) — flowcharts, architecture sketches, sequence diagrams. Load when the user asks for a diagram/chart/drawing, when documentation needs a visual, or when a ```mermaid block should be checked before shipping.
+description: Render and verify Mermaid diagrams (flowcharts, sequence, architecture) with mmdc. Load when creating or checking a diagram.
 ---
 # Mermaid diagrams with mermaid-cli
 

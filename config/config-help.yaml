@@ -154,7 +154,7 @@ exact:
   agent.fresh_retry.enabled: "After repeated failed delegations of the same task, de-anchor the next one: the child gets the raw original request (not the brain's re-framing) and no orientation pack."
   agent.fresh_retry.after: "Failed attempts at the same task cluster before the fresh-perspective retry fires (once per cluster per run)."
   agent.procedure_selector.enabled: "Auto-load a shape-tagged procedure skill (e.g. implement-from-spec) at run start when the request confidently matches its keywords."
-  agent.skill_autoload.enabled: "Auto-load format skills from attachment metadata, long-document for oversized text, and diagnosing-bugs for explicit diagnosis or repeated failures. Loads instructions only, never executes tools."
+  agent.skill_autoload.enabled: "Auto-load format skills from attachment metadata, long-document for oversized text, and debug-and-fix for explicit diagnosis or repeated failures. Loads instructions only, never executes tools."
   agent.skill_autoload.document_chars: "Raw prompt characters or original attached-text bytes above which long-document auto-loads."
   agent.verify.max_checks: "Verify attempts before a spawned agent returns 'unverified'."
   agent.verify.stall_after: "Stop early when the SAME verify failure recurs this many times."

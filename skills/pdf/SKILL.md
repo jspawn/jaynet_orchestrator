@@ -1,6 +1,6 @@
 ---
 name: pdf
-description: Read/OCR existing PDF files, or CREATE new PDFs. Load when a .pdf is uploaded/referenced and you need its contents, or when the user asks to create/write/generate a PDF.
+description: Read/OCR or create PDF files (auto-loaded on .pdf attachment).
 ---
 # Reading PDF files
 

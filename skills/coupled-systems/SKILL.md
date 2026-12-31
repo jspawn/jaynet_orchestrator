@@ -8,14 +8,9 @@ checkpoints:
   - Relationships re-verified after each change, not just the changed part
   - Global feasibility stated: all hard constraints hold simultaneously
 description: >
-  Coordinate a task whose parts depend on each other — a migration, a
-  cross-cutting refactor, a plan or schedule with shared resources, a
-  multi-component design. Load when a locally correct change can silently
-  break a distant part, when several modules must agree on the same facts,
-  or when the task is one coupled whole rather than independent subtasks.
-  The procedure frontier models run implicitly: constraints first →
-  dependency map → change-by-propagation → relationship-level verification
-  → whole-system feasibility.
+  Coordinate coupled tasks (migrations, cross-cutting refactors, shared state)
+  where local edits break distant parts: constraints → dependency map →
+  propagate → verify edges.
 ---
 # Coupled systems — the procedure
 

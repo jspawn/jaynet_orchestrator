@@ -254,15 +254,25 @@ def test_large_attached_text_uses_original_size(tmp_path):
     assert "document_size" in injected[0]
 
 
-def test_explicit_diagnosis_suppresses_shorter_debug_procedure(tmp_path):
+def test_explicit_diagnosis_loads_debug_skill_once(tmp_path):
     rt, seen = _rt_shapes(tmp_path, [_final("done")])
-    _write_gate_skill(tmp_path, "diagnosing-bugs", "DEEP DIAGNOSIS")
     skills_cache_clear()
     out = asyncio.run(rt.run("Diagnose this flaky test and debug the parser"))
     assert out["status"] == "ok"
     injected = _skill_injected(seen)
-    assert len(injected) == 1 and "DEEP DIAGNOSIS" in injected[0]
+    assert len(injected) == 1 and "debug-and-fix" in injected[0]
     assert _injected(seen) == []
+
+
+def test_coupled_systems_shape_autoloads(tmp_path):
+    _write_skill(tmp_path, "coupled-systems", "coupled-systems")
+    skills_cache_clear()
+    rt, seen = _runtime(_Registry(["skill.load"]), [_final("done")])
+    rt.config["skills"] = {"dir": str(tmp_path / "skills")}
+    out = asyncio.run(rt.run("Plan a schema migration across the services"))
+    assert out["status"] == "ok"
+    inj = _injected(seen)
+    assert len(inj) == 1 and "coupled-systems" in inj[0]
 
 
 def test_disabled_skill_gate_loads_nothing(tmp_path):
@@ -301,7 +311,7 @@ def test_repeated_failure_loads_diagnosis_once(tmp_path):
         async def execute(self, args, ctx):
             return ToolResult(status="error", error="same assertion failed")
 
-    _write_gate_skill(tmp_path, "diagnosing-bugs", "DEEP DIAGNOSIS")
+    _write_gate_skill(tmp_path, "debug-and-fix", "DEEP DIAGNOSIS")
     skills_cache_clear()
     reg = _Registry(["skill.load"], real={"code.check": AlwaysFail()})
     script = [

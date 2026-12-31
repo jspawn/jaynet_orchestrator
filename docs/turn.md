@@ -52,7 +52,7 @@ Notes that don't fit the diagram:
   the historical order of the inline blocks, kept so traces, hint
   concatenation and the UI are unchanged. Append new guards; never reorder
   silently (the module docstrings say the same).
-- The pre-turn `diagnosing_skill` guard loads `diagnosing-bugs` once after the
+- The pre-turn `diagnosing_skill` guard loads `debug-and-fix` once after the
   configured same-failure streak. It adds instructions and `skill_autoload`
   telemetry only; it never runs a diagnostic tool itself.
 - Every guard application also emits one uniform `guard_fired` event
