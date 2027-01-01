@@ -451,3 +451,27 @@ def test_relevance_score_keeps_reranker_lead_over_lexical_noise():
     noise = {"title": "List of Italian-American entertainers",
              "snippet": "Four Seasons Italian composer entertainers", "rerank_score": 0.63}
     assert rel.score(vivaldi, True) > rel.score(noise, True)
+
+
+def test_compare_provider_merges_reference_only_and_weak_web_pools():
+    from tools.web import search_fetch
+
+    query = "Ken Walibora probation officer years"
+    ref_only = [
+        {"url": "https://en.wikipedia.org/wiki/Ken_Walibora", "rerank_score": 0.91, "matched_terms": 4},
+        {"url": "https://openlibrary.org/works/OL1W", "rerank_score": 0.72, "matched_terms": 3},
+    ]
+    assert search_fetch._compare_provider(ref_only, query)
+    assert not search_fetch._compare_provider(ref_only, "site:en.wikipedia.org " + query)
+
+    weak_mixed = [
+        {"url": "https://en.wikipedia.org/wiki/Ken_Walibora", "rerank_score": 0.62, "matched_terms": 3},
+        {"url": "https://blog.example/post", "rerank_score": 0.48, "matched_terms": 2},
+    ]
+    assert search_fetch._compare_provider(weak_mixed, query)
+
+    strong_web = [
+        {"url": "https://en.wikipedia.org/wiki/Ken_Walibora", "rerank_score": 0.85, "matched_terms": 4},
+        {"url": "https://news.example/walibora-probation", "rerank_score": 0.88, "matched_terms": 4},
+    ]
+    assert not search_fetch._compare_provider(strong_web, query)

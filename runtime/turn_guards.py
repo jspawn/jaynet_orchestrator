@@ -354,7 +354,9 @@ def _research_stall(rs, hard_stop):
         return "Stop lookups. Give your best supported final answer now. State any unresolved clue."
     tools = {schema["function"]["name"] for schema in rs.tools_schema}
     if tools & {"web.fetch", "web.request"}:
-        return ("Open an independent source for the weakest clue. Compare the two best candidates "
+        return ("Open an independent source for the weakest clue, or call "
+                "web.fetch(..., find='term1|term2') on an already-read long page. "
+                "Compare the two best candidates "
                 "and distinguish a missing fact from a contradiction. Answer if ready.")
     if "web.search" in tools:
         return "Search from a different original clue without the assumed candidate, or answer now."
@@ -380,9 +382,11 @@ class StallLadderGuard(PreTurnGuard):
 
     async def check(self, rs: RunState) -> PreTurnAction | None:
         t = self.tctx
+        final_rung = rs.stall_rung == len(_STALL_RUNGS) - 1
+        needed = t.stall_after * (rs.stall_rung + (2 if rs.research_active and final_rung else 1))
         if (not t.stall_enabled or not t.stall_after or rs.wrap_up
                 or rs.stall_rung >= len(_STALL_RUNGS)
-                or rs.stall_turns < t.stall_after * (rs.stall_rung + 1)):
+                or rs.stall_turns < needed):
             return None
         # The ladder accumulates stalls even across fresh observations.
         # Replace its penultimate generic prompt when evidence advice has

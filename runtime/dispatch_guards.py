@@ -1350,6 +1350,11 @@ class NearDuplicateGate(DispatchGate):
             return False
         ntok = d.runtime._arg_tokens(args)
         nflg = d.runtime._flag_sig(args)
+        if name == "web.fetch":
+            find_val = str(args.get("find") or "").strip().casefold()
+            off_val = int(args.get("offset") or 0)
+            if find_val or off_val:
+                nflg = nflg | frozenset((f"find:{find_val}", f"offset:{off_val}"))
         # Only same-lane calls compare: a different boolean flag signature
         # (plain GET vs js=true headless) is a different call, not a
         # reworded repeat.

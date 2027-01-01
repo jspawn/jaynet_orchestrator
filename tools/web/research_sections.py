@@ -120,7 +120,8 @@ def _hint(result, text):
     if end >= len(text):
         return
     result["sections"] = _sections(text, end)
-    result["hint"] += ". Reuse web.fetch with this URL and a section offset or find= to read cached text."
+    result["hint"] += (". Reuse web.fetch with this URL and find='term1|term2' "
+                       "(zero-network search over cached text) or a section offset.")
 
 
 def recall(ctx, url, offset, cap, *, find: str = ""):

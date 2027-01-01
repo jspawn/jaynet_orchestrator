@@ -929,7 +929,8 @@ class ResearchNotes:
                 break
         if self.read_next or (not self.terms and self.unread.pending):
             self.read_nudges += 1
-            return ("Open the most promising result now. Test the weakest clue against that page. "
+            return ("Open the most promising result now (pass find='term1|term2' on long pages "
+                    "to jump to the clue). Test the weakest clue against that page. "
                     "Compare a second candidate if the link fails. Keep unverified names tentative.")
         return ("Change direction now. Keep prior candidates for comparison. Omit the assumed "
                 "name, place and date from the next query. Start from a "
@@ -956,7 +957,8 @@ class ResearchNotes:
                     "Do not send the same hypothesis to another batch without new evidence.")
         if self.read_due:
             self.search_rounds = 0
-            return ("Read the strongest available lead before searching again. "
+            return ("Read the strongest available lead before searching again "
+                    "(use web.fetch with find='term1|term2' on long or cached pages). "
                     "Check the first unresolved clue it addresses.")
         if pivot := self._pivot(plans):
             return pivot

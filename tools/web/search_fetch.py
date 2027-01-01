@@ -552,8 +552,16 @@ def _check_sources(rows, query, clues):
     return rows
 
 
+_REFERENCE_HOSTS = frozenset({
+    "en.wikipedia.org",
+    "www.wikidata.org",
+    "archive.org",
+    "openlibrary.org",
+})
+
+
 def _compare_provider(rows, query):
-    """Only expand weak or single-host research leads. Respect targeted searches."""
+    """Only expand weak, reference-only, or single-host research leads. Respect targeted searches."""
     if re.search(r"(?i)\bsite:", query):
         return False
     if len(rows) == 1:
@@ -561,12 +569,27 @@ def _compare_provider(rows, query):
         if score is not None and 0 <= score <= 1:
             return score < 0.5
         return rows[0].get("matched_terms", 0) < 3 and len(query.split()) >= 4
+    hosts = {urlparse(row.get("url", "")).hostname for row in rows}
+    if len(hosts) == 1 or (hosts and hosts.issubset(_REFERENCE_HOSTS)):
+        return True
     # Even several domains can all match only two generic terms. A high
     # semantic score can still identify a strong paraphrase.
     words = set(re.findall(r"[^\W_]{3,}", query.casefold())) - direct_search.QUERY_NOISE
     weak = (len(words) >= 6 and all(row.get("matched_terms", 0) <= 2 for row in rows)
             and not any(0.5 <= (row.get("rerank_score") or 0) <= 1 for row in rows))
-    return weak or len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
+    if weak:
+        return True
+    strong_web = {
+        urlparse(row.get("url", "")).hostname
+        for row in rows
+        if urlparse(row.get("url", "")).hostname not in _REFERENCE_HOSTS
+        and (
+            (0.7 <= (row.get("rerank_score") or 0) <= 1)
+            or (row.get("rerank_score") is None and row.get("matched_terms", 0) >= 3)
+        )
+    }
+    return bool(len(words) >= 3 and not strong_web
+                and not any(0.7 <= (row.get("rerank_score") or 0) <= 1 for row in rows))
 
 
 def _merge_hits(first, second, limit, query, ctx):
@@ -931,8 +954,10 @@ class WebFetch(Tool):
         "For JS-heavy pages (apps, dashboards, login walls — or when a plain fetch "
         "comes back thin), pass js=true to load the page in a headless browser and "
         "read the text AFTER JavaScript runs (slower — plain fetch first). "
-        "Long pages: when the result says truncated, call again with the offset "
-        "from the hint to read on. Answer ONLY from the fetched text: if it "
+        "Long pages: pass find='term1|term2' to jump straight to matching "
+        "passages (works on cached pages with zero network cost), or call "
+        "again with the offset from the truncation hint to read on. Answer "
+        "ONLY from the fetched text: if it "
         "does not contain the answer, say so and name what it does contain — "
         "never answer from memory over fetched content."
     )

@@ -1162,3 +1162,60 @@ async def test_web_fetch_find_searches_fresh_and_cached_page(public, monkeypatch
     assert miss.status == "ok" and miss.result["matches"] == 0
     assert "sections" in miss.result
     assert fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_near_duplicate_allows_distinct_web_fetch_find_and_offset():
+    from runtime.dispatch_guards import NearDuplicateGate
+    from runtime.loop import AgentRuntime
+
+    dctx = SimpleNamespace(
+        runtime=AgentRuntime,
+        near_dup_tools={"web.fetch", "web.search"},
+        near_dup_threshold=0.75,
+        guard_max=6,
+        wrap_up_or_salvage=AsyncMock(),
+    )
+    gate = NearDuplicateGate(dctx)
+    rs = SimpleNamespace(recent_query_calls=[], mutation_gen=0, guard_rejections=0)
+    for term in ("probation", "lecturer", "1998", "journalist"):
+        plan = {"name": "web.fetch", "args": {"url": URL, "find": term}}
+        assert not await gate.check(plan, rs)
+    for offset in (20000, 40000, 60000):
+        plan = {"name": "web.fetch", "args": {"url": URL, "offset": offset}}
+        assert not await gate.check(plan, rs)
+    # Identical find term three times still triggers near-duplicate guard.
+    assert not await gate.check({"name": "web.fetch", "args": {"url": URL, "find": "repeat"}}, rs)
+    assert not await gate.check({"name": "web.fetch", "args": {"url": URL, "find": "repeat"}}, rs)
+    blocked = {"name": "web.fetch", "args": {"url": URL, "find": "repeat"}}
+    assert await gate.check(blocked, rs)
+    assert blocked.get("guard_refused")
+
+
+@pytest.mark.asyncio
+async def test_research_stall_ladder_gives_extra_runway_and_mentions_find():
+    from runtime.run_state import RunState
+    from runtime.turn_guards import StallLadderGuard, TurnGuardContext, _research_stall
+
+    rs = RunState(budget=SimpleNamespace())
+    rs.research_active = True
+    rs.tools_schema = [{"function": {"name": "web.fetch"}}, {"function": {"name": "web.search"}}]
+    assert "find=" in _research_stall(rs, True)
+
+    tctx = TurnGuardContext(
+        runtime=None, ctx=None, stuck_hit=AsyncMock(return_value=""),
+        user_message="q", depth=0, warn_fraction=0, ctx_tokens=0,
+        budget_cfg={}, agent_cfg={}, lg_cfg={},
+        stall_enabled=True, stall_after=2, stall_hard_stop=True,
+        fresh_retry_enabled=False, fresh_retry_after=0,
+        delegate_after=0, delegate_enforce=False,
+    )
+    guard = StallLadderGuard(tctx)
+    rs.stall_turns = 2
+    assert await guard.check(rs) is not None and rs.stall_rung == 1
+    rs.stall_turns = 4
+    assert await guard.check(rs) is not None and rs.stall_rung == 2 and not rs.stall_hard_stop
+    rs.stall_turns = 6
+    assert await guard.check(rs) is None  # extra runway before hard-stop in active research
+    rs.stall_turns = 8
+    assert await guard.check(rs) is not None and rs.stall_rung == 3 and rs.stall_hard_stop

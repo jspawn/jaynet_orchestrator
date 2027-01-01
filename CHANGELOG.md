@@ -5,6 +5,22 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.6 — 2027-01-01
+
+- **Targeted page reads (`web.fetch(find=...)`).** Surfaced `find='term1|term2'`
+  in `web.fetch`'s tool description, cached-section hints, and research
+  read/pivot/stall nudges. `NearDuplicateGate` now scopes `web.fetch` by
+  normalized `find` and `offset` so keyword searches and paging across the same
+  URL are not falsely blocked as near-duplicates.
+- **Active-research stall runway.** Kept early research nudges at turns 2 and 4
+  while delaying the final `stall_hard_stop` rung in active research to 8
+  no-progress turns, giving multi-clue decomposition and verification extra
+  headroom.
+- **Direct + local SearXNG merge.** Broadened `_compare_provider()` so
+  reference-only (`wikipedia`, `wikidata`, `archive`, `openlibrary`) or weak
+  direct pools merge with local SearXNG general-web results when
+  `tools.web.search_endpoint` is configured.
+
 ## 1.87.5 — 2027-01-01
 
 - **Free direct retrieval.** Wikipedia rows now combine the page description
