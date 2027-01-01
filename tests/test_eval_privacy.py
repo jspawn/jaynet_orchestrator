@@ -322,7 +322,7 @@ def test_solo_requires_verified_run_and_pinned_tools(official, tmp_path):
     from runtime.eval_solo import REMOTE, TOOLS, SoloRuntime, check_request, variant_for
     approved, = eval_privacy.approve([official])
     variant = variant_for(REMOTE)
-    assert set(variant["tools_only"]) == {"web.search", "web.request", "web.fetch", "web.extract"}
+    assert set(variant["tools_only"]) == {"web.search", "web.request", "web.fetch"}
     with pytest.raises(ValueError, match="local brain"):
         eval_privacy.validate(approved, SimpleNamespace(config={}), variant)
     rt = SoloRuntime.__new__(SoloRuntime)
@@ -339,7 +339,8 @@ def test_solo_requires_verified_run_and_pinned_tools(official, tmp_path):
     token = eval_integrity.ACTIVE.set(active)
     try:
         check_request({"model": REMOTE}, REMOTE)
-        for change in ({"model": "other"}, {"fallbacks": ["other"]},
+        for change in ({"model": "other"}, {"fallbacks": ["other"]}, {"stream": True},
+                       {"tools": [{"function": {"name": "web.extract"}}]},
                        {"tools": [{"function": {"name": "agent.fanout"}}]}):
             with pytest.raises(ValueError, match="Unexpected"):
                 check_request({"model": REMOTE, **change}, REMOTE)

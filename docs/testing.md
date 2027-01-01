@@ -578,8 +578,13 @@ passage. Later attempts drop the subject to test a different lead.
 Suggestions remain untrusted tool data. The trace records
 `next_action` under `discovery` as `change_clue`, `read` or `finish` when applicable.
 After two stalled search rounds, the isolated public parent can spend
-one ordinary iteration on a fresh two- or three-word phrase from the
-question. An automatic read takes priority. The retry is available once
+one ordinary iteration on a fresh lookup. The planner combines two or
+three clue words with an explicit subject from the original question.
+It can also use a specific name from the question. It skips the automatic
+attempt if neither is available. Subjects inferred from a page remain
+suggestions for the model. The public search gate rejects generic fragments
+before booking a search slot. Quoted names, scoped lookups and acronyms
+remain available. An automatic read takes priority. The retry is available once
 per run during discovery or expansion. It uses normal dispatch and leaves
 the final iteration for the answer. A blocked attempt consumes the retry.
 Verification, recovery, search pauses and bounded reviews suppress it.
@@ -673,7 +678,11 @@ comparisons and check each query's `reranked` flag for lexical fallback.
 
 Each fixture entry has a unique `id`, a public `query`, and `urls` listing
 acceptable target pages. Use `--fixture PATH` for a different JSON array.
-Only the query goes to search. Hit@5 measures the fraction of queries with
+Supply an optional public `question` to test how the original question
+affects ranking. The planner gives a small advantage to titles and snippets
+matching additional question terms or the subject. It preserves source
+warnings and failed-page ordering. Ranking runs locally and uses no answer
+labels. Only the query goes to search. Hit@5 measures the fraction of queries with
 a listed URL in the first five results. MRR@5 averages the reciprocal of
 the first matching rank, counting misses and empty results as zero. A
 relevant article missing from the labels still scores zero. Unavailable
@@ -826,6 +835,12 @@ lookup, so a replay omits Tavily network latency. Completed JSON files
 are skipped on resume. Use a new directory for a different comparison.
 
 ### Solo reasoning and evidence replay
+
+The isolated BrowseComp runner exposes `web.search`, `web.fetch` and
+`web.request`. Use direct reads for page data. It excludes `web.extract`
+because that tool spawns a streaming child and writes a file. Ordinary
+research runs retain extraction. Record the tool list when comparing
+earlier solo trials that offered extraction.
 
 The isolated BrowseComp runner pins the model and logs the solo phase,
 requested effort and completion ceiling in the research context of each

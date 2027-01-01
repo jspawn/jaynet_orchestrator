@@ -198,6 +198,7 @@ class Discovery:
         self.public = public
         self.tools = tools
         self.clues = _clues(question)
+        self.subject = discovery_queries.subject(question) if public else ""
         self.keys = [_anchors(c) for c in self.clues]
         self.predicates = [relations.kinds(c) for c in self.clues]
         self.passages: dict[str, list[tuple[str, str]]] = {}
@@ -314,10 +315,18 @@ class Discovery:
                     gaps.setdefault(i - 1, self.keys[i - 1])
         return dict(sorted(gaps.items(), key=lambda item: not self.predicates[item[0]]))
 
+    def rank_hits(self, rows, query):
+        if not self.public or self.disabled:
+            return rows
+        return discovery_queries.rank_for_question(rows, query, self.subject, self.terms)
+
     def reserve_search(self, args, rs):
         query = args.get("query") if isinstance(args, dict) else None
         if not isinstance(query, str):
             return ""
+        if self.public and discovery_queries.generic(query):
+            self.window.refusals += 1
+            return "Query too general. Include the subject and a distinguishing clue or a specific name."
         return self.window.reserve(query, rs.budget.iterations, self._chain_gaps(), self.entities,
                                    self.chain_phase or self.stage >= 2, args.get("source", "auto"))
 
@@ -563,7 +572,7 @@ class Discovery:
             self.query_history.add(keys)
             self.query_terms.update(keys)
 
-    def _alternate(self, i, keys):
+    def _alternate(self, i, keys, *, retry=False):
         # Keep independent pivots separate from entity-based suggestions.
         words = [w for w in dict.fromkeys(re.findall(r"[^\W_]+", self.clues[i]))
                  if w.casefold() in keys]
@@ -574,6 +583,8 @@ class Discovery:
                 signature = frozenset(_anchors(phrase))
                 if (signature in self.query_history or len(signature) < 2 or len(phrase) > 100
                         or not any(w.isalpha() for w in signature)):
+                    continue
+                if retry and self.subject and not self._independent_retry(phrase):
                     continue
                 cost = sum(self.query_terms[w] for w in signature)
                 options.append((cost, start, phrase))
@@ -595,6 +606,10 @@ class Discovery:
                 query = self.distinctive[i][1]
             else:
                 query = _keywords(self.clues[i], gaps[i], 3 if self.misses else 5)
+            if self.public and self.subject and not self.searched[i] and not _LABEL.search(query):
+                query = discovery_queries.anchored(self.subject, query)
+            if self.public and discovery_queries.generic(query):
+                continue
             signature = frozenset(query.casefold().split())
             if len(signature) >= 2 and signature not in seen and _candidate(query) not in self.search_phrases:
                 options.append({"clue": i + 1, "query": query})
@@ -690,7 +705,13 @@ class Discovery:
     def _retry_phrase(self, i):
         # A request such as "tell me the name" is not a second clue.
         keys = self.keys[i] - _FILLER - {"tell", "also", "provide", "give", "identify", "determine"}
-        return self._alternate(i, keys)
+        return self._alternate(i, keys, retry=True)
+
+    def _independent_retry(self, phrase):
+        query = discovery_queries.anchored(self.subject, phrase)
+        if not query or discovery_queries.generic(query) or _candidate(query) in self.search_phrases:
+            return ""
+        return query
 
     def _reformulate(self, rs):
         """Offer a different relationship after searches fail to advance page coverage."""
@@ -706,14 +727,14 @@ class Discovery:
             subject = ""
         for i in sorted(gaps, key=lambda j: (self.searched[j], -self.distinctive.get(j, (0, ""))[0])):
             phrase = self._retry_phrase(i)
-            if not phrase:
+            if not phrase or discovery_queries.generic(phrase, standalone=False):
                 continue
             if subject and not (_anchors(subject) & _anchors(phrase)):
                 query = f"{subject} {phrase}"
                 if len(query) <= 100 and _candidate(query) not in self.search_phrases:
                     return {"clue": i + 1, "query": query}
-            if _candidate(phrase) not in self.search_phrases:
-                return {"clue": i + 1, "query": phrase}
+            if query := self._independent_retry(phrase):
+                return {"clue": i + 1, "query": query}
         return None
 
     def _query_options(self, rs, sources):
@@ -741,8 +762,8 @@ class Discovery:
         i = option["clue"] - 1
         # A subject from a webpage may inform the model, but never gets
         # forwarded automatically. Rebuild the phrase solely from clue words.
-        phrase = self._retry_phrase(i)
-        if not phrase or phrase != option["query"]:
+        phrase = self._independent_retry(self._retry_phrase(i))
+        if not phrase or phrase != option["query"] or not (self.subject or _LABEL.search(phrase)):
             return None
         self.retried = True
         return phrase

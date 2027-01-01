@@ -9,6 +9,8 @@ from pathlib import Path
 from statistics import median
 from urllib.parse import unquote
 
+from runtime.discovery import Discovery
+from runtime.run_tree import RunTree
 from runtime.tool_base import ToolContext
 from tools.web.direct_search import Relevance
 from tools.web.search_fetch import _RETRIEVAL_OBSERVER, WebSearch
@@ -82,10 +84,14 @@ async def measure(cases, *, rerank=False, mwmbl=False, stages=False):
     web = dict(direct_search=True, research_relevance=True, mwmbl_enabled=mwmbl,
                searxng_enabled=False, ddg_enabled=False, tavily_enabled=False, browser_search=False)
     rag = {"rerank_url": "http://127.0.0.1:8096/v1/rerank"} if rerank else {}
-    ctx = ToolContext("retrieval", {"tools": {"web": web, "rag": rag}}, None)
+    config = {"tools": {"web": web, "rag": rag}}
     rows = []
     attempts = []
     for case in cases:
+        tree = RunTree(config)
+        if question := case.get("question"):
+            tree.discovery = Discovery(question, {"web.search"}, public=True)
+        ctx = ToolContext("retrieval", config, None, run_tree=tree)
         targets = {key(url) for url in case["urls"]}
         if not targets or not case["query"].strip():
             raise ValueError("Each query needs at least one target URL")

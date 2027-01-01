@@ -75,3 +75,20 @@ def test_target_outcome_reports_furthest_observed_stage(stage, outcome):
     assert target_outcome(dict(stages=rows, rank=None, unavailable=True)) == "unavailable"
     assert target_outcome(dict(stages=rows, rank=4, unavailable=False)) == "hit_at_5"
     assert target_outcome(dict(stages=[], rank=None, unavailable=False)) == "unobserved"
+
+
+@pytest.mark.asyncio
+async def test_question_ranking_is_local_and_applied_before_top_five(monkeypatch):
+    from tools.web import direct_search
+    query = "festival art"
+    question = "Which artist painted the harbor mural near a festival in Zurich?"
+    rows = [dict(title="Festival art", snippet="tickets", url=f"https://a.example/{i}") for i in range(7)]
+    rows[5]["snippet"] = "The artist painted the harbor mural in Zurich."
+    lookup = AsyncMock(return_value=rows)
+    monkeypatch.setattr(direct_search, "search", lookup)
+    case = dict(id="plain", query=query, urls=[rows[5]["url"]])
+    report = await measure([case, dict(case, id="map", question=question)], stages=True)
+    plain, mapped = report["results"]
+    assert plain["rank"] is None and mapped["rank"] == 3
+    assert all(c.args[1] == query for c in lookup.await_args_list)
+    assert question not in str(report)

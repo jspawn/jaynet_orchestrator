@@ -135,7 +135,10 @@ async def compare(cases, saved_dir):
             raise RuntimeError("Local brain unavailable")
         for i, case in enumerate(cases):
             fixture = json.loads((saved_dir / (case.id + ".json")).read_text())
-            query = Discovery(case.turns[0], {"web.search"}, public=True).queries()[0]["query"]
+            options = Discovery(case.turns[0], {"web.search"}, public=True).queries()
+            if not options:
+                raise ValueError(f"No specific opening query for {case.id}")
+            query = options[0]["query"]
             if query != fixture["query"]:
                 raise ValueError("Saved query differs from the planner's first suggestion")
             saved = clean_rows(fixture["rows"])

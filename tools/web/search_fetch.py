@@ -527,12 +527,20 @@ async def _select_hits(rows, query, backend, ctx, rank_url):
         if research:
             planner = getattr(getattr(ctx, "run_tree", None), "discovery", None)
             selected = _check_sources(selected, query, getattr(planner, "clues", ()))
+            selected = _question_order(selected, query, ctx)
             if board := current_board():
                 selected = board.prioritize(selected)
             selected = source_checks.prioritize(selected)
         _stage("filtered", query, selected)
         return selected
     return rows
+
+
+def _question_order(rows, query, ctx):
+    planner = getattr(getattr(ctx, "run_tree", None), "discovery", None)
+    if not getattr(planner, "public", False) or getattr(ctx, "private_taint", False):
+        return rows
+    return planner.rank_hits(rows, query)
 
 
 def _check_sources(rows, query, clues):
@@ -561,7 +569,7 @@ def _compare_provider(rows, query):
     return weak or len({urlparse(row.get("url", "")).hostname for row in rows}) == 1
 
 
-def _merge_hits(first, second, limit, query):
+def _merge_hits(first, second, limit, query, ctx):
     # Both lists already passed integrity and relevance checks. Preserve provider
     # ordering on ties and fall back to lexical overlap if one rerank failed.
     candidates = first + second
@@ -582,7 +590,7 @@ def _merge_hits(first, second, limit, query):
     for row in sorted(candidates, key=score, reverse=True):
         unique.setdefault(row["url"].split("#", 1)[0], row)
     from runtime.research_board import current_board
-    rows = list(unique.values())
+    rows = _question_order(list(unique.values()), query, ctx)
     if board := current_board():
         rows = board.prioritize(rows)
     rows = source_checks.prioritize(rows)
@@ -720,7 +728,7 @@ class WebSearch(Tool):
                         rows = await _select_hits(rows, query, backend, ctx, rank_url)
                 if rows:
                     if held:
-                        return _merge_hits(held, rows, n, query), errors
+                        return _merge_hits(held, rows, n, query, ctx), errors
                     if cfg.get("research_relevance") and _compare_provider(rows, query):
                         held = rows
                         continue

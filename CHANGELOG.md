@@ -5,6 +5,18 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.4 — 2027-01-01
+
+- **Public research.** Search retries keep an explicit subject or specific
+  name from the question. JayNet rejects generic search fragments before
+  they consume a search slot.
+- **Result ranking.** The local ranking step favors results that match
+  additional clues from the original question. Retrieval benchmark fixtures
+  can include an optional `question` to exercise this step.
+- **Solo evaluations.** Solo runs use direct page reads and exclude
+  `web.extract`, which requires a streaming child and file writes.
+  Ordinary research runs retain extraction.
+
 ## 1.87.3 — 2027-01-01
 
 - **Public research.** After two search rounds without new clue coverage,

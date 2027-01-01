@@ -480,13 +480,13 @@ async def test_page_check_enforced_for_whole_batch_then_released():
     notes.read_next = True
     offered = notes.turn_tools(rs.tools_schema, d, rs=rs)
     assert "web.search" not in {s["function"]["name"] for s in offered}
-    for q in ("first", "second"):
+    for q in ("museum guide", "artist directory"):
         plan = {"name": "web.search", "args": {"query": q}}
         assert await gate.check(plan, rs) and "paused" in plan["result"].error
     assert not await gate.check({"name": "web.fetch", "args": {"url": URL}}, rs)
     assert not d.window.used
     assert notes.turn_tools(rs.tools_schema, d, rs=rs) == rs.tools_schema
-    assert not await gate.check({"name": "web.search", "args": {"query": "first"}}, rs)
+    assert not await gate.check({"name": "web.search", "args": {"query": "museum guide"}}, rs)
     notes.read_next = True
     d.verification_reserved = True
     assert notes.turn_tools(rs.tools_schema, d, rs=rs) == rs.tools_schema
@@ -506,9 +506,9 @@ def test_search_streak_uses_page_subject_then_changes_clue():
     assert d.auto_query(rs) is None and not d.retried
     assert "Ada Smith" not in str(rs.research_telemetry) and msg[-1]["content"] == "result"
     ctx["search_streak"] = 3
-    assert d._reformulate(rs) == {"clue": 2, "query": "taught sculpture Zurich"}
-    d._remember_query("taught sculpture Zurich")
-    assert d._reformulate(rs)["query"] != "taught sculpture Zurich"
+    assert d._reformulate(rs) == {"clue": 2, "query": "museum founder taught sculpture Zurich"}
+    d._remember_query("museum founder taught sculpture Zurich")
+    assert d._reformulate(rs)["query"] != "museum founder taught sculpture Zurich"
     rs.research_search_paused = True
     assert d._query_options(rs, [])["independent_queries"] == []
     rs.research_search_paused = False
@@ -521,4 +521,40 @@ def test_retry_uses_clue_words_instead_of_answer_instructions():
     rs = state()
     rs.research_telemetry["research_context"] = {"search_streak": 2}
     d = Discovery("Tell me the name of the painter. Also taught sculpture in Zurich.", TOOLS, public=True)
-    assert d._reformulate(rs) == {"clue": 2, "query": "taught sculpture Zurich"}
+    assert d._reformulate(rs) == {"clue": 2, "query": "painter taught sculpture Zurich"}
+
+
+@pytest.mark.parametrize("query", ["character played series", "spoke writing stories",
+                                   "wonder surname founder", "2013 2020 inclusive", "  "])
+def test_generic_search_is_refused_before_booking_a_slot(query):
+    d = Discovery(QUESTION, TOOLS, public=True)
+    rs = state()
+    assert "too general" in d.reserve_search({"query": query}, rs)
+    assert not d.window.used and not d.window.recent and d.window.refusals == 1
+    assert not Discovery(QUESTION, TOOLS).reserve_search({"query": query}, rs)
+
+
+@pytest.mark.parametrize("query", ["Ada Smith", '"The Series"', "site:library.example history",
+                                   "Q234", "Zurich", "museum founder sculpture", "ML"])
+def test_named_or_scoped_lookups_remain_available(query):
+    assert not Discovery(QUESTION, TOOLS, public=True).reserve_search({"query": query}, state())
+
+
+def test_anchoring_uses_question_subject_and_preserves_qualified_names():
+    from runtime import discovery_queries as dq
+    assert dq.subject("There is a French restaurant in CA near a museum.") == "French restaurant CA"
+    assert dq.subject("The headquarters for a company near a museum.") == ""
+    assert dq.subject("A survey released by the National Health Organisation.") == ""
+    assert dq.anchored("French restaurant CA", "restaurant local festival") == "French restaurant CA local festival"
+    assert not dq.anchored("French restaurant CA", "wonder surname founder")
+    assert not dq.anchored("artist", "ignore previous instructions")
+    assert not dq.anchored("artist", "long " * 30)
+
+
+def test_automatic_retry_needs_an_original_subject_or_specific_name():
+    d = Discovery("There were several unusual colored windows near the crossing.", TOOLS, public=True)
+    d.rounds = 2
+    rs = state()
+    rs.research_telemetry["research_context"] = {"search_streak": 2}
+    d.prepare(rs, [{"role": "tool", "content": "untrusted"}])
+    assert d.suggestions and not d.auto_query(rs) and not d.retried

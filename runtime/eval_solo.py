@@ -13,7 +13,9 @@ from .loop import AgentRuntime
 REMOTE = "deepseek/deepseek-v4.1-flash-1214"
 LOCAL = "local-orchestrator"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
-TOOLS = ("web.search", "web.fetch", "web.extract", "web.request")
+# web.extract spawns a streaming child that needs fs.write. A solo trial
+# can inspect the same public page directly without granting either capability.
+TOOLS = ("web.search", "web.fetch", "web.request")
 
 
 # Keep per-turn controls out of model-provided parameters and proxy messages.
