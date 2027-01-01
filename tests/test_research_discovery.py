@@ -503,6 +503,7 @@ def test_search_streak_uses_page_subject_then_changes_clue():
     msg = [{"role": "tool", "content": "result"}]
     result = d.prepare(rs, msg)
     assert "Ada Smith taught sculpture Zurich" in result[-1]["content"]
+    assert d.auto_query(rs) is None and not d.retried
     assert "Ada Smith" not in str(rs.research_telemetry) and msg[-1]["content"] == "result"
     ctx["search_streak"] = 3
     assert d._reformulate(rs) == {"clue": 2, "query": "taught sculpture Zurich"}
@@ -514,3 +515,10 @@ def test_search_streak_uses_page_subject_then_changes_clue():
     ctx["search_streak"] = 0
     assert d._reformulate(rs) is None
     assert not rs.wrap_up
+
+
+def test_retry_uses_clue_words_instead_of_answer_instructions():
+    rs = state()
+    rs.research_telemetry["research_context"] = {"search_streak": 2}
+    d = Discovery("Tell me the name of the painter. Also taught sculpture in Zurich.", TOOLS, public=True)
+    assert d._reformulate(rs) == {"clue": 2, "query": "taught sculpture Zurich"}

@@ -84,13 +84,13 @@ def check_idle(client, model):
             raise RuntimeError("Server busy or idle state unknown")
 
 
-def ask(client, model, question, context, *, compare=False):
+def ask(client, model, question, context, *, compare=False, think=False, max_tokens=1024):
     check_idle(client, model)
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": question + "\nEvidence data\n" + context + "\n" + (COMPARE if compare else FORMAT)}]
     response = client.post("/v1/chat/completions", json=dict(
-        model=model, messages=messages, temperature=0, max_tokens=1024,
-        chat_template_kwargs={"enable_thinking": False}))
+        model=model, messages=messages, temperature=0, max_tokens=max_tokens,
+        chat_template_kwargs={"enable_thinking": think}))
     response.raise_for_status()
     data = response.json()
     if data.get("model") != model:
@@ -134,20 +134,24 @@ def main():
     parser.add_argument("--require-exact", action="store_true",
                         help="Fail if any model answer misses the expected name")
     parser.add_argument("--compare", action="store_true", help="Ask for a brief comparison before the answer")
+    parser.add_argument("--think", action="store_true", help="Enable local reasoning for this replay only")
+    parser.add_argument("--max-tokens", type=int, choices=(1024, 2048), default=1024)
     parser.add_argument("--port", type=int, default=8090)
     args = parser.parse_args()
     cases = json.loads(args.fixture.read_text(encoding="utf-8"))
     if not args.model:
-        if not args.check_coverage or args.compare or args.require_exact:
+        if not args.check_coverage or args.compare or args.think or args.require_exact:
             parser.error("Specify --model for inference or --check-coverage for an offline check")
         rows = measure(cases)
     else:
         with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", timeout=120,
                           trust_env=False, follow_redirects=False) as client:
-            rows = measure(cases, lambda q, context: ask(client, args.model, q, context, compare=args.compare))
+            rows = measure(cases, lambda q, context: ask(client, args.model, q, context, compare=args.compare,
+                                                        think=args.think, max_tokens=args.max_tokens))
     failures = [f"{r['id']}/{r['mode']}" for r in rows
                 if (args.check_coverage and not r["present"]) or (args.require_exact and not r["exact"])]
-    print(json.dumps({"model": args.model, "compare": args.compare, "results": rows, "failures": failures}, indent=2))
+    print(json.dumps({"model": args.model, "compare": args.compare, "think": args.think,
+                      "max_tokens": args.max_tokens, "results": rows, "failures": failures}, indent=2))
     return int(bool(failures))
 
 

@@ -595,6 +595,22 @@ def _merge_hits(first, second, limit, query):
     return rows[:limit]
 
 
+def search_origins(rows, budget=None):
+    """Join by final rank. The original query is already in the tool arguments."""
+    origins = []
+    for rank, row in enumerate(rows, 1):
+        backend = row.get("backend", "direct")
+        relaxed = budget.relaxed if budget else None
+        shorter = (budget.shortened.get(row.get("url"))
+                   if budget and backend == "direct" and not relaxed else None)
+        origin = {"rank": rank, "backend": backend, "provider": row.get("engine") or backend,
+                  "variant": "shortened" if shorter else "relaxed" if relaxed else "original"}
+        if shorter or relaxed:
+            origin["query"] = shorter or relaxed
+        origins.append(origin)
+    return origins
+
+
 class WebSearch(Tool):
     shares_search = True
     name = "web.search"
@@ -640,8 +656,7 @@ class WebSearch(Tool):
         except (TimeoutError, RuntimeError, httpx.HTTPError):
             return rows
         _stage("shortened", shorter, extra)
-        seen = {row["url"] for row in rows}
-        return rows + [row for row in extra if row["url"] not in seen]
+        return search_services.DirectPool(rows, extra, shorter)
 
     def _backends(self, query, n, cfg, endpoint, ctx, pool, state):
         selected = cfg.get("_source", "auto")
@@ -698,6 +713,8 @@ class WebSearch(Tool):
                        n if backend in ("ddg", "browser") else pool if backend.startswith("searxng") else 10)
                 async with asyncio.timeout_at(budget.deadline):
                     rows = await state.get(key, lambda: budget.request(backend, search), ttl)
+                    if isinstance(rows, search_services.DirectPool):
+                        budget.shortened = rows.shortened
                     had_rows = bool(rows)
                     if rows:
                         rows = await _select_hits(rows, query, backend, ctx, rank_url)
@@ -741,7 +758,12 @@ class WebSearch(Tool):
         token = search_services.ACTIVE_SEARCH.set(budget)
         try:
             cfg = {**cfg, "_source": source, "_budget": budget}
-            return budget.finish(await self._lookup(query, n, cfg, ctx))
+            result = await self._lookup(query, n, cfg, ctx)
+            policy = eval_privacy.current()
+            if (policy and not policy.blocked and not policy.first and not ctx.private_taint
+                    and policy.confined(ctx) and result.status == "ok"):
+                result.routing["search_origins"] = search_origins(result.result, budget)
+            return budget.finish(result)
         finally:
             search_services.ACTIVE_SEARCH.reset(token)
 
@@ -760,6 +782,7 @@ class WebSearch(Tool):
                 and eval_privacy.current() and not ctx.private_taint):
             relaxed = direct_search.compact_miss(query) or relaxed
         if relaxed and asyncio.get_running_loop().time() < cfg["_budget"].deadline:
+            cfg["_budget"].relaxed = relaxed
             res2, errors2 = await self._try_backends(relaxed, n, {**cfg, "_relaxed": True}, endpoint, ctx)
             if res2:
                 return ToolResult(status="ok", result=res2)

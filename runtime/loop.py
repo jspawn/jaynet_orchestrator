@@ -830,6 +830,40 @@ def _user_prompt_additions(*, owner: str | None, run_overrides: dict,
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
+def _mark_query_matches(rs, plans, automatic):
+    planner = rs.discovery
+    if not planner or not planner.public or planner.disabled or rs.private_taint:
+        return
+
+    def normalized(text):
+        return " ".join(text.casefold().split()) if isinstance(text, str) else ""
+
+    for plan in plans:
+        if plan["name"] != "web.search" or plan["result"].private:
+            continue
+        args = plan.get("args")
+        query = args.get("query") if isinstance(args, dict) else None
+        matched = [i for i, option in enumerate(planner.suggestions, 1)
+                   if normalized(option["query"]) == normalized(query)]
+        trigger = "automatic" if automatic else "manual"
+        if plan["result"].routing.get("initial_search"):
+            trigger = "diagnostic"
+        plan["query_trace"] = {"matched_suggestions": matched, "dispatched": not plan.get("blocked"),
+                               "trigger": trigger}
+
+
+async def _trace_queries(rs, ctx, calls, automatic, emit):
+    planner = rs.discovery
+    policy = eval_privacy.current()
+    if (not planner or not planner.public or planner.disabled or not planner.suggestions
+            or rs.private_taint or not policy or policy.first or policy.blocked
+            or (automatic and automatic[0] != "web.search") or not policy.confined(ctx)):
+        return
+    await emit("research_queries", rs.budget.iterations, {
+        "suggestions": planner.suggestions, "automatic": bool(automatic),
+        "requested": sum(_tc_function(tc).get("name") == "web.search" for tc in calls or [])})
+
+
 def _observe_research(rs, plans, notes):
     if rs.strategy:
         rs.strategy.observe(plans, rs)
@@ -1152,7 +1186,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             plan["terminal_poll"] = _terminal_job_poll(name, result)
             await emit("tool_result", rs.budget.iterations, {
                 "tool": name,
-                **({"routing": {**result.routing, "trigger": "manual"}} if result.routing else {}),
+                **({"routing": {**result.routing, "trigger": "manual", **plan.get("query_trace", {})}}
+                   if result.routing or plan.get("query_trace") else {}),
                 **({"sub_run_id": str(result.result.get("sub_run_id"))}
                    if name in ("specialist.delegate", "code.delegate")
                    and isinstance(result.result, dict)
@@ -1908,23 +1943,25 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 call_messages = self._apply_anchor(rs.messages, _anchor, _anchor_mode)
                 call_messages, call_think, call_sampling = self._prepare_thinking(
                     rs, call_messages, think, eff_sampling, research_notes, depth)
-                if research_notes and (url := research_notes.auto_read(rs, _turn_tools)):
+                automatic = research_notes and research_notes.automatic_action(rs, _turn_tools)
+                if automatic:
+                    name, arguments, event, reason = automatic
                     # This iteration belongs to the harness. Use the same dispatch,
-                    # privacy checks and tool transcript as a model-requested read.
+                    # privacy checks and tool transcript as a model-requested call.
                     tool_calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
-                                   "function": {"name": "web.fetch",
-                                                "arguments": json.dumps({"url": url})}}]
+                                   "function": {"name": name,
+                                                "arguments": json.dumps(arguments)}}]
                     msg: dict = {"role": "assistant", "content": None, "tool_calls": tool_calls}
                     rs.messages.append(msg)
-                    await emit("research_auto_read", rs.budget.iterations,
-                               {"tool": "web.fetch", "call_id": tool_calls[0]["id"],
-                                "reason": research_notes.read_reason})
+                    await emit(event, rs.budget.iterations,
+                               {"tool": name, "call_id": tool_calls[0]["id"], "reason": reason})
                 else:
                     turn, msg, tool_calls = await self._run_model_turn(
                         rs, call_messages, _turn_tools, call_think,
                         emit, emit_token, emit_cost,
                         model=eff_model, sampling=call_sampling, stream=stream)
 
+                await _trace_queries(rs, ctx, tool_calls, automatic, emit)
                 if _wrap_up_rejected(rs, msg, tool_calls):
                     if rs.status == "ok":
                         continue
@@ -2040,6 +2077,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     plans.append(plan)
 
                 await self._execute_approved(plans, eff_parallel, ctx, repeats)
+                _mark_query_matches(rs, plans, automatic)
 
                 # Emit + record + append — original tool-call order preserved
                 # (runtime/loop.py AgentRuntime._record_tool_results, audit #1

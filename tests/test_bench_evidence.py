@@ -112,3 +112,23 @@ def test_coverage_excludes_question_and_metadata():
     assert not contains('["No connection"]\n{"clues":{"1":"Jane Example"},"url":"Jane Example"}',
                         {"jane example"})
     assert contains('["Credits\\nJane Example"]', {"jane example"})
+
+
+def test_thinking_replay_changes_only_thinking_flag():
+    import json
+    bodies = []
+
+    def serve(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "local"}]})
+        if request.url.path == "/metrics":
+            return httpx.Response(200, text='saber:num_requests_running{} 0\nsaber:num_requests_waiting{} 0')
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": "local", "choices": [
+            {"message": {"content": "FINAL ANSWER: Ada"}, "finish_reason": "stop"}]})
+
+    with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(serve)) as client:
+        for think in (False, True):
+            assert ask(client, "local", "question", "same context", think=think, max_tokens=2048)[0] == "Ada"
+    assert [b.pop("chat_template_kwargs")["enable_thinking"] for b in bodies] == [False, True]
+    assert bodies[0] == bodies[1] and bodies[0]["max_tokens"] == 2048

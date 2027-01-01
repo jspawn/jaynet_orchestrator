@@ -858,6 +858,21 @@ class ResearchNotes:
             return [s for s in schemas if s["function"]["name"] != "web.search"]
         return schemas
 
+    def automatic_action(self, rs, schemas):
+        if url := self.auto_read(rs, schemas):
+            return "web.fetch", {"url": url}, "research_auto_read", self.read_reason
+        from .eval_privacy import current
+        policy = current()
+        if (not self.tool_first or self.worker or self.read_due or not rs.discovery
+                or not policy or policy.first or policy.blocked or "web.search" not in policy.allowed
+                or rs.private_taint or rs.wrap_up or rs.stall_hard_stop or rs.recovery_calls_left is not None
+                or (rs.budget.max_iterations and rs.budget.iterations >= rs.budget.max_iterations)
+                or not any(s["function"]["name"] == "web.search" for s in schemas)):
+            return None
+        if query := rs.discovery.auto_query(rs):
+            return "web.search", {"query": query}, "research_auto_search", "change_clue"
+        return None
+
     def auto_read(self, rs, schemas):
         """Schedule a regular, budgeted fetch only in isolated public parent runs."""
         from .eval_privacy import current

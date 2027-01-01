@@ -68,6 +68,21 @@ def _offline(exc):
     return isinstance(exc, (ProviderBlocked, httpx.NetworkError, httpx.TimeoutException, TimeoutError))
 
 
+class DirectPool(list):
+    """Preserve the supplying query across cache copies without changing any hit."""
+
+    def __init__(self, rows, extra, shorter):
+        super().__init__(rows)
+        seen = {row["url"] for row in rows}
+        self.shortened = {}
+        for row in extra:
+            url = row["url"]
+            if url not in seen:
+                self.append(row)
+                self.shortened[url] = shorter
+                seen.add(url)
+
+
 class SearchBudget:
     """One deadline per tool call. Only provider health crosses calls in the tree."""
 
@@ -75,6 +90,8 @@ class SearchBudget:
         self.state = state
         self.deadline = asyncio.get_running_loop().time() + seconds
         self.attempts = []
+        self.relaxed: str | None = None
+        self.shortened: dict[str, str] = {}
         self.urls = []
 
     async def request(self, provider, search):

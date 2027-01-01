@@ -221,6 +221,12 @@ EVENTS: dict[str, EventSpec] = {
     "stall_hard_stop": EventSpec(
         required={"armed": (bool,), "turns": (int,)},
         doc="final stall rung armed the tool-call stop"),
+    "research_queries": EventSpec(
+        required={"suggestions": (list,), "automatic": (bool,), "requested": (int,)},
+        doc="public research query suggestions and requested search count"),
+    "research_auto_search": EventSpec(
+        required={"tool": (str,), "call_id": (str,), "reason": (str,)},
+        doc="public research scheduled a clue search through normal tool dispatch"),
     "research_auto_read": EventSpec(
         required={"tool": (str,), "call_id": (str,)},
         optional={"reason": (str,)},

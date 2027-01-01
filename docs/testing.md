@@ -577,7 +577,22 @@ reformulation may pair the clue with a page subject mentioned in a read
 passage. Later attempts drop the subject to test a different lead.
 Suggestions remain untrusted tool data. The trace records
 `next_action` under `discovery` as `change_clue`, `read` or `finish` when applicable.
+After two stalled search rounds, the isolated public parent can spend
+one ordinary iteration on a fresh two- or three-word phrase from the
+question. An automatic read takes priority. The retry is available once
+per run during discovery or expansion. It uses normal dispatch and leaves
+the final iteration for the answer. A blocked attempt consumes the retry.
+Verification, recovery, search pauses and bounded reviews suppress it.
 The normal stall and budget limits still determine when research ends.
+
+Join `research_queries` to `tool_result` by run and iteration. The former
+lists the suggestions and number of search requests, including zero if
+the model reads or answers instead. Each search result records the actual
+query in its arguments. In routing, `matched_suggestions` lists one-based
+indices after case folding and whitespace normalization. An empty list
+means no match. Check `dispatched` to exclude blocked calls. Use `trigger`
+to separate manual, automatic and diagnostic opening searches. The
+`research_auto_search` event records the scheduled attempt.
 
 The shortlist favors pages that mention clues still missing from the
 research map. For aligned public parent results, an explicit subject type
@@ -694,6 +709,13 @@ For harness runs, inspect `search_providers` in the routing data of each
 `tool_result` event for the provider, outcome, elapsed milliseconds and raw and displayed counts
 per attempt. The counters contain no query text, URLs or excerpts.
 Interrupted attempts can occur when the search deadline expires.
+
+In isolated public evaluations, `search_origins` in the same routing
+object links each displayed rank to the backend, provider and query variant.
+Use the tool arguments for original queries. Shortened and relaxed variants
+include the actual retry query. A duplicate URL retains the provenance of
+the selected row. Cached origins describe the lookup that supplied the hit.
+Keep these traces local because they can include public question text.
 
 Add `--stages` to compare the same results before and after ranking.
 Each query reports one-based target positions in the original provider
@@ -848,6 +870,15 @@ Run the following from dev with an idle Saber server, using its exact served ID.
 ```sh
 .venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID
 .venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID --compare
+```
+
+To isolate thinking, run both commands below on the same saved fixture.
+Keep the instruction and completion ceiling identical. The replay default
+is thinking off with a 1,024-token cap. Neither flag changes live settings.
+
+```sh
+.venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID --max-tokens 2048
+.venv/bin/python -m scripts.bench_evidence fixture.json --model SERVED_ID --max-tokens 2048 --think
 ```
 
 The script checks model identity and idle counters on loopback before

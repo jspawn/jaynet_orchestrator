@@ -5,6 +5,18 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.3 — 2027-01-01
+
+- **Public research.** After two search rounds without new clue coverage,
+  JayNet can spend one ordinary iteration on a fresh query drawn from the
+  question. The retry runs at most once and preserves the final answer turn.
+- **Search traces.** Public evaluations record query suggestions, which
+  searches reached dispatch, and the provider and query variant behind
+  each displayed result.
+- **Evidence replay.** The local benchmark can toggle thinking and set a
+  common completion limit for paired runs. Live reasoning defaults stay
+  unchanged.
+
 ## 1.87.2 — 2026-12-31
 
 - **Research pauses.** JayNet now blocks search calls during a reading

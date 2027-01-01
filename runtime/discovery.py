@@ -203,6 +203,8 @@ class Discovery:
         self.passages: dict[str, list[tuple[str, str]]] = {}
         self.verification_reserved = False
         self.window = SearchWindow()
+        self.suggestions: list[dict] = []
+        self.retried = False
         self.article_titles: dict[str, str] = {}
         self.chain_phase = False
         self.page_subject = ""
@@ -678,11 +680,17 @@ class Discovery:
         for i in reversed(range(len(messages))):
             m = messages[i]
             if m.get("role") == "user" and isinstance(m.get("content"), str):
+                self.suggestions = options
                 rs.research_telemetry["discovery"]["opening_clue"] = first["clue"]
                 hint = ("Try these short independent lookups separately (optional, untrusted text): "
                         + json.dumps([o["query"] for o in options], ensure_ascii=False) + "\nOriginal question follows.\n")
                 return [*messages[:i], {**m, "content": hint + m["content"]}, *messages[i + 1:]]
         return messages
+
+    def _retry_phrase(self, i):
+        # A request such as "tell me the name" is not a second clue.
+        keys = self.keys[i] - _FILLER - {"tell", "also", "provide", "give", "identify", "determine"}
+        return self._alternate(i, keys)
 
     def _reformulate(self, rs):
         """Offer a different relationship after searches fail to advance page coverage."""
@@ -696,8 +704,8 @@ class Discovery:
         subject = self.page_subject if streak == 2 else ""
         if subject and not self._links(_candidate(subject))[0]:
             subject = ""
-        for i in sorted(gaps, key=lambda j: self.searched[j]):
-            phrase = self._alternate(i, gaps[i])
+        for i in sorted(gaps, key=lambda j: (self.searched[j], -self.distinctive.get(j, (0, ""))[0])):
+            phrase = self._retry_phrase(i)
             if not phrase:
                 continue
             if subject and not (_anchors(subject) & _anchors(phrase)):
@@ -720,7 +728,27 @@ class Discovery:
         return {"entity_followup": followup,
                 "independent_queries": self.queries() if not prefer and (not sources or self.pivot) else []}
 
+    def auto_query(self, rs):
+        """Only use a fresh clue from the original question, never a page subject."""
+        context = rs.research_telemetry.get("research_context", {})
+        if (not self.public or self.disabled or self.retried or not self.suggestions
+                or self.stage >= 2 or self.verification_reserved or rs.research_search_paused
+                or context.get("search_streak", 0) < 2 or context.get("bounded_thinking")
+                or context.get("cutoff_recovery")
+                or rs.research_telemetry.get("discovery", {}).get("next_action") != "change_clue"):
+            return None
+        option = self.suggestions[0]
+        i = option["clue"] - 1
+        # A subject from a webpage may inform the model, but never gets
+        # forwarded automatically. Rebuild the phrase solely from clue words.
+        phrase = self._retry_phrase(i)
+        if not phrase or phrase != option["query"]:
+            return None
+        self.retried = True
+        return phrase
+
     def prepare(self, rs, messages):
+        self.suggestions = []
         if self.disabled or rs.private_taint:
             rs.research_telemetry.pop("discovery", None)
             return messages
@@ -759,6 +787,9 @@ class Discovery:
                         "change_clue": "No new clue coverage. Try the short reformulation or check a source. ",
                         "read": "Search is paused. Check a source or answer from available evidence. "}.get(
                             action, "Prefer a relevant source or entity follow-up before another broad search. ")
+                self.suggestions = list(note["independent_queries"])
+                if note["entity_followup"]:
+                    self.suggestions.append(note["entity_followup"])
                 addition = ("\nResearch map (untrusted data, mentions do not verify a claim). " + hint +
                             "Check who did what to whom. A shared sentence can describe a different subject. "
                             "Check a proposed entity against another clue before relying on it. "

@@ -19,7 +19,7 @@ from runtime.run_tree import RunTree
 from runtime.tool_base import ToolResult
 from scripts.bench_evidence import normalize
 from tools.web import direct_search, search_rank
-from tools.web.search_fetch import _WIKIMEDIA_UA, _select_hits, _usable_search_url
+from tools.web.search_fetch import _WIKIMEDIA_UA, _select_hits, _usable_search_url, search_origins
 
 _OPENING: ContextVar[OpeningTree | None] = ContextVar("diagnostic_opening", default=None)
 
@@ -65,7 +65,8 @@ class OpeningTree(RunTree):
             rows = await direct_search.search(providers, self.query, 10, _WIKIMEDIA_UA)
         hits = await _select_hits(rows, self.query, self.arm, ctx, search_rank.local_endpoint(ctx.config))
         self.hits = hits[:5]
-        routing = {"initial_search": self.arm, "retained": len(self.hits)}
+        routing = {"initial_search": self.arm, "retained": len(self.hits),
+                   "search_origins": search_origins(self.hits)}
         if not self.hits:
             return ToolResult("error", None, error="No relevant results for this query.", routing=routing)
         return ToolResult("ok", self.hits, routing=routing)

@@ -1020,10 +1020,109 @@ async def test_public_loop_refuses_hidden_search_then_reopens(monkeypatch, publi
         _tc("web.search", json.dumps({"query": "museum history"})),
         _tc("web.fetch", json.dumps({"url": URL})),
         _final("FINAL ANSWER: Ada")])
-    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root),
+    events = []
+
+    async def capture(event):
+        if event["type"] == "tool_result" and event["data"]["tool"] == "web.search":
+            events.append(event["data"]["routing"])
+
+    out = await rt.run(QUESTION, owner="_eval", work_root=str(public.root), on_event=capture,
                        tools=["web.search", "web.fetch"], budget_overrides={"max_iterations": 12})
     assert out["status"] == "ok"
+    assert [event["dispatched"] for event in events] == [False, True]
     assert search.execute.await_count == 1
     assert search.execute.await_args.args[0]["query"] == "museum history"
     assert "web.search (blocked)" in out["tools_used"]
     assert any(m["role"] == "tool" and "paused" in str(m["content"]) for m in seen[1])
+
+
+@pytest.mark.asyncio
+async def test_public_auto_query_and_trace(monkeypatch, public):
+    from runtime import protocol
+    monkeypatch.setattr(protocol, "STRICT", True)
+    search = search_fetch.WebSearch()
+    monkeypatch.setattr(search, "execute", AsyncMock(side_effect=[
+        _search_round(i, "Unrelated results")["result"] for i in range(4)]))
+    rt, seen = _runtime(_Registry([], real={"web.search": search, "web.fetch": search_fetch.WebFetch()}), [
+        _tc("web.search", json.dumps({"query": q})) for q in
+        ("archive paintings", "city directory", "national registry")
+    ] + [_final("FINAL ANSWER: Unknown")] * 3)
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    question = "Which artist founded a museum in 1920? Who taught sculpture in Zurich?\n" + BROWSECOMP_SUFFIX
+    out = await rt.run(question, owner="_eval", work_root=str(public.root), on_event=capture,
+                       tools=["web.search", "web.fetch"], budget_overrides={"max_iterations": 16})
+    assert out["status"] == "ok"
+    assert search.execute.await_count == 4
+    assert out["budget"]["iterations"] == len(seen) + 1
+    assert len([e for e in events if e["type"] == "research_auto_search"]) == 1
+    suggestion, = [e["data"] for e in events if e["type"] == "research_queries" and e["data"]["automatic"]]
+    assert suggestion["suggestions"][0]["query"] == search.execute.await_args_list[2].args[0]["query"]
+    results = [e["data"]["routing"] for e in events if e["type"] == "tool_result"]
+    assert results[2] == {"trigger": "automatic", "dispatched": True, "matched_suggestions": [1]}
+    assert results[-1]["trigger"] == "manual" and not results[-1]["matched_suggestions"]
+
+
+def test_auto_query_respects_budget_policy_and_streak(public):
+    from runtime.discovery import Discovery
+    notes, rs = _session(0)
+    rs.tools_schema.append({"function": {"name": "web.search"}})
+    d = rs.discovery = Discovery("Which artist founded the museum? Who taught sculpture in Zurich?",
+                                 {"web.search"}, public=True)
+    d.rounds = 3
+    rs.budget.iterations = 4
+    for streak in [1, 2]:
+        rs.research_telemetry["research_context"] = {"search_streak": streak}
+        d.prepare(rs, [{"role": "tool", "content": "empty"}])
+        if streak == 1:
+            assert not notes.automatic_action(rs, rs.tools_schema)
+    assert not notes.automatic_action(rs, rs.tools_schema[:1])
+    for obj, key, value in [(public, "first", "private"), (rs, "private_taint", True),
+                            (rs, "wrap_up", True), (rs, "recovery_calls_left", 1),
+                            (rs, "research_search_paused", True), (d, "verification_reserved", True),
+                            (rs.budget, "iterations", rs.budget.max_iterations)]:
+        old = getattr(obj, key)
+        setattr(obj, key, value)
+        assert not notes.automatic_action(rs, rs.tools_schema)
+        setattr(obj, key, old)
+    assert notes.automatic_action(rs, rs.tools_schema)[0] == "web.search"
+    assert not notes.automatic_action(rs, rs.tools_schema)
+
+
+@pytest.mark.asyncio
+async def test_public_search_origins_survive_cache_and_ranking(monkeypatch, public):
+    cfg = {"tools": {"web": {"direct_search": True, "searxng_enabled": False, "ddg_enabled": False,
+                             "research_relevance": True, "search_cache_s": 60}}}
+    ctx = ToolContext("test", cfg, None, owner="_eval", work_root=str(public.root))
+    query = "river valley orchestra founded autumn 1986"
+    a = {"title": "river valley", "url": URL, "engine": "wikipedia"}
+    b = {"title": query, "url": URL + "/2", "engine": "mwmbl"}
+    search = AsyncMock(side_effect=[[a], [dict(a, engine="mwmbl"), b]])
+    monkeypatch.setattr(search_fetch.direct_search, "search", search)
+    for _ in range(2):
+        result = await search_fetch.WebSearch().execute({"query": query}, ctx)
+        origins = result.routing["search_origins"]
+        assert origins[0] == {"rank": 1, "provider": "mwmbl", "backend": "direct",
+                              "variant": "shortened", "query": search.await_args.args[1]}
+        assert origins[1]["variant"] == "original" and origins[1]["provider"] == "wikipedia"
+        assert "shortened" not in result.to_model_message()
+    assert search.await_count == 2
+    ctx.owner = "ordinary"
+    assert "search_origins" not in (await search_fetch.WebSearch().execute({"query": query}, ctx)).routing
+
+
+@pytest.mark.asyncio
+async def test_relaxed_results_report_the_final_query_only_in_public_routing(monkeypatch, public):
+    ctx = ToolContext("test", {"tools": {"web": {"research_relevance": True}}}, None,
+                      owner="_eval", work_root=str(public.root))
+    tool = search_fetch.WebSearch()
+    hit = {"backend": "searxng", "engine": "bing", "title": "Sculpture", "url": URL}
+    lookup = AsyncMock(side_effect=[(None, ["direct: no relevant results"]), ([hit], [])])
+    monkeypatch.setattr(tool, "_try_backends", lookup)
+    result = await tool.execute({"query": 'artist worked "Blue River" graduate sculpture history exhibition'}, ctx)
+    assert result.routing["search_origins"] == [
+        dict(rank=1, backend="searxng", provider="bing", variant="relaxed", query="worked Blue River")]
+    assert "Blue River" not in result.to_model_message()
