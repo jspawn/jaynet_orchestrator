@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from runtime.eval_cases import parse_case
+from runtime.eval_matching import MATCHER_VERSION, literal_exact, matches_exact_answer
 from scripts.bench_evidence import normalize
 from scripts.bench_search_handoff import LOCAL
 
@@ -79,7 +80,14 @@ def timing(events):
     return {key: round(elapsed[key], 3) for key in ("web_s", "brain_s", "inspect_s")}
 
 
-def measure(db, row, labels):
+def _trace_answer(events):
+    for _, kind, event in reversed(events):
+        if kind == "run_finish" and isinstance(event.get("answer"), str):
+            return event["answer"]
+    return ""
+
+
+def measure(db, row, labels, case=None):
     stats = Counter(dict.fromkeys((
         "brain_calls", "brain_prompt", "brain_peak", "brain_completion",
         "reader_calls", "reader_prompt", "reader_peak", "reader_completion",
@@ -102,8 +110,17 @@ def measure(db, row, labels):
             stats["digest_peak_bytes"] = max(stats["digest_peak_bytes"], ctx.get("bytes", 0))
     if not stats["brain_calls"]:
         raise ValueError("Missing brain trace")
-    return {k: row[k] for k in ("stage", "case", "mode", "status", "exact", "seconds", "claims",
-                                "trace", "answer")} | dict(stats) | timing(events) | {
+    full_answer = row.get("full_answer") or _trace_answer(events) or row.get("answer") or ""
+    exact = row["exact"]
+    lit_exact = row.get("literal_exact", row["exact"])
+    if case is not None and (expected := (case.expect or {}).get("answer_exact_any")):
+        exact = matches_exact_answer(full_answer, expected, tags=case.tags)
+        lit_exact = literal_exact(full_answer, expected)
+    return {k: row[k] for k in ("stage", "case", "mode", "status", "seconds", "claims",
+                                "trace", "answer")} | {
+        "exact": exact, "literal_exact": lit_exact,
+        "exact_matcher_version": MATCHER_VERSION,
+    } | dict(stats) | timing(events) | {
         "unique_reads": len(read), "digest_urls": len(shown),
         "labelled_urls": len(leads), "labelled_read": len(leads & read),
         "total_tokens": sum(stats[role + suffix] for role in ("brain", "reader")
@@ -122,7 +139,7 @@ def score(state, cases):
                         row = json.loads(path.read_text())
                         if (row["case"], row["mode"], row["stage"]) != (case.id, mode, stage):
                             raise ValueError("Result identity mismatch")
-                        rows.append(measure(db, row, labels))
+                        rows.append(measure(db, row, labels, case=case))
     return rows
 
 

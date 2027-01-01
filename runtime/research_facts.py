@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from .research_board import _key
@@ -29,8 +30,31 @@ def clean(value):
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
+_THOUSANDS_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+)(?!\d)")
+_SIGNED_NUM_RE = re.compile(r"(?<!\w)[\-\u2212]\s*(?=\d)")
+_ZERO_NEG_RE = re.compile(r"(?<!\w)-(0+(?:\.0+)?)\b")
+
+
 def norm(value):
     return " ".join(re.findall(r"[^\W_]+", value.casefold()))
+
+
+def norm_value(value):
+    """Value-aware normalizer for claim grouping: preserves numeric signs and
+    meaningful numeric separators (decimals, fractions, non-thousands commas)
+    while folding equivalent thousands grouping (1,000 == 1000.0)."""
+    s = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    s = _THOUSANDS_RE.sub(lambda m: m.group(1).replace(",", ""), s)
+    s = re.sub(r"(\d+)\.0+\b", r"\1", s)
+    s = _SIGNED_NUM_RE.sub(" __neg__ ", s)
+    s = re.sub(r"(?<=\d)\.(?=\d)", "__dot__", s)
+    s = re.sub(r"(?<=\d),(?=\d)", "__comma__", s)
+    s = re.sub(r"(?<=\d)/(?=\d)", "__slash__", s)
+    s = " ".join(re.findall(r"[^\W_]+|__neg__|__dot__|__comma__|__slash__", s))
+    s = re.sub(r"\b__neg__\s+", "-", s)
+    s = s.replace("__dot__", ".").replace("__comma__", ",").replace("__slash__", "/")
+    s = _ZERO_NEG_RE.sub(r"\1", s)
+    return s.strip()
 
 
 def publisher(url):
@@ -52,7 +76,18 @@ class Claim:
 
     @property
     def key(self):
-        return norm(self.subject), norm(self.relation), norm(self.value)
+        return norm(self.subject), norm(self.relation), norm_value(self.value)
+
+
+class _RankedEntry(tuple):
+    """4-tuple (score, display_row, support, conflict) retaining all supporting rows."""
+
+    group: tuple[Claim, ...]
+
+    def __new__(cls, score, row, support, conflict, group):
+        obj = super().__new__(cls, (score, row, support, conflict))
+        obj.group = tuple(group)
+        return obj
 
 
 def _objects(output):
@@ -137,8 +172,9 @@ def reader_request(question, text, limits):
 
 def _independent(rows):
     """Count distinct publisher families with distinct text, conservatively."""
+    ordered = sorted(rows, key=lambda r: (publisher(r.url), norm(r.quote), r.url))
     sources, quotes = set(), []
-    for row in rows:
+    for row in ordered:
         words = set(norm(row.quote).split())
         if any(len(words & q) >= .8 * max(len(q), len(words)) for q in quotes):
             continue
@@ -163,13 +199,20 @@ def rank(rows, gaps):
         groups[row.key].append(row)
         if row.relation != "passage":
             values[row.key[:2]].add(row.key[2])
-    frequency = Counter(i for group in groups.values() for i in group[0].clues)
+    group_clues = {
+        key: tuple(sorted({i for r in group for i in r.clues}))
+        for key, group in groups.items()
+    }
+    frequency = Counter(i for clues in group_clues.values() for i in clues)
     ranked = []
     for key, group in groups.items():
         n = _independent(group)
-        best = max(group, key=lambda r: _score(r, n, frequency, gaps))
-        ranked.append((_score(best, n, frequency, gaps), best, n, len(values[key[:2]]) > 1))
-    return sorted(ranked, key=lambda t: -t[0])
+        union_clues = group_clues[key]
+        best = max(group, key=lambda r: (_score(r, n, frequency, gaps), r.url, r.quote))
+        display = replace(best, clues=union_clues)
+        score = _score(display, n, frequency, gaps)
+        ranked.append(_RankedEntry(score, display, n, len(values[key[:2]]) > 1, group))
+    return sorted(ranked, key=lambda t: (-t[0], t[1].key))
 
 
 def candidates(ranked):
@@ -178,12 +221,13 @@ def candidates(ranked):
         groups[entry[1].key[0]].append(entry)
     result = []
     for group in groups.values():
-        mentions = sorted({i + 1 for _, row, _, _ in group for i in row.clues})
+        all_rows = [r for entry in group for r in getattr(entry, "group", (entry[1],))]
+        mentions = sorted({i + 1 for r in all_rows for i in r.clues})
         conflicts = {r.key[:2] for _, r, _, conflict in group if conflict}
         score = group[0][0] + 10 * len(mentions) - 10 * len(conflicts)
         result.append(dict(name=group[0][1].subject, mentions=mentions, score=score,
-                           possible_conflicts=len(conflicts), sources=_independent([t[1] for t in group])))
-    return sorted(result, key=lambda c: -c["score"])
+                           possible_conflicts=len(conflicts), sources=_independent(all_rows)))
+    return sorted(result, key=lambda c: (-c["score"], norm(c["name"])))
 
 
 def _entry(entry):

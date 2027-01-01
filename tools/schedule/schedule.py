@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from runtime.scheduler import ScheduleStore, parse_every, parse_when
+from runtime.scheduler import ScheduleStore, ScheduleStoreError, parse_every, parse_when
 from runtime.tool_base import Tool, ToolContext, ToolResult
 
 
@@ -97,7 +97,10 @@ class ScheduleAdd(Tool):
         # the owner's schedules flag is pulled (admin-planted entries carry
         # created_by="admin" and are exempt — they manage them in the UI).
         entry["created_by"] = entry["owner"]
-        saved = _store(ctx).add(entry)
+        try:
+            saved = _store(ctx).add(entry)
+        except ScheduleStoreError as e:
+            return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
         return ToolResult(status="ok", tool_name=self.name, result={
             "id": saved["id"], "kind": saved["kind"],
             "next_fire": _iso(saved["next_fire"]),
@@ -113,7 +116,10 @@ class ScheduleList(Tool):
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         owner = getattr(ctx, "owner", None) or "cli"
-        entries = _store(ctx).list(owner)
+        try:
+            entries = _store(ctx).list(owner)
+        except ScheduleStoreError as e:
+            return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
         return ToolResult(status="ok", tool_name=self.name, result={
             "count": len(entries), "schedules": [_view(e) for e in entries]})
 
@@ -132,7 +138,10 @@ class ScheduleRemove(Tool):
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         owner = getattr(ctx, "owner", None) or "cli"
-        ok = _store(ctx).remove(args.get("id", ""), owner)
+        try:
+            ok = _store(ctx).remove(args.get("id", ""), owner)
+        except ScheduleStoreError as e:
+            return ToolResult(status="error", result=None, tool_name=self.name, error=str(e))
         if not ok:
             return ToolResult(status="error", result=None, tool_name=self.name,
                               error=f"no schedule with id {args.get('id')!r} (yours only)")

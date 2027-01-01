@@ -23,7 +23,13 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from runtime import paths as _paths
 from runtime import user_library as ulib
 from runtime.budget import Budget
-from runtime.scheduler import ScheduleStore, parse_cron, parse_every, parse_when
+from runtime.scheduler import (
+    ScheduleStore,
+    ScheduleStoreError,
+    parse_cron,
+    parse_every,
+    parse_when,
+)
 from runtime.tool_base import ToolContext
 from runtime.work_store import WorkStore
 from tools.mcp import client as mcp_client
@@ -165,12 +171,18 @@ def _register_user_schedule_routes(app, s) -> None:
             d["project_name"] = None
         return d
 
+    def _sched_call(fn):
+        try:
+            return fn()
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
+
     @app.get("/api/user/schedules")
     async def user_list_schedules(request: Request):
         owner = _require_named_user(_owner(request))
         u = _user(request)
         allowed = bool(u.get("is_admin")) or users.get_schedules_allowed(owner)
-        items = [_view(e) for e in _sched_store().list(owner=owner)]
+        items = [_view(e) for e in _sched_call(lambda: _sched_store().list(owner=owner))]
         return {"allowed": allowed, "schedules": items}
 
     @app.post("/api/user/schedules")
@@ -206,17 +218,19 @@ def _register_user_schedule_routes(app, s) -> None:
             if PJ.files_root(s.projects_dir, owner, pid) is None:
                 raise HTTPException(status_code=400, detail=f"no such project '{pid}'")
             entry["project_id"] = pid
-        return {"ok": True, "schedule": _view(_sched_store().add(entry))}
+        saved = _sched_call(lambda: _sched_store().add(entry))
+        return {"ok": True, "schedule": _view(saved)}
 
     @app.put("/api/user/schedules/{sid}")
     async def user_toggle_schedule(sid: str, req: dict, request: Request):
         owner = _check_sched_perm(request)
         store = _sched_store()
-        entry = next((e for e in store.list(owner=owner) if e.get("id") == sid), None)
+        entries = _sched_call(lambda: store.list(owner=owner))
+        entry = next((e for e in entries if e.get("id") == sid), None)
         if entry is None:
             raise HTTPException(status_code=404, detail="no such schedule")
         enabled = bool((req or {}).get("enabled", True))
-        store.set_enabled(sid, enabled)
+        _sched_call(lambda: store.set_enabled(sid, enabled))
         if not enabled:
             _work_store().cancel_source(sid, "schedule disabled by owner")
         return {"ok": True, "enabled": enabled}
@@ -224,7 +238,7 @@ def _register_user_schedule_routes(app, s) -> None:
     @app.delete("/api/user/schedules/{sid}")
     async def user_delete_schedule(sid: str, request: Request):
         owner = _require_named_user(_owner(request))
-        if not _sched_store().remove(sid, owner):
+        if not _sched_call(lambda: _sched_store().remove(sid, owner)):
             raise HTTPException(status_code=404, detail="no such schedule")
         _work_store().cancel_source(sid, "schedule deleted by owner")
         return {"ok": True, "deleted": sid}

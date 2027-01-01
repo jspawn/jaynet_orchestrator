@@ -29,8 +29,10 @@ def _endpoint(name, args):
     if name not in ("web.request", "web.fetch"):
         return None
     allowed = {"url", "offset", "max_chars", "timeout_s", "method"}
-    if name == "web.fetch" and not args.get("js"):
-        allowed.add("js")
+    if name == "web.fetch":
+        allowed.add("find")
+        if not args.get("js"):
+            allowed.add("js")
     if set(args) - allowed:
         return None
     if str(args.get("method", "GET")).upper() != "GET":
@@ -61,7 +63,9 @@ def _article_key(ctx, args):
             or ctx.private_taint):
         return None
     return _digest((ctx.request_id, str(args["url"]).split("#", 1)[0],
-                    args.get("offset", 0), args.get("max_chars", 20000)))
+                    int(args.get("offset", 0) or 0),
+                    int(args.get("max_chars", 20000) or 20000),
+                    str(args.get("find") or "").strip()[:200]))
 
 
 class RunTree:

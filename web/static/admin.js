@@ -4590,7 +4590,8 @@ async function evBmCompare(){
     (c.runs===1?" run":" runs")+'</summary><span class="muted">'+
     (c.avg_score==null?"":"Score "+c.avg_score.toFixed(1)+" · ")+
     "$"+c.avg_cost_usd.toFixed(4)+" · "+c.avg_elapsed_s.toFixed(1)+"s all runs · "+Math.round(c.avg_tokens||0)+" tokens · "+
-    Math.round((c.delegation_rate||0)*100)+"% delegated"+
+    (c.delegation_rate==null?"delegation unknown":Math.round(c.delegation_rate*100)+"% delegated"+
+      ((c.delegation_unknown||0)>0?" ("+(c.delegation_known||0)+"/"+c.runs+" known)":""))+
     (c.avg_cache_hit_ratio==null?"":" · "+Math.round(c.avg_cache_hit_ratio*100)+"% cache")+
     (c.avg_resolution_s>0?" · "+resolutionSeconds(c.avg_resolution_s)+" on passes":"")+"</span></details>":"—";
   const included=new Set(shared);

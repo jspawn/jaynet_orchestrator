@@ -1440,67 +1440,15 @@ def _subst_years(needles: list[str]) -> list[str]:
 
 # ---- exact match (GAIA-style) -------------------------------------------------
 
-def _normalize_exact(s: str) -> str:
-    """GAIA-scorer normalization: case/unicode-fold, strip articles and
-    punctuation, collapse whitespace, unify number formatting (1,000 → 1000,
-    42.0 → 42). Makes 'exact match' robust to phrasing, not to content."""
-    import re
-    import unicodedata
-    s = unicodedata.normalize("NFKC", str(s)).lower()
-    while True:
-        s2 = re.sub(r"(\d),(\d)", r"\1\2", s)
-        if s2 == s:
-            break
-        s = s2
-    s = re.sub(r"(\d+)\.0+\b", r"\1", s)
-    s = re.sub(r"\b(a|an|the)\b", " ", s)
-    s = re.sub(r"[^\w\s]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+from runtime import eval_matching as _eval_matching  # noqa: E402
 
-
-def _year_range(text: str) -> tuple[int, int] | None:
-    """A complete span only. Never infer century rollover or expand a possible month."""
-    match = re.fullmatch(
-        r"(?:(?:from\s+)?([12][0-9]{3})\s+to\s+([12][0-9]{3})"
-        r"|([12][0-9]{3})\s*[-–—]\s*([0-9]{2}|[12][0-9]{3}))\.?",
-        text.strip(), re.IGNORECASE)
-    if not match:
-        return None
-    first, last = match.groups()[:2] if match[1] else match.groups()[2:]
-    start, end = int(first), int(last)
-    if len(last) == 2:
-        if end <= 12:
-            return None
-        end += start // 100 * 100
-    return (start, end) if start < end else None
+_normalize_exact = _eval_matching.normalize_exact
+_year_range = _eval_matching.year_range
+_exact_candidates = _eval_matching.exact_candidates
 
 
 def _matches_exact(case: EvalCase, candidates: list[str], exact: list[str]) -> bool:
-    wanted = {_normalize_exact(n) for n in exact}
-    if any(_normalize_exact(c) in wanted for c in candidates):
-        return True
-    if "browsecomp" not in case.tags:
-        return False
-    spans = {span for n in exact if (span := _year_range(n))}
-    return any(_year_range(c) in spans for c in candidates) if spans else False
-
-
-def _exact_candidates(answer: str) -> list[str]:
-    """What the agent 'meant' as its final answer: the marker's answer line,
-    text after the last 'final answer:' marker, else the last non-empty line,
-    else the whole answer — compared normalized against answer_exact_any."""
-    import re
-    cands: list[str] = []
-    parts = re.split(r"final answer\s*[:：]", answer, flags=re.IGNORECASE)
-    if len(parts) > 1 and parts[-1].strip():
-        marked = parts[-1].strip()
-        cands.append(marked.splitlines()[0].strip())
-        cands.append(marked)
-    lines = [l.strip() for l in answer.splitlines() if l.strip()]
-    if lines:
-        cands.append(lines[-1])
-    cands.append(answer)
-    return cands
+    return _eval_matching.matches_exact(candidates, exact, tags=case.tags)
 
 
 # Host-side cap for a case's grading script. Container cases may run the

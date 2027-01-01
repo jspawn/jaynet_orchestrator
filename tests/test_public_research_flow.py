@@ -1219,3 +1219,109 @@ async def test_research_stall_ladder_gives_extra_runway_and_mentions_find():
     assert await guard.check(rs) is None  # extra runway before hard-stop in active research
     rs.stall_turns = 8
     assert await guard.check(rs) is not None and rs.stall_rung == 3 and rs.stall_hard_stop
+
+
+@pytest.mark.asyncio
+async def test_fresh_truncated_find_and_pdf_find_do_not_keyerror(public, monkeypatch):
+    from runtime.run_tree import RunTree
+    from tools.web import pdf_text
+
+    tree = RunTree({})
+    ctx = ToolContext("fresh-find", {}, None, owner="_eval", work_root=str(public.root), run_tree=tree)
+    page = search_fetch.WebFetch()
+    html = "<html><body><p>Museum " + ("history " * 600) + "</p></body></html>"
+    fetch = AsyncMock(return_value=html)
+    monkeypatch.setattr(search_fetch, "ssrf_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(page, "_fetch_direct", fetch)
+
+    # Fresh truncated HTML find (cache not primed first) must not raise KeyError: 'hint'
+    first = await tree.execute("web.fetch", page, {"url": URL, "find": "Museum", "max_chars": 800}, ctx)
+    assert first.status == "ok"
+    assert first.result["matches"] == 1
+    assert first.result["truncated"] is True
+    assert "Museum" in first.result["content"]
+    assert first.result.get("hint")
+
+    # Cached repeat with a different max_chars works with zero extra fetch
+    repeat = await tree.execute("web.fetch", page, {"url": URL, "find": "Museum", "max_chars": 900}, ctx)
+    assert repeat.status == "ok" and repeat.routing.get("cached_section")
+    assert "Museum" in repeat.result["content"]
+    assert fetch.await_count == 1
+
+    # Non-clipped PDF fresh truncated find also succeeds without KeyError
+    pdf_url = "https://example.org/report.pdf"
+    monkeypatch.setattr(pdf_text, "extract", lambda body: ("Museum " + ("history " * 600), False))
+    monkeypatch.setattr(page, "_fetch_direct", AsyncMock(return_value=b"%PDF-1.4"))
+    pdf_res = await tree.execute("web.fetch", page, {"url": pdf_url, "find": "Museum", "max_chars": 800}, ctx)
+    assert pdf_res.status == "ok" and pdf_res.result["via"] == "pdf"
+    assert pdf_res.result["truncated"] is True and pdf_res.result.get("hint")
+
+
+def test_find_centers_late_match_tracks_omitted_and_handles_unicode():
+    from tools.web.research_sections import find_result
+
+    # Single long paragraph with late match at >4000 chars
+    prefix = "background " * 400
+    text = prefix + "Museum of Modern Art in 1929."
+    res = find_result(URL, text, "html", "Museum", 4000)
+    assert res.status == "ok"
+    assert res.result["matches"] == 1
+    assert "Museum of Modern Art" in res.result["content"]
+    assert res.result["truncated"] is True
+    assert res.result.get("omitted") is True
+    # Returned [offset=N] must match exact slice in original text
+    first_line, body = res.result["content"].split("\n", 1)
+    off = int(first_line.removeprefix("[offset=").removesuffix("]"))
+    assert text[off:off + 20] == body[:20]
+
+    # Multiple paragraphs where a second matching block is skipped due to cap -> truncated=True
+    p1 = "Alpha Museum " + ("x" * 600)
+    p2 = "Beta Museum " + ("y" * 600)
+    multi = p1 + "\n\n" + p2
+    res2 = find_result(URL, multi, "html", "Museum", 700)
+    assert res2.result["matches"] == 2
+    assert res2.result["shown_matches"] == 1
+    assert res2.result["truncated"] is True
+
+    # Unicode casefold expansion ('Straße' matched by 'strasse')
+    uni = ("über " * 450) + "Große Straße 12 in Berlin."
+    res3 = find_result(URL, uni, "html", "strasse", 800)
+    assert res3.result["matches"] == 1
+    assert "Straße" in res3.result["content"]
+
+
+@pytest.mark.asyncio
+async def test_run_tree_coordinates_find_fetches_without_aliasing(public, monkeypatch):
+    import asyncio
+
+    from runtime.run_tree import RunTree
+
+    tree = RunTree({})
+    ctx = ToolContext("coord-find", {}, None, owner="_eval", work_root=str(public.root), run_tree=tree)
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    calls = []
+
+    class SlowFetch:
+        async def execute(self, args, c):
+            calls.append(dict(args))
+            started.set()
+            await gate.wait()
+            return ToolResult("ok", {"url": args["url"], "find": args.get("find", ""),
+                                     "content": f"body for {args.get('find', 'plain')}"})
+
+    tool = SlowFetch()
+    t1 = asyncio.create_task(tree.execute("web.fetch", tool, {"url": URL, "find": "alpha"}, ctx))
+    await started.wait()
+    # Simultaneous identical find must be deduplicated by RunTree pending guard
+    dup = await tree.execute("web.fetch", tool, {"url": URL, "find": "alpha"}, ctx)
+    assert dup.status == "error" and "Duplicate read" in dup.error
+    # Distinct find term and plain fetch must NOT alias with find="alpha"
+    t2 = asyncio.create_task(tree.execute("web.fetch", tool, {"url": URL, "find": "beta"}, ctx))
+    t3 = asyncio.create_task(tree.execute("web.fetch", tool, {"url": URL}, ctx))
+    gate.set()
+    r1, r2, r3 = await asyncio.gather(t1, t2, t3)
+    assert r1.status == "ok" and "alpha" in r1.result["content"]
+    assert r2.status == "ok" and "beta" in r2.result["content"]
+    assert r3.status == "ok" and "plain" in r3.result["content"]
+    assert len(calls) == 3

@@ -17,7 +17,13 @@ import time
 from fastapi import HTTPException
 
 from runtime import paths as _paths
-from runtime.scheduler import ScheduleStore, parse_cron, parse_every, parse_when
+from runtime.scheduler import (
+    ScheduleStore,
+    ScheduleStoreError,
+    parse_cron,
+    parse_every,
+    parse_when,
+)
 from runtime.trigger_store import TriggerStore
 from runtime.work_store import WorkStore
 from web import projects as PJ
@@ -123,7 +129,10 @@ def register(app, s):
 
     @app.get("/api/admin/schedules")
     async def admin_list_schedules():
-        return {"schedules": [_view(e) for e in _sched_store().list()]}
+        try:
+            return {"schedules": [_view(e) for e in _sched_store().list()]}
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
 
     @app.get("/api/admin/schedules/projects")
     async def admin_schedule_projects(owner: str):
@@ -134,24 +143,39 @@ def register(app, s):
     @app.post("/api/admin/schedules")
     async def admin_add_schedule(req: ScheduleCreateRequest):
         entry = _new_schedule(req, users, s.projects_dir)
-        return {"ok": True, "schedule": _view(_sched_store().add(entry))}
+        try:
+            return {"ok": True, "schedule": _view(_sched_store().add(entry))}
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
 
     @app.put("/api/admin/schedules/{sid}")
     async def admin_set_schedule_enabled(sid: str, req: ScheduleEnabledRequest):
-        if not _set_enabled(_sched_store(), _work_store(), sid, req.enabled):
+        try:
+            ok = _set_enabled(_sched_store(), _work_store(), sid, req.enabled)
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
+        if not ok:
             raise HTTPException(status_code=404, detail="no such schedule")
         return {"ok": True}
 
     @app.delete("/api/admin/schedules/{sid}")
     async def admin_delete_schedule(sid: str):
-        if not _sched_store().remove(sid, None):     # admin: any owner
+        try:
+            ok = _sched_store().remove(sid, None)     # admin: any owner
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
+        if not ok:
             raise HTTPException(status_code=404, detail="no such schedule")
         _work_store().cancel_source(sid, "schedule deleted before launch")
         return {"ok": True}
 
     @app.get("/api/admin/schedules/{sid}/history")
     async def admin_schedule_history(sid: str):
-        entry = next((e for e in _sched_store().list() if e.get("id") == sid), None)
+        try:
+            entries = _sched_store().list()
+        except ScheduleStoreError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
+        entry = next((e for e in entries if e.get("id") == sid), None)
         if entry is None:
             raise HTTPException(status_code=404, detail="no such schedule")
         out = {"runs": _work_store().history(schedule_id=sid)}

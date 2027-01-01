@@ -1718,6 +1718,44 @@ def test_normalize_exact():
     assert n("The Answer is 1,000.0!") == n("answer is 1000")
     assert n("  New   York,  USA ") == "new york usa"
     assert n("42") == n("42.0")
+    assert n("-10") == "-10" and n("\u221210") == "-10"
+    assert n("-10") != n("10")
+    assert n("1,5") != n("15")
+    assert n("1,000,000") == "1000000"
+    assert n("A") == "a" and n("The") == "the" and n("A") != n("The")
+    assert n("...") == ""
+
+
+def test_exact_matcher_signed_numbers_grouping_articles_and_ranges():
+    num_case = EvalCase(id="n", name="n", turns=["hi"],
+                        expect={"answer_exact_any": ["10"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(num_case, [_turn(answer="FINAL ANSWER: -10")]) != []
+    assert eval_runner.check_expectations(num_case, [_turn(answer="FINAL ANSWER: \u221210")]) != []
+    assert eval_runner.check_expectations(num_case, [_turn(answer="FINAL ANSWER: 10")]) == []
+
+    neg_case = EvalCase(id="neg", name="neg", turns=["hi"],
+                        expect={"answer_exact_any": ["-10"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(neg_case, [_turn(answer="FINAL ANSWER: -10")]) == []
+    assert eval_runner.check_expectations(neg_case, [_turn(answer="FINAL ANSWER: \u221210")]) == []
+    assert eval_runner.check_expectations(neg_case, [_turn(answer="FINAL ANSWER: 10")]) != []
+
+    comma_case = EvalCase(id="c", name="c", turns=["hi"],
+                          expect={"answer_exact_any": ["15"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(comma_case, [_turn(answer="FINAL ANSWER: 1,5")]) != []
+    big_case = EvalCase(id="b", name="b", turns=["hi"],
+                        expect={"answer_exact_any": ["1000000"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(big_case, [_turn(answer="FINAL ANSWER: 1,000,000")]) == []
+
+    letter_case = EvalCase(id="a", name="a", turns=["hi"],
+                           expect={"answer_exact_any": ["A"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(letter_case, [_turn(answer="FINAL ANSWER: A")]) == []
+    assert eval_runner.check_expectations(letter_case, [_turn(answer="FINAL ANSWER: The")]) != []
+    assert eval_runner.check_expectations(letter_case, [_turn(answer="FINAL ANSWER: ...")]) != []
+
+    span_case = EvalCase(id="bc", name="bc", turns=["hi"], tags=["browsecomp"],
+                         expect={"answer_exact_any": ["1988-96"]}, judge_rubric="r")
+    assert eval_runner.check_expectations(span_case, [_turn(answer="FINAL ANSWER: 1988-1996")]) == []
+    assert eval_runner.check_expectations(span_case, [_turn(answer="FINAL ANSWER: 1988-1995")]) != []
 
 
 def test_check_expectations_answer_exact_any():

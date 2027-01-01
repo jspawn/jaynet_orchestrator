@@ -14,10 +14,10 @@ from runtime import eval_integrity, eval_privacy, eval_runner, paths
 from runtime.config_loader import resolve_paths
 from runtime.discovery import Discovery
 from runtime.eval_cases import parse_case
+from runtime.eval_matching import MATCHER_VERSION, literal_exact, matches_exact_answer
 from runtime.eval_solo import LOCAL, SoloRuntime
 from runtime.run_tree import RunTree
 from runtime.tool_base import ToolResult
-from scripts.bench_evidence import normalize
 from tools.web import direct_search, search_rank
 from tools.web.search_fetch import _WIKIMEDIA_UA, _select_hits, _usable_search_url, search_origins
 
@@ -114,11 +114,16 @@ async def trial(rt, case, tree):
         if (tree.hits is None or result["status"] == "error" or setup.integrity.privacy.first
                 or setup.integrity.exposed or setup.integrity.backend_interrupted):
             raise RuntimeError("Incomplete or contaminated trial")
-        lines = (result.get("answer") or "").strip().splitlines()
+        full_answer = (result.get("answer") or "").strip()
+        lines = full_answer.splitlines()
         answer = lines[-1].split("FINAL ANSWER:")[-1].strip() if lines else ""
+        exact_vals = case.expect["answer_exact_any"]
         return dict(case=case.id, arm=tree.arm, leads=len(tree.hits), status=result["status"],
-                    exact=normalize(answer) in {normalize(v) for v in case.expect["answer_exact_any"]},
-                    answer=answer[:200], seconds=round(time.monotonic() - start, 2),
+                    exact=matches_exact_answer(full_answer, exact_vals, tags=case.tags),
+                    literal_exact=literal_exact(full_answer, exact_vals),
+                    exact_matcher_version=MATCHER_VERSION,
+                    answer=answer[:200], full_answer=full_answer,
+                    seconds=round(time.monotonic() - start, 2),
                     trace=result["run_id"], urls=[h["url"] for h in tree.hits])
     finally:
         _OPENING.reset(opening)

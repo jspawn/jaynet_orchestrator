@@ -171,3 +171,42 @@ def test_retry_timings_survive_retention_and_followup_excludes_same_turn(tmp_pat
     assert second["restore_s"] is None and second["load_s"] == 5
     assert diag["children"] == [{"preset": "second", "runs": 2, "ok": 0, "elapsed_s": 17}]
     store.close()
+
+
+def test_compare_and_delegation_report_agree_after_trace_pruning(tmp_path, monkeypatch):
+    trace_path = tmp_path / "trace.db"
+    monkeypatch.setattr(paths, "TRACE_DB", trace_path)
+    trace = Trace(trace_path)
+    store = EvalStore(tmp_path / "eval.db")
+    _trace(trace, "r-del", "child-1")
+    _trace(trace, "r-solo")
+    _trace(trace, "r-leg-del", "child-2")
+    ev_del = _snapshot(trace, "r-del", "full")
+    ev_solo = _snapshot(trace, "r-solo", "brain")
+    _record(store, "r-del", True, evidence=ev_del, label="full", name="c1")
+    _record(store, "r-solo", True, evidence=ev_solo, label="full", name="c1")
+    _record(store, "r-leg-del", True, evidence=None, label="legacy", name="c1")
+    trace.close()
+
+    # Before trace pruning: both persisted and legacy traces resolve.
+    before = {c["test_id"]: c["per_brain"] for c in store.compare_brains(["full", "legacy"])}["c1"]
+    rep_before = store.delegation_report(brain=["full"])
+    assert before["full"]["delegation_rate"] == 0.5
+    assert before["full"]["delegation_known"] == 2 and before["full"]["delegation_unknown"] == 0
+    assert rep_before["delegated"] == 1 and rep_before["unknown"] == 0
+    assert before["legacy"]["delegation_rate"] == 1.0
+    assert before["legacy"]["delegation_known"] == 1 and before["legacy"]["delegation_unknown"] == 0
+
+    # Prune trace.db completely: persisted delegation_json keeps full identical,
+    # while legacy row without saved evidence becomes unknown (rate None), not 0.
+    trace_path.unlink()
+    after = {c["test_id"]: c["per_brain"] for c in store.compare_brains(["full", "legacy"])}["c1"]
+    rep_after_full = store.delegation_report(brain=["full"])
+    rep_after_leg = store.delegation_report(brain=["legacy"])
+    assert after["full"]["delegation_rate"] == 0.5
+    assert after["full"]["delegation_known"] == 2 and after["full"]["delegation_unknown"] == 0
+    assert rep_after_full["delegated"] == 1 and rep_after_full["unknown"] == 0
+    assert after["legacy"]["delegation_rate"] is None
+    assert after["legacy"]["delegation_known"] == 0 and after["legacy"]["delegation_unknown"] == 1
+    assert rep_after_leg["delegated"] == 0 and rep_after_leg["unknown"] == 1
+    store.close()

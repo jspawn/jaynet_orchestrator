@@ -864,6 +864,39 @@ async def _trace_queries(rs, ctx, calls, automatic, emit):
         "requested": sum(_tc_function(tc).get("name") == "web.search" for tc in calls or [])})
 
 
+def _fetch_summary(data: dict) -> dict:
+    summary: dict = {"status": "ok", "url": data.get("url")}
+    if "find" in data:
+        summary["find"] = str(data["find"])[:200]
+    if "matches" in data:
+        summary["matches"] = int(data["matches"])
+    if "shown_matches" in data:
+        summary["shown_matches"] = int(data["shown_matches"])
+    for flag in ("thin", "truncated", "omitted", "indeterminate"):
+        if data.get(flag):
+            summary[flag] = True
+    for num_key in ("offset", "original_length", "captured_chars"):
+        if isinstance(data.get(num_key), int):
+            summary[num_key] = data[num_key]
+    if data.get("hint"):
+        summary["hint"] = str(data["hint"])[:240]
+    if isinstance(data.get("sections"), list) and data["sections"]:
+        summary["sections"] = [
+            {"offset": int(s["offset"]), "heading": str(s.get("heading", ""))[:80]}
+            for s in data["sections"][:8]
+            if isinstance(s, dict) and isinstance(s.get("offset"), int)
+        ]
+    if data.get("indeterminate"):
+        summary["inspection"] = "indeterminate (outside captured coverage)"
+    elif data.get("matches") == 0:
+        summary["inspection"] = "no matches"
+    elif data.get("thin"):
+        summary["inspection"] = "thin page skipped"
+    else:
+        summary["inspection"] = "see evidence"
+    return summary
+
+
 def _model_tool_text(plan):
     result = plan["result"]
     if plan.get("summarize") and result.status == "ok" and not result.private:
@@ -872,8 +905,8 @@ def _model_tool_text(plan):
             return json.dumps({"status": "ok", "leads": [str(h.get("title", ""))[:80]
                                                        for h in data[:10] if isinstance(h, dict)]})
         if (plan["name"] in ("web.fetch", "web.request") and isinstance(data, dict)
-                and (data.get("content") or data.get("body"))):
-            return json.dumps({"status": "ok", "url": data.get("url"), "inspection": "see evidence"})
+                and (data.get("content") or data.get("body") or "matches" in data or data.get("thin"))):
+            return json.dumps(_fetch_summary(data))
     return result.to_model_message()
 
 

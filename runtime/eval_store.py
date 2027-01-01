@@ -92,12 +92,6 @@ _TRANSCRIPT_CAP = 20_000      # chars stored per result
 _LOCK = threading.Lock()
 
 
-# Tools that hand work to a SPECIALIST model — the routing scorecard's
-# delegation signal (benchmark compare). agent.spawn/architect are same-brain
-# or planning verbs and deliberately NOT counted.
-_DELEGATION_TOOLS = ("specialist.delegate", "code.delegate")
-
-
 def _parse_run_ids(raw) -> list[str]:
     """results.run_ids is a JSON list column; tolerate junk."""
     try:
@@ -105,35 +99,6 @@ def _parse_run_ids(raw) -> list[str]:
         return [str(x) for x in out] if isinstance(out, list) else []
     except (TypeError, ValueError):
         return []
-
-
-def _delegating_runs(run_ids: list[str]) -> set[str]:
-    """The subset of run ids whose trace shows a specialist delegation
-    (a tool_result row naming one of _DELEGATION_TOOLS). Trace is
-    operational and retention-pruned — a missing/unreadable trace db
-    degrades the rate to 0, never fails the compare."""
-    if not run_ids:
-        return set()
-    from runtime import paths
-    con = None
-    try:
-        con = sqlite3.connect(f"file:{paths.TRACE_DB}?mode=ro", uri=True)
-        ph = ",".join("?" for _ in _DELEGATION_TOOLS)
-        found: set[str] = set()
-        for offset in range(0, len(run_ids), 500):
-            chunk = run_ids[offset:offset + 500]
-            marks = ",".join("?" for _ in chunk)
-            rows = con.execute(
-                "SELECT DISTINCT run_id FROM events WHERE run_id IN (" + marks + ")"
-                " AND kind='tool_result' AND json_extract(payload_json,'$.tool')"
-                " IN (" + ph + ")", [*chunk, *_DELEGATION_TOOLS]).fetchall()
-            found.update(r[0] for r in rows)
-        return found
-    except Exception:
-        return set()
-    finally:
-        if con is not None:
-            con.close()
 
 _JUDGE_OFF = "none (judge: off)"
 _JUDGED_SCORE_SQL = (
@@ -643,17 +608,19 @@ class EvalStore:
         return [r["brain"] for r in rows]
 
     def compare_brains(self, brains: list[str],
-                       since_ts: float | None = None) -> list[dict]:
+                       since_ts: float | None = None,
+                       trace_db=None) -> list[dict]:
         """Per-test aggregates split by brain label — the benchmark matrix.
         Each row carries per_brain[label] = {runs, pass_rate, avg_score,
         avg_cost_usd, avg_elapsed_s, avg_resolution_s, avg_tokens, avg_cache_hit_ratio,
-        delegation_rate}; labels
+        delegation_rate, delegation_known, delegation_unknown}; labels
         with no runs for a test are simply absent from the map.
-        delegation_rate is the routing scorecard's number 1: the fraction
-        of runs whose trace shows a specialist delegation (the
-        _DELEGATION_TOOLS set) — how willingly the brain hands work off."""
+        delegation_rate prefers persisted delegation_json and falls back to
+        complete legacy traces, reporting unknown coverage separately instead
+        of counting pruned traces as undelegated."""
         if not brains:
             return []
+        from runtime.eval_delegation import _observations
         marks = ",".join("?" for _ in brains)
         tail, tail_args = self._since(since_ts)
         where = " WHERE brain IN (" + marks + ") AND " + _VALID_RESULT + (
@@ -661,25 +628,23 @@ class EvalStore:
         args = [*brains, *tail_args]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT test_id, brain, passed, score, judge_model, cost_usd,"
-                " elapsed_s, tokens, run_ids, cache_hit_ratio FROM results" + where +
-                " ORDER BY test_id, brain", args).fetchall()
-        all_ids = [rid for r in rows
-                   for rid in _parse_run_ids(r["run_ids"])]
-        delegating = _delegating_runs(all_ids)
+                "SELECT id, test_id, brain, passed, score, judge_model, cost_usd,"
+                " elapsed_s, tokens, run_ids, cache_hit_ratio, delegation_json"
+                " FROM results" + where + " ORDER BY test_id, brain", args).fetchall()
+        observed = list(_observations(rows, trace_db=trace_db))
         cells: dict[str, dict[str, list]] = {}
-        for r in rows:
-            cells.setdefault(r["test_id"], {}).setdefault(r["brain"], []).append(r)
+        for r, evidence in observed:
+            cells.setdefault(r["test_id"], {}).setdefault(r["brain"], []).append((r, evidence))
         out = []
         for test_id, per in cells.items():
             per_brain = {}
-            for label, rs in per.items():
+            for label, items in per.items():
+                rs = [r for r, _ in items]
                 scores = [s for r in rs if (s := _judged_score(r)) is not None]
                 # The legacy elapsed column defaults to zero for unmeasured runs.
                 times = [r["elapsed_s"] for r in rs if r["passed"] and (r["elapsed_s"] or 0) > 0]
-                delegated = sum(
-                    1 for r in rs
-                    if delegating & set(_parse_run_ids(r["run_ids"])))
+                known = [ev for _, ev in items if ev is not None]
+                delegated = sum(1 for ev in known if ev.get("calls"))
                 ratios = [r["cache_hit_ratio"] for r in rs
                           if r["cache_hit_ratio"] is not None]
                 per_brain[label] = {
@@ -695,7 +660,9 @@ class EvalStore:
                     # and don't count)
                     "avg_cache_hit_ratio": (sum(ratios) / len(ratios))
                                            if ratios else None,
-                    "delegation_rate": delegated / len(rs)}
+                    "delegation_rate": (delegated / len(known)) if known else None,
+                    "delegation_known": len(known),
+                    "delegation_unknown": len(rs) - len(known)}
             out.append({"test_id": test_id, "per_brain": per_brain})
         return sorted(out, key=lambda c: c["test_id"])
 

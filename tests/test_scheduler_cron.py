@@ -83,9 +83,40 @@ def test_dow_7_is_sunday():
 def test_invalid_expressions_raise():
     now = _local(2026, 10, 14, 0, 0)
     for bad in ("", "not cron at all", "* * * *", "61 * * * *", "* 25 * * *",
-                "0 0 32 * *", "*/0 * * * *", "1-2-3 * * * *", "0 0 * 13 *"):
+                "0 0 32 * *", "*/0 * * * *", "1-2-3 * * * *", "0 0 * 13 *",
+                "0, 9 * * *", ",0 9 * * *", "0,,5 9 * * *", "/5 * * * *",
+                "0/ * * * *", "0,9/ 9 * * *"):
         with pytest.raises(ValueError):
             parse_cron(bad, now)
+
+
+def test_dst_fallback_and_spring_forward(monkeypatch):
+    import os
+    old_tz = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "Europe/Zurich")
+    time.tzset()
+    try:
+        # Fall-back 2027-10-31: 02:30 occurs at +02:00 (fold 0) then +01:00 (fold 1).
+        midnight = datetime(2027, 10, 31, 0, 0, fold=0).astimezone().timestamp()
+        first = datetime(2027, 10, 31, 2, 30, fold=0).astimezone().timestamp()
+        nxt = parse_cron("30 2 * * *", midnight)
+        assert nxt == first
+        # Between folds (02:35 +02:00): must NOT fire again on fold 1 (02:30 +01:00).
+        between = datetime(2027, 10, 31, 2, 35, fold=0).astimezone().timestamp()
+        nxt_after = parse_cron("30 2 * * *", between)
+        lt = time.localtime(nxt_after)
+        assert (lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, lt.tm_min) == (2027, 11, 1, 2, 30)
+        # Spring-forward 2027-03-28: 02:30 does not exist -> skips to 2027-03-29 02:30.
+        spring_mid = datetime(2027, 3, 28, 0, 0).astimezone().timestamp()
+        nxt_spring = parse_cron("30 2 * * *", spring_mid)
+        lt_s = time.localtime(nxt_spring)
+        assert (lt_s.tm_year, lt_s.tm_mon, lt_s.tm_mday, lt_s.tm_hour, lt_s.tm_min) == (2027, 3, 29, 2, 30)
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
 
 
 def test_stepped_value_without_range_means_to_max():

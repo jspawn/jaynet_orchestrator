@@ -94,7 +94,12 @@ async def test_create_validation_errors(tmp_path, web_app, web_client):
             {"owner": "alice", "prompt": "x", "kind": "hourly"},
             {"owner": "alice", "prompt": "x", "kind": "once", "when": "someday"},
             {"owner": "alice", "prompt": "x", "kind": "every", "every": "often"},
+            {"owner": "alice", "prompt": "x", "kind": "every", "every": "0m"},
             {"owner": "alice", "prompt": "x", "kind": "cron", "cron": "bogus"},
+            {"owner": "alice", "prompt": "x", "kind": "cron", "cron": "0, 9 * * *"},
+            {"owner": "alice", "prompt": "x", "kind": "cron", "cron": ",0 9 * * *"},
+            {"owner": "alice", "prompt": "x", "kind": "cron", "cron": "0,,5 9 * * *"},
+            {"owner": "alice", "prompt": "x", "kind": "cron", "cron": "/5 * * * *"},
             {"owner": "alice", "prompt": "x", "kind": "cron",
              "cron": "0 0 30 2 *"},
             {"owner": "alice", "prompt": "x", "kind": "once", "when": "+1h",
@@ -246,6 +251,32 @@ async def test_non_admin_is_forbidden(tmp_path, web_app, web_client):
     app = web_app()
     app.state.users.create("alice", "alicepass")
     _point_store(app, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_user_route_rejects_malformed_cron_and_corrupt_store_503(tmp_path, web_app, web_client):
+    app = web_app()
+    app.state.users.create("alice", "alicepass")
+    app.state.users.set_schedules_allowed("alice", True)
+    store = _point_store(app, tmp_path)
+    async with web_client(app, username="alice", password="alicepass") as c:
+        for bad_cron in ("0, 9 * * *", ",0 9 * * *", "0,,5 9 * * *", "/5 * * * *"):
+            r = await c.post("/api/user/schedules", json={
+                "prompt": "x", "kind": "cron", "cron": bad_cron})
+            assert r.status_code == 400, (bad_cron, r.status_code, r.text)
+        r0 = await c.post("/api/user/schedules", json={
+            "prompt": "x", "kind": "every", "every": "0m"})
+        assert r0.status_code == 400
+        # Valid stepped range still accepted
+        ok = await c.post("/api/user/schedules", json={
+            "prompt": "x", "kind": "cron", "cron": "0 9-17/2 * * *"})
+        assert ok.status_code == 200
+        # Corrupt store returns 503 and preserves file contents
+        store.path.write_text('[{"id": "keep"')
+        r_corrupt = await c.post("/api/user/schedules", json={
+            "prompt": "y", "kind": "every", "every": "1h"})
+        assert r_corrupt.status_code == 503
+        assert store.path.read_text() == '[{"id": "keep"'
     async with web_client(app, username="alice", password="alicepass") as c:
         assert (await c.get("/api/admin/schedules")).status_code == 403
         r = await c.post("/api/admin/schedules", json={

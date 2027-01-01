@@ -1319,8 +1319,12 @@ async def test_benchmark_compare_tokens_and_delegation(evalapp, web_client,
                 " VALUES ('r1', 0, 'tool_result', ?)",
                 (_json.dumps({"tool": "specialist.delegate"}),))
     con.execute("INSERT INTO events (run_id, ts, kind, payload_json)"
+                " VALUES ('r1', 1, 'run_finish', '{}')")
+    con.execute("INSERT INTO events (run_id, ts, kind, payload_json)"
                 " VALUES ('r2', 0, 'tool_result', ?)",
                 (_json.dumps({"tool": "fs.read"}),))
+    con.execute("INSERT INTO events (run_id, ts, kind, payload_json)"
+                " VALUES ('r2', 1, 'run_finish', '{}')")
     con.commit()
     con.close()
     monkeypatch.setattr(paths, "TRACE_DB", db)
@@ -1347,7 +1351,11 @@ async def test_benchmark_compare_tokens_and_delegation(evalapp, web_client,
         per = {x["test_id"]: x for x in r.json()["cases"]}["smoke-case"]["per_brain"]
         assert per["full"]["avg_tokens"] == 200
         assert per["full"]["delegation_rate"] == 0.5      # r1 delegated, r2 not
-        assert per["brain-only"]["delegation_rate"] == 0  # r3 has no trace rows
+        assert per["full"]["delegation_known"] == 2
+        assert per["full"]["delegation_unknown"] == 0
+        assert per["brain-only"]["delegation_rate"] is None  # r3 has no trace rows
+        assert per["brain-only"]["delegation_known"] == 0
+        assert per["brain-only"]["delegation_unknown"] == 1
         assert per["brain-only"]["avg_tokens"] == 500
 
 

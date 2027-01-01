@@ -13,6 +13,7 @@ from runtime.discovery import Discovery
 from runtime.eval_cases import parse_case
 from runtime.tool_base import ToolResult
 from scripts.bench_search_handoff import LOCAL, DiagnosticRuntime, OpeningTree, clean_rows, trial
+from tools.web import research_sections
 from tools.web.research_sections import find_result
 
 
@@ -57,9 +58,89 @@ class Frozen(OpeningTree):
 
     def __init__(self, config, query, hits, pages, capture):
         super().__init__(config, query, hits)
+        self._config = config or {}
         self.pages = pages
         self.capture = capture
         self.arm = "replay"
+
+    def _freeze_page(self, url, result, ctx):
+        if result.status != "ok" or not isinstance(result.result, dict):
+            return None
+        saved = dict(result.result)
+        cached = None
+        for (req_id, work_root, cached_url), val in self.sections.items():
+            if (cached_url == url and req_id == getattr(ctx, "request_id", None)
+                    and work_root == str(getattr(ctx, "work_root", ""))):
+                cached = val
+                break
+        if cached is not None:
+            full_text, via, clipped = cached
+            saved["content"] = full_text[:research_sections._LIMIT]
+            saved["via"] = via
+            saved["captured_chars"] = len(saved["content"])
+            saved["original_length"] = max(len(full_text), int(saved.get("original_length") or len(full_text)))
+            saved["complete"] = (saved["captured_chars"] >= saved["original_length"] and not clipped)
+            return saved
+        text = saved.get("content", "")
+        saved["captured_chars"] = len(text)
+        saved["original_length"] = max(len(text), int(saved.get("original_length") or len(text)))
+        saved["complete"] = (saved["captured_chars"] >= saved["original_length"] and not saved.get("truncated"))
+        return saved
+
+    @staticmethod
+    def _replay_find(url, text, query, cap, captured_chars, original_length, incomplete):
+        found = find_result(url, text, "replay", query, cap, clipped=incomplete)
+        found.result["original_length"] = original_length
+        found.result["captured_chars"] = captured_chars
+        if incomplete:
+            found.result["truncated"] = True
+            if found.result["matches"] == 0:
+                found.result["indeterminate"] = True
+                found.result["content"] = (
+                    f"No matches for {query!r} in captured prefix "
+                    f"({captured_chars} of {original_length} chars); "
+                    f"remainder outside replay coverage (indeterminate)."
+                )
+                found.result["hint"] = (
+                    f"Frozen replay captured {captured_chars} of {original_length} chars; "
+                    f"absence outside captured coverage is indeterminate."
+                )
+            else:
+                found.result["hint"] = (
+                    f"Frozen replay covers {captured_chars} of {original_length} chars; "
+                    f"later matches may exist beyond captured coverage."
+                )
+        return found
+
+    @staticmethod
+    def _replay_slice(url, page, text, start, cap, captured_chars, original_length, incomplete):
+        if start >= captured_chars:
+            if incomplete and start < original_length:
+                return ToolResult(
+                    "error", None,
+                    error=f"Indeterminate in frozen replay: offset {start} is beyond captured coverage "
+                          f"({captured_chars} of {original_length} chars).",
+                )
+            return ToolResult("error", None, error="No text at this offset.")
+        chunk = text[start:start + cap]
+        end = start + len(chunk)
+        more_captured = end < captured_chars
+        more_original = end < original_length
+        out = {k: v for k, v in page.items()
+               if k not in ("content", "offset", "truncated", "hint", "sections")}
+        out.update(url=url, via=page.get("via", "replay"), content=chunk,
+                   truncated=more_original or incomplete,
+                   original_length=original_length, captured_chars=captured_chars)
+        if start:
+            out["offset"] = start
+        if more_captured:
+            out["hint"] = f"Continue at offset={end}"
+        elif incomplete:
+            out["hint"] = (
+                f"Reached end of frozen replay coverage ({captured_chars} of "
+                f"{original_length} chars); remainder outside replay coverage."
+            )
+        return ToolResult("ok", out)
 
     async def execute(self, name, tool, args, ctx):
         policy = eval_privacy.current()
@@ -77,14 +158,22 @@ class Frozen(OpeningTree):
             result = await super().execute(name, tool, args, ctx)
             if result.private:
                 raise RuntimeError("Unexpected private source")
-            self.pages[url] = result.result if result.status == "ok" else None
+            self.pages[url] = self._freeze_page(url, result, ctx)
         page = self.pages.get(url)
         if not page:
             return ToolResult("error", None, error="Page unavailable in frozen replay.")
+        text = page.get("content", "")
+        captured_chars = int(page.get("captured_chars") or len(text))
+        original_length = max(captured_chars, int(page.get("original_length") or captured_chars))
+        incomplete = (page.get("complete") is False) or (captured_chars < original_length)
+        web_cfg = (self._config.get("tools") or {}).get("web", {})
+        cap = max(1, min(int(args.get("max_chars") or 20000), int(web_cfg.get("max_content_chars", 50000))))
         if args.get("find"):
-            return find_result(url, page.get("content", ""), "replay", args["find"], 4000)
-        start = int(args.get("offset") or 0)
-        return ToolResult("ok", {**page, "content": page.get("content", "")[start:start+int(args.get("max_chars", 20000))]})
+            return self._replay_find(
+                url, text, str(args["find"]).strip()[:200], cap, captured_chars, original_length, incomplete
+            )
+        start = max(0, int(args.get("offset") or 0))
+        return self._replay_slice(url, page, text, start, cap, captured_chars, original_length, incomplete)
 
 
 async def compare(cases, previous: Path | None = None, stage="replay"):

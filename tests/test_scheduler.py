@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from runtime.scheduler import ScheduleStore, parse_every, parse_when
+from runtime.scheduler import ScheduleStore, ScheduleStoreError, parse_every, parse_when
 from runtime.tool_base import ToolContext
 from runtime.work_store import WorkStore
 from tools.schedule.schedule import ScheduleAdd, ScheduleList, ScheduleRemove
@@ -28,8 +28,12 @@ def test_parse_every():
     assert parse_every("2h") == 7200
     assert parse_every("1d") == 86400
     assert parse_every("1w") == 604800
-    with pytest.raises(ValueError):
-        parse_every("soon")
+    for bad in ("soon", "0m", "0h", "0d", "0w"):
+        with pytest.raises(ValueError):
+            parse_every(bad)
+    # Relative one-shot parsing stays independent
+    now = 1_000_000.0
+    assert parse_when("+0m", now) == now
 
 
 def test_parse_when_relative_and_iso():
@@ -106,11 +110,36 @@ def test_manual_disable_is_distinct_from_consumed_one_shot(tmp_path):
     assert "manual_disabled" not in s.list()[0]
 
 
-def test_store_tolerates_missing_and_corrupt_file(tmp_path):
+def test_store_missing_is_empty_and_corrupt_preserves_file(tmp_path):
     s = ScheduleStore(str(tmp_path / "missing.json"))
     assert s.list() == []
-    (tmp_path / "bad.json").write_text("{nope")
-    assert ScheduleStore(str(tmp_path / "bad.json")).list() == []
+
+    bad = tmp_path / "bad.json"
+    bad_raw = '[{"id": "keep", "prompt": "important"'
+    bad.write_text(bad_raw)
+    bad_store = ScheduleStore(str(bad))
+    with pytest.raises(ScheduleStoreError):
+        bad_store.list()
+    with pytest.raises(ScheduleStoreError):
+        bad_store.add({"owner": "a", "prompt": "new", "kind": "once", "next_fire": 1.0})
+    assert bad.read_text() == bad_raw
+
+    wrong_type = tmp_path / "obj.json"
+    wrong_raw = '{"not": "a list"}'
+    wrong_type.write_text(wrong_raw)
+    wt_store = ScheduleStore(str(wrong_type))
+    with pytest.raises(ScheduleStoreError):
+        wt_store.list()
+    with pytest.raises(ScheduleStoreError):
+        wt_store.add({"owner": "a", "prompt": "new", "kind": "once", "next_fire": 1.0})
+    assert wrong_type.read_text() == wrong_raw
+
+    ctx = _ctx("alice", bad)
+    r = _run(ScheduleAdd(), {"prompt": "x", "every": "1h"}, ctx)
+    assert r.status == "error" and "corrupt" in r.error
+    assert bad.read_text() == bad_raw
+    r0 = _run(ScheduleAdd(), {"prompt": "x", "every": "0m"}, _ctx("alice", tmp_path / "ok.json"))
+    assert r0.status == "error" and "positive" in r0.error
 
 
 # ---- tools ----

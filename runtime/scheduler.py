@@ -13,12 +13,17 @@ import re
 import threading
 import time
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 _REL_RE = re.compile(r"^\+(\d+)([mhdw])$")
 _EVERY_RE = re.compile(r"^(\d+)([mhdw])$")
 _UNIT = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+class ScheduleStoreError(RuntimeError):
+    """Raised when the schedule store exists but cannot be safely loaded."""
+
 
 # Serializes load→mutate→save across all store instances in this process —
 # the store is instantiated per call (tools/schedule) and once per web server
@@ -29,11 +34,14 @@ _STORE_LOCK = threading.Lock()
 
 
 def parse_every(value: str) -> int:
-    """'30m'/'2h'/'1d'/'1w' -> seconds."""
+    """'30m'/'2h'/'1d'/'1w' -> positive seconds."""
     m = _EVERY_RE.match((value or "").strip().lower())
     if not m:
         raise ValueError(f"invalid interval {value!r} (use e.g. '30m', '2h', '1d', '1w')")
-    return int(m.group(1)) * _UNIT[m.group(2)]
+    seconds = int(m.group(1)) * _UNIT[m.group(2)]
+    if seconds <= 0:
+        raise ValueError(f"recurring interval must be positive: {value!r}")
+    return seconds
 
 
 def parse_when(value: str, now: float | None = None) -> float:
@@ -53,34 +61,61 @@ def parse_when(value: str, now: float | None = None) -> float:
     return dt.timestamp()
 
 
+def _cron_int(token: str, spec: str) -> int:
+    if not token or not token.isascii() or not token.isdigit():
+        raise ValueError(f"invalid integer {token!r} in cron field {spec!r}")
+    return int(token)
+
+
 def _cron_field(spec: str, lo: int, hi: int) -> set[int]:
     """One cron field -> its set of allowed values. Supports `*`, `*/n`,
     `a`, `a-b`, `a-b/n` and comma lists of those. A stepped value without a
     range (`5/10`) means `5-hi/10`, standard cron semantics."""
+    if not spec:
+        raise ValueError(f"empty cron field {spec!r}")
     out: set[int] = set()
     for part in spec.split(","):
+        if not part:
+            raise ValueError(f"empty list component in cron field {spec!r}")
         had_step = "/" in part
         step = 1
         if had_step:
             part, _, st = part.partition("/")
-            step = int(st)                    # ValueError on junk -> caller
+            if not part:
+                raise ValueError(f"missing step base in cron field {spec!r}")
+            step = _cron_int(st, spec)
             if step < 1:
                 raise ValueError(f"invalid step in cron field {spec!r}")
-        if part in ("*", ""):
+        if part == "*":
             a, b = lo, hi
         elif "-" in part:
             a_s, _, b_s = part.partition("-")
-            a, b = int(a_s), int(b_s)
+            a, b = _cron_int(a_s, spec), _cron_int(b_s, spec)
         elif had_step:
-            a, b = int(part), hi
+            a, b = _cron_int(part, spec), hi
         else:
-            a = b = int(part)
+            a = b = _cron_int(part, spec)
         if a < lo or b > hi or a > b:
             raise ValueError(f"cron value out of range ({lo}-{hi}): {part!r}")
         out.update(range(a, b + 1, step))
     if not out:
         raise ValueError(f"empty cron field {spec!r}")
     return out
+
+
+def _first_local_instant(day: date, h: int, m: int) -> float | None:
+    """Resolve a local wall-clock minute across DST transitions.
+    Nonexistent spring-forward minutes return None; ambiguous fall-back
+    minutes return the earliest valid instant (first occurrence only)."""
+    valid: list[float] = []
+    for fold in (0, 1):
+        ts = datetime(day.year, day.month, day.day, h, m, fold=fold).astimezone().timestamp()
+        back = time.localtime(ts)
+        if (back.tm_year, back.tm_mon, back.tm_mday, back.tm_hour, back.tm_min) == (
+            day.year, day.month, day.day, h, m
+        ):
+            valid.append(float(ts))
+    return min(valid) if valid else None
 
 
 def parse_cron(expr: str, now: float) -> float:
@@ -122,15 +157,11 @@ def parse_cron(expr: str, now: float) -> float:
         day_ok = (dom_ok or dow_ok) if either_day else (dom_ok and dow_ok)
         if day_ok and day.month in months:
             for h, m in times:
-                t = time.mktime((day.year, day.month, day.day,
-                                 h, m, 0, 0, 0, -1))
-                back = time.localtime(t)
-                # A DST-nonexistent local minute normalizes to a shifted real
-                # one — skip it (documented semantics), don't fire shifted.
-                if (back.tm_hour, back.tm_min) != (h, m):
+                t = _first_local_instant(day, h, m)
+                if t is None:
                     continue
                 if t > now:
-                    return float(t)
+                    return t
         day += timedelta(days=1)
     raise ValueError(f"cron {expr!r} has no fire time within ~4 years")
 
@@ -141,10 +172,20 @@ class ScheduleStore:
 
     def _load(self) -> list[dict]:
         try:
-            data = json.loads(self.path.read_text())
-            return data if isinstance(data, list) else []
-        except (OSError, ValueError):
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return []
+        except OSError as exc:
+            raise ScheduleStoreError(f"failed to read schedule store {self.path}: {exc}") from exc
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ScheduleStoreError(f"corrupt schedule store {self.path}: {exc}") from exc
+        if not isinstance(data, list):
+            raise ScheduleStoreError(
+                f"invalid schedule store {self.path}: expected JSON list, got {type(data).__name__}"
+            )
+        return data
 
     def _save(self, entries: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
