@@ -5,6 +5,14 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.88.2 — 2027-01-01
+
+- **NemoChonk FITQ 2.0 and DFlash2 launcher support.** Updated
+  `runtime/launch_argv.py` so Saber NemoChonk presets accept both FITQ 1.0
+  (`model.fitq`) and FITQ 2.0 (`fitq_manifest.json`) model folders and forward
+  an optional `MTP_MODEL` DFlash2 drafter directory (`config.json` or
+  `fitq_manifest.json`) via `NEMOCHONK_DFLASH2`.
+
 ## 1.88.1 — 2027-01-01
 
 - **Scoring parity and exact matching (`J-01`, `J-03`).** Extracted

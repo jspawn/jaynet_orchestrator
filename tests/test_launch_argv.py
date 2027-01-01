@@ -744,5 +744,24 @@ def test_saber_nemochonk_maps_fitq_tp2_and_validates(tmp_path):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
     conf["MAX_NUM_SEQS"] = "1"
     (model / "model.fitq").unlink()
-    with pytest.raises(ValueError, match="model.fitq"):
+    with pytest.raises(ValueError, match="model.fitq/fitq_manifest.json"):
         build_argv("saber", conf, **_kwargs(gpu="0,1"))
+
+    # FITQ 2.0 folder + DFlash2 drafter
+    (model / "fitq_manifest.json").write_text("{}")
+    draft = tmp_path / "nemochonk-dflash2"
+    draft.mkdir()
+    (draft / "config.json").write_text("{}")
+    conf["MTP_MODEL"] = str(draft)
+    _, env2, warns2 = build_argv(
+        "saber", conf, **_kwargs(gpu="0,1", alias="nemochonk-nano-95b-fitq2-saber-tp2"))
+    assert env2["NEMOCHONK_MODEL"] == str(model)
+    assert env2["NEMOCHONK_DFLASH2"] == str(draft)
+    assert warns2 == []
+
+    (draft / "config.json").unlink()
+    with pytest.raises(ValueError, match="DFlash2 missing"):
+        build_argv("saber", conf, **_kwargs(gpu="0,1"))
+    (draft / "fitq_manifest.json").write_text("{}")
+    _, env3, _ = build_argv("saber", conf, **_kwargs(gpu="0,1"))
+    assert env3["NEMOCHONK_DFLASH2"] == str(draft)

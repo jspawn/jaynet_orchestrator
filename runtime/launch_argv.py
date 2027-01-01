@@ -481,10 +481,11 @@ def _saber_qwen4_env(conf: dict[str, str], cards: list[str], *, host: str,
 
 def _saber_nemochonk_env(conf: dict[str, str], cards: list[str], *, host: str,
                          port: str, alias: str) -> dict[str, str]:
-    """Validate a native FITQ NemoChonk (Mistral 5) TP=2/EP=2 directory and render its env."""
+    """Validate a native FITQ 1.0/2.0 NemoChonk (Mistral 5) TP=2/EP=2 directory and render its env."""
     if len(cards) != 2:
         raise ValueError("saber NemoChonk needs two GPUs (TP=2)")
     model = (conf.get("MODEL_PATH") or "").strip()
+    draft = (conf.get("MTP_MODEL") or "").strip()
     repo = (conf.get("SABER_REPO") or "").strip()
     binary = (conf.get("SABER_BIN") or "").strip()
     if repo and not os.path.isdir(repo):
@@ -493,12 +494,22 @@ def _saber_nemochonk_env(conf: dict[str, str], cards: list[str], *, host: str,
         raise ValueError(f"saber NemoChonk binary not found: {binary}")
     if not os.path.isdir(model):
         raise ValueError(f"saber NemoChonk model directory not found: {model}")
-    for relative in ("model.fitq", "tekken.json"):
-        if not os.path.isfile(os.path.join(model, relative)):
-            raise ValueError(f"saber NemoChonk model file not found: {model}/{relative}")
+    if not (os.path.isfile(os.path.join(model, "model.fitq"))
+            or os.path.isfile(os.path.join(model, "fitq_manifest.json"))):
+        raise ValueError(
+            f"saber NemoChonk model missing model.fitq/fitq_manifest.json: {model}")
+    if not os.path.isfile(os.path.join(model, "tekken.json")):
+        raise ValueError(f"saber NemoChonk model file not found: {model}/tekken.json")
     if not (os.path.isfile(os.path.join(model, "params.json"))
             or os.path.isfile(os.path.join(model, "config.json"))):
         raise ValueError(f"saber NemoChonk model missing params.json/config.json: {model}")
+    if draft:
+        if not os.path.isdir(draft):
+            raise ValueError(f"saber NemoChonk DFlash2 directory not found: {draft}")
+        if not (os.path.isfile(os.path.join(draft, "config.json"))
+                or os.path.isfile(os.path.join(draft, "fitq_manifest.json"))):
+            raise ValueError(
+                f"saber NemoChonk DFlash2 missing config.json/fitq_manifest.json: {draft}")
     if (conf.get("MAX_NUM_SEQS") or "1") != "1":
         raise ValueError("saber NemoChonk currently serves one request at a time")
     env = {
@@ -506,6 +517,8 @@ def _saber_nemochonk_env(conf: dict[str, str], cards: list[str], *, host: str,
         "NEMOCHONK_MODEL": model, "MODEL": alias or "NemoChonk-Nano-95B-A7B-Preview",
         "CNAME": f"saber-jaynet-{port}", "HIP_DEVICES": ",".join(cards),
     }
+    if draft:
+        env["NEMOCHONK_DFLASH2"] = draft
     if repo:
         env["SABER_REPO"] = repo
     if binary:
