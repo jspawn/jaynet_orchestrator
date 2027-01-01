@@ -68,6 +68,14 @@ class BudgetsConfig(_Section):
 
 class EvalConfig(_Section):
     search_control_interval: int = 5
+    public_readers: str = "off"
+    reader_per_search: int = 8
+    reader_total: int = 32
+    reader_parallel: int = 3
+    reader_facts: int = 6
+    reader_input: int = 4096
+    reader_output: int = 384
+    reader_context: int = 2000
     public_auto_swarm: bool = True
     public_prefer_brain_swarm: bool = False
     public_swarm_iterations: int = 32

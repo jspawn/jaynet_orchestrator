@@ -5,6 +5,20 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.88.0 — 2027-01-01
+
+- **Public research readers.** Verified public evals on local models can
+  enable automatic source inspection with `eval.public_readers`. Choose
+  `passages` for deterministic excerpts or `facts` for isolated local
+  extraction with quote checks. The default remains `off`.
+- **Evidence ranking.** Readers share a bounded case board. The brain sees
+  ranked candidates, source links, competing values and missing clues.
+  Folded bullet lists retain later clues, and page-confirmed document
+  titles can earn a reserved evidence slot.
+- **Diagnostics.** Added reader usage events, frozen replay and live
+  comparison scripts, and per-trial scoring. See `docs/testing.md` for
+  configuration and measurement details.
+
 ## 1.87.7 — 2027-01-01
 
 - **Evaluation integrity.** Broadened benchmark source exclusion to cover

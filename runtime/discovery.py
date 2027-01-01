@@ -50,9 +50,26 @@ def _anchors(text):
         "research", "investigate", "search", "please", "sources", "online", "independent"}
 
 
+# Folded YAML and copied lists can place every bullet on one line.
+# Require a list introduction and at least two markers. Numeric ranges
+# and hyphenated names should stay inside their original clue.
+_INLINE_BULLET = re.compile(r"(?:^|\s)[•*-]\s+(?=[^\W\d_])")
+
+
+def _unfold_list(text):
+    intro = re.search(r"(?:^|:)\s*(?=[•*-]\s+)", text)
+    if not intro:
+        return text
+    start = intro.end()
+    body = text[start:]
+    if len(_INLINE_BULLET.findall(body)) < 2:
+        return text
+    return text[:start] + _INLINE_BULLET.sub("\n", body)
+
+
 def _clues(question):
     text = question[:4000].split("\nResearch carefully using primary sources.")[0]
-    parts = [" ".join(piece.split()) for piece in _SPLIT.split(text)]
+    parts = [" ".join(piece.split()) for piece in _SPLIT.split(_unfold_list(text))]
     parts = [p if len(p) <= 180 else p[:181].rsplit(" ", 1)[0][:180] for p in parts]
     unique = list(dict.fromkeys(p for p in parts if _anchors(p)))
     for i in reversed(range(len(unique) - 1)):

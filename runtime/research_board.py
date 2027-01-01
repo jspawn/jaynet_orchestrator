@@ -53,6 +53,7 @@ class ResearchBoard:
         self.pages: dict[str, dict] = {}
         self.failures: dict[str, str] = {}
         self.reports: deque[dict] = deque(maxlen=12)
+        self.readers = None
         self.sequence = 0
         self.revisits: Counter[int] = Counter()
         self.topics: deque[tuple[set[str], set[tuple]]] = deque(maxlen=24)

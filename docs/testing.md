@@ -286,6 +286,80 @@ needed. Workers stay non-admin. Only verified live identities receive
 requests. If none qualify, fanout uses the default route. Disable the
 setting to use only already running replicas.
 
+### Automatic source readers
+
+`eval.public_readers` controls an experiment for verified public research
+evals with a local model and permission to run `web.fetch`. It leaves
+ordinary conversations and cloud brains alone.
+
+| Setting | How the brain receives evidence |
+|---|---|
+| `off` (default) | The normal web tools, discovery map and research notes |
+| `passages` | Bounded automatic fetches and ranked extracts selected without model calls |
+| `facts` | The same fetches plus isolated, tool-free calls to the current local model |
+
+After a successful search, the harness reserves up to `reader_per_search`
+new URLs (8) against the case's `reader_total` (32). It skips duplicates,
+query echoes and excluded sources. A failed attempt consumes its reservation.
+Explicit page requests remain possible within the normal tool budget.
+The pool uses batches of up to `reader_parallel` (3). Model concurrency
+limits still apply. Each request has a fresh context and uses the existing
+model with fallback disabled. The harness charges usage to the run.
+It does not start a separate model server.
+
+The case board stores up to `reader_total × reader_facts` entries.
+The default is six per inspection. Each claim needs a subject found on
+the page and a verbatim quote containing its value after whitespace
+normalization. A reader may return an empty list. Malformed output with
+no usable claims falls back to selected passages. Matching text alone
+cannot establish the relation, resolve ambiguity or verify a date.
+
+Ranking rewards clue overlap (up to 30 points), a domain heuristic (20),
+distinct publishers with different wording (20), a subject named in the
+quote (15), a missing clue (10) and a rare clue (5). Several values for
+one subject and property trigger a possible conflict. The digest reserves
+space for up to three leading subjects. When the question asks for a
+document type and a matching search title appears alongside that type in
+the document header, one slot goes to the page-confirmed title. Folded
+bullet lists are split before individual clue length limits apply. It travels as untrusted tool data.
+The case board expires with the case. Ordinary tool traces still retain
+previews under the configured trace policy.
+
+`reader_input` (4096) and `reader_context` (2000) use conservative UTF-8
+byte ceilings on reader message text and the additional evidence digest.
+The tokenizer, chat template, normal discovery map, question and conversation
+history affect actual prompt usage. `reader_output` (384) caps generated tokens.
+Trace event `source_reader` records the page, extraction count, fallback and
+usage. The `reader_context` field on `model_start` reports the URLs included in the digest.
+
+#### Paired comparison
+
+Use an isolated `JAYNET_DATA` directory containing a `.solo` marker and no
+custom layer. Use a local brain with the normal proxy credentials. Pass
+unmodified public case YAML paths. The previous directory for capture
+contains `normalbc-XXXX.json` and the associated `trace.db` from a solo run.
+
+1. Run `python -m scripts.bench_source_readers --stage replay --capture-from PREVIOUS CASE...`
+   to collect up to four unique hits from each of the first two successful
+   manual searches. Passage mode captures accessible pages through ordinary
+   tool checks. Failures are frozen too. Exclude this capture run from timing.
+2. Copy only `replay/fixture-*.json` into the same subdirectory in a fresh
+   isolated data directory. Run `python -m scripts.bench_source_readers --stage replay CASE...`
+   to compare all modes on the same material. New searches and pages
+   outside the recorded slate are unavailable. Public case verification and
+   local inference still need their usual services.
+3. Run `python -m scripts.bench_source_readers --stage live CASE...` for
+   fresh web results in rotating mode order. Existing result files are
+   skipped so interrupted runs can resume.
+4. Run `python -m scripts.score_source_readers "$JAYNET_DATA" CASE...`
+   to produce `reader_trials.csv`. Scoring reads answer labels only after
+   inference. Labelled URL counts are a proxy for source inspection based
+   on exact answer terms in a result title or URL. Count clue coverage as
+   lexical overlap and inspect the underlying traces for actual support.
+   Total tokens include cached prompt tokens and reader completions.
+   Timing columns estimate web waits, local model turns and inspection
+   from adjacent trace events. Parallel tool calls share one wait interval.
+
 ### Execution strategies
 
 Use **Admin → Config → Execution strategies** to choose a default level

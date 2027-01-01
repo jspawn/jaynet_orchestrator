@@ -94,7 +94,7 @@ EVENTS: dict[str, EventSpec] = {
     # ---- model traffic ----
     "model_start": EventSpec(
         required={"model": (str,), "stream": (bool,)},
-        optional={"research_context": (dict,), "discovery": (dict,), "strategy": (dict,)},
+        optional={"research_context": (dict,), "reader_context": (dict,), "discovery": (dict,), "strategy": (dict,)},
         doc="a model call is starting (UI prefill indicator)"),
     "model_turn": EventSpec(
         required={"model": (str,), "content": _StrOpt, "tool_calls": (list,)},
@@ -221,6 +221,10 @@ EVENTS: dict[str, EventSpec] = {
     "stall_hard_stop": EventSpec(
         required={"armed": (bool,), "turns": (int,)},
         doc="final stall rung armed the tool-call stop"),
+    "source_reader": EventSpec(
+        required={"url": (str,), "mode": (str,), "automated": (bool,), "facts": (int,)},
+        optional={"model": (str,), "served_model": (str,), "usage": (dict,), "fallback": (str,)},
+        doc="isolated public source inspection with grounded claim count and local reader usage"),
     "research_queries": EventSpec(
         required={"suggestions": (list,), "automatic": (bool,), "requested": (int,)},
         doc="public research query suggestions and requested search count"),

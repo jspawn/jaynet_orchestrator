@@ -543,6 +543,7 @@ class ResearchNotes:
         self.tool_first = False
         self.swarm = False
         self.reader: int | None = None
+        self.readers = None
         self.case_board = None
         self.shared: dict = {}
         self.last_overlap = 0
@@ -1120,7 +1121,8 @@ class ResearchNotes:
                     self.unread.remove(lead)
         if (self.shared or self.sources or self.failed_hosts or self.leads or self.evidence.rows
                 or self.partial or self.unread.pending or self.saved_leads):
-            messages = self._annotate(messages)
+            if not self.readers:
+                messages = self._annotate(messages)
         rs.research_telemetry = {"research_context": {
             "partial_pages_attached": len(self.partial) if self.attached else 0,
             "partial_refs": list(self.partial_refs) if self.attached else [],

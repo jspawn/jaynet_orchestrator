@@ -864,6 +864,86 @@ async def _trace_queries(rs, ctx, calls, automatic, emit):
         "requested": sum(_tc_function(tc).get("name") == "web.search" for tc in calls or [])})
 
 
+def _model_tool_text(plan):
+    result = plan["result"]
+    if plan.get("summarize") and result.status == "ok" and not result.private:
+        data = result.result
+        if plan["name"] == "web.search" and isinstance(data, list):
+            return json.dumps({"status": "ok", "leads": [str(h.get("title", ""))[:80]
+                                                       for h in data[:10] if isinstance(h, dict)]})
+        if (plan["name"] in ("web.fetch", "web.request") and isinstance(data, dict)
+                and (data.get("content") or data.get("body"))):
+            return json.dumps({"status": "ok", "url": data.get("url"), "inspection": "see evidence"})
+    return result.to_model_message()
+
+
+def _append_tool_message(rs, plan, _hints):
+    tc, name, result = plan["tc"], plan["name"], plan["result"]
+    # Automatic reads have no assistant tool_call. Only their grounded
+    # digest belongs in context. Retain privacy taint on any unexpected result.
+    if plan.get("reader"):
+        if result.private:
+            rs.private_taint.add(len(rs.messages))
+            rs.messages.append({"role": "user", "content": "[private read withheld]"})
+        return
+
+    # Append result to conversation
+    msg_idx = len(rs.messages)
+    rs.messages.append({
+        "role": "tool",
+        "tool_call_id": tc.get("id") if isinstance(tc, dict) else None,
+        "name": name,
+        "content": (_model_tool_text(plan)
+                    + "".join(_hints.get(_s, "")
+                              for _s in _POST_TOOL_HINT_SLOTS)),
+    })
+    if result.private:
+        rs.private_taint.add(msg_idx)
+    # Image payload (e.g. browser.screenshot return_image): show
+    # it to the model as a follow-up user message with image
+    # blocks — only when THIS run's serving model actually has
+    # vision. A blind model gets a text marker instead of silence,
+    # so it knows an image existed (and can re-route the work).
+    if result.images:
+        if rs.vision_enabled:
+            blocks = [{"type": "text",
+                       "text": f"Image output from {name}:"}]
+            blocks += [{"type": "image_url", "image_url": {"url": u}}
+                       for u in result.images]
+            rs.messages.append({"role": "user", "content": blocks})
+        else:
+            rs.messages.append({
+                "role": "user",
+                "content": (f"[image output from {name} not shown — "
+                            f"this run's model has no vision; describe "
+                            f"it from the tool's text result or hand "
+                            f"image work to a vision-capable model]")})
+        if result.private:
+            rs.private_taint.add(msg_idx + 1)
+
+
+async def _gate_calls(tool_calls, dispatch_gates, rs, *, summarize=False):
+    plans: list[dict] = []
+    for tc in tool_calls:
+        fn = _tc_function(tc)
+        plan = {"tc": tc, "fn": fn, "raw_args": fn.get("arguments"), "summarize": summarize,
+                "name": fn.get("name"), "args": None, "result": None}
+        # The registered dispatch gates (runtime/dispatch_guards.py,
+        # audit #1) resolve each call to either a precomputed result
+        # (rejected/declined) or an approved (name, args) — in EXACT
+        # historical inline order, sequential and stateful; only
+        # execution below may be parallelized.
+        for gate in dispatch_gates:
+            if await gate.check(plan, rs):
+                # Gate-settled (refused/declined/malformed): the
+                # call never executed — tools_used records it with
+                # the " (blocked)" suffix (_record_tool_results).
+                plan["blocked"] = True
+                break
+        plans.append(plan)
+    return plans
+
+
 def _observe_research(rs, plans, notes):
     if rs.strategy:
         rs.strategy.observe(plans, rs)
@@ -1142,6 +1222,30 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             sk_cfg.get("dir", str(orch_root / "skills")), CUSTOM_SKILLS_DIR)
         self.skill_catalog = render_catalog(self.skills)
 
+    async def _read_sources(self, readers, plans, rs, ctx, model, gates, repeats,
+                            emit, emit_cost, post_guards, work_root):
+        from .research_readers import fetch_call
+        if not readers.active(rs, ctx):
+            return
+        urls = readers.reserve(plans)
+        width = readers.settings["parallel"]
+        for start in range(0, len(urls), width):
+            if not readers.active(rs, ctx) or rs.wrap_up:
+                break
+            rs.budget.check()
+            calls = [fetch_call(u) for u in urls[start:start + width]]
+            batch = await _gate_calls(calls, gates, rs)
+            for plan in batch:
+                plan.update(reader=True, query_trace={"trigger": "reader"})
+            async with readers.fetch_batch:
+                if not readers.active(rs, ctx):
+                    break
+                rs.budget.check()
+                await self._execute_approved(batch, True, ctx, repeats)
+            await self._record_tool_results(batch, rs, emit, emit_cost, post_guards, work_root=work_root)
+            plans.extend(batch)
+        await readers.collect(self, rs, ctx, model, plans, emit, emit_cost)
+
     async def _execute_approved(self, plans, eff_parallel, ctx, repeats):
         # Execute approved calls — concurrently if enabled and >1 pending,
         # except when any call mutates live GPU/model-server state.
@@ -1180,7 +1284,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         preview_cap = int((self.config.get("web", {}) or {}).get("tool_preview_chars", 8000))
         _mg_before = rs.mutation_gen
         for plan in plans:
-            tc = plan["tc"]; name = plan["name"]
+            name = plan["name"]
             args = plan["args"]; result = plan["result"]
             eval_integrity.mark_refusal(plan, result)
             plan["terminal_poll"] = _terminal_job_poll(name, result)
@@ -1254,7 +1358,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             # escalate via guard_rejections.
             if not plan.get("guard_refused"):
                 _rkey = (name, self._repeat_args_sig(
-                    name, _tc_function(tc).get("arguments")))
+                    name, _tc_function(plan["tc"]).get("arguments")))
                 if result.status == "error":
                     _errs = rs.repeat_fails.setdefault(_rkey, {})
                     _eid = self._error_identity(result.error)
@@ -1333,39 +1437,7 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                     and isinstance(result.result, str) and result.result.strip()):
                 rs.vision_handoff = result.result.strip()
 
-            # Append result to conversation
-            msg_idx = len(rs.messages)
-            rs.messages.append({
-                "role": "tool",
-                "tool_call_id": tc.get("id") if isinstance(tc, dict) else None,
-                "name": name,
-                "content": (result.to_model_message()
-                            + "".join(_hints.get(_s, "")
-                                      for _s in _POST_TOOL_HINT_SLOTS)),
-            })
-            if result.private:
-                rs.private_taint.add(msg_idx)
-            # Image payload (e.g. browser.screenshot return_image): show
-            # it to the model as a follow-up user message with image
-            # blocks — only when THIS run's serving model actually has
-            # vision. A blind model gets a text marker instead of silence,
-            # so it knows an image existed (and can re-route the work).
-            if result.images:
-                if rs.vision_enabled:
-                    blocks = [{"type": "text",
-                               "text": f"Image output from {name}:"}]
-                    blocks += [{"type": "image_url", "image_url": {"url": u}}
-                               for u in result.images]
-                    rs.messages.append({"role": "user", "content": blocks})
-                else:
-                    rs.messages.append({
-                        "role": "user",
-                        "content": (f"[image output from {name} not shown — "
-                                    f"this run's model has no vision; describe "
-                                    f"it from the tool's text result or hand "
-                                    f"image work to a vision-capable model]")})
-                if result.private:
-                    rs.private_taint.add(msg_idx + 1)
+            _append_tool_message(rs, plan, _hints)
         # Auto-delegation runs inside dispatch, before this turn's tool
         # results exist. Its note must follow those results or strict
         # OpenAI chat templates reject assistant(tool_calls) → system → tool.
@@ -1702,6 +1774,9 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
         ctx.private_taint = initial_private_taint
         from runtime.strategies import install as install_strategy
         install_strategy(rs, ctx, user_message, research_notes, _ro)
+        if research_notes:
+            from .research_readers import install as install_readers
+            install_readers(research_notes, rs, ctx, eff_model, user_message)
 
         async def tool_emit(etype: str, data: dict) -> None:
             await emit(etype, rs.budget.iterations, data)
@@ -2057,25 +2132,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 # debate, eval.compare — see runtime/cloud_gate.py) can apply the
                 # same privacy rule the loop applies to llm.call below.
                 ctx.private_taint = bool(rs.private_taint)
-                plans: list[dict] = []
-                for tc in tool_calls:
-                    fn = _tc_function(tc)
-                    plan = {"tc": tc, "fn": fn, "raw_args": fn.get("arguments"),
-                            "name": fn.get("name"), "args": None, "result": None}
-                    # The registered dispatch gates (runtime/dispatch_guards.py,
-                    # audit #1) resolve each call to either a precomputed result
-                    # (rejected/declined) or an approved (name, args) — in EXACT
-                    # historical inline order, sequential and stateful; only
-                    # execution below may be parallelized.
-                    for gate in dispatch_gates:
-                        if await gate.check(plan, rs):
-                            # Gate-settled (refused/declined/malformed): the
-                            # call never executed — tools_used records it with
-                            # the " (blocked)" suffix (_record_tool_results).
-                            plan["blocked"] = True
-                            break
-                    plans.append(plan)
-
+                readers = getattr(research_notes, "readers", None)
+                plans = await _gate_calls(tool_calls, dispatch_gates, rs, summarize=bool(readers))
                 await self._execute_approved(plans, eff_parallel, ctx, repeats)
                 _mark_query_matches(rs, plans, automatic)
 
@@ -2086,6 +2144,10 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
                 _mg_before = await self._record_tool_results(
                     plans, rs, emit, emit_cost, post_tool_guards,
                     work_root=work_root)
+                if readers:
+                    await self._read_sources(
+                        readers, plans, rs, ctx, eff_model, dispatch_gates, repeats,
+                        emit, emit_cost, post_tool_guards, work_root)
                 _observe_research(rs, plans, research_notes)
                 _stale_evidence = rs.task.observe(plans, rs.budget.iterations)
                 # Stall ladder bookkeeping: a turn that bumped the mutation
@@ -2224,6 +2286,8 @@ class AgentRuntime(ModelClientMixin, VerifyMixin):
             messages, recovery, sampling = research_notes.prepare(rs, messages, think, sampling)
         if rs.strategy:
             messages = rs.strategy.prepare(rs, messages)
+        if research_notes and getattr(research_notes, "readers", None):
+            messages = research_notes.readers.annotate(messages, rs)
         if depth == 0 and (state := eval_integrity.ACTIVE.get()):
             if rs.wrap_up:
                 state.limit("tools_disabled_for_wrap_up", rs.budget.iterations)

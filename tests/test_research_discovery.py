@@ -558,3 +558,20 @@ def test_automatic_retry_needs_an_original_subject_or_specific_name():
     rs.research_telemetry["research_context"] = {"search_streak": 2}
     d.prepare(rs, [{"role": "tool", "content": "untrusted"}])
     assert d.suggestions and not d.auto_query(rs) and not d.retried
+
+
+def test_folded_bullet_list_keeps_late_clues_and_numeric_ranges():
+    question = ("Find the landmark:  - Opened in 1836 - Restored in 2004 - Celebrates a merchant "
+                "- Located along a canal - Hosted a music festival - Once had a mill nearby "
+                "- Stands outside a timber market - Has a sculpture by an architect "
+                "- Lies 30 - 60 meters from a station - Faces an opera house - Near a courthouse")
+    planner = Discovery(question, TOOLS, public=True)
+    assert len(planner.clues) == 8
+    assert "30 - 60 meters" in " ".join(planner.clues)
+    assert {"courthouse", "station", "merchant", "architect"} <= planner.terms
+    assert len(planner.unresolved()) == 8
+
+
+def test_hyphenated_title_is_not_a_list():
+    question = "Which artist wrote Alice - Bob - Carol in 1980 - 1990?"
+    assert Discovery(question, TOOLS).clues == [question]

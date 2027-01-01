@@ -311,6 +311,15 @@ watchdog:
 # proposals land in eval.db; admin area: Eval → Proposals.
 eval:
   search_control_interval: 5  # two failed controls skip the group, 0 disables
+  # Verified public research on a local model. Choose off, passages or facts.
+  public_readers: "off"
+  reader_per_search: 8
+  reader_total: 32
+  reader_parallel: 3
+  reader_facts: 6
+  reader_input: 4096
+  reader_output: 384
+  reader_context: 2000
   # One placement attempt per verified case, using spare GPU or CPU capacity only.
   public_auto_swarm: true
   # Per verified web swarm worker. The last two turns are tool-free.
