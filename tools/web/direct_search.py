@@ -5,15 +5,25 @@ import asyncio
 import html
 import re
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
 from . import relations, search_services
 
-SOURCES = ("wikipedia", "wikidata", "crossref", "openalex", "mwmbl")
+SOURCES = ("wikipedia", "wikidata", "crossref", "openalex", "archive", "openlibrary", "mwmbl")
 _next_mwmbl = 0.0
-_SCHOLARLY = re.compile(r"\b(doi|journal|paper|papers|publication|study|studies|research|trial|meta-analysis|citation|arxiv)\b", re.I)
+_SCHOLARLY = re.compile(
+    r"\b(doi|journal|paper|papers|publication|study|studies|research|trial|"
+    r"meta-analysis|citation|arxiv|thesis|dissertation|monograph|proceedings|"
+    r"preprint|university)\b", re.I)
+_ARCHIVE = re.compile(
+    r"\b(thesis|dissertation|archive|archived|manuscript|chronicle|monument|"
+    r"historical|history|newspaper|magazine|pamphlet|census|almanac|catalogue|"
+    r"catalog|proceedings)\b", re.I)
+_BOOKS = re.compile(
+    r"\b(novel|novelist|author|book|books|memoir|biography|autobiography|"
+    r"isbn|publisher|anthology|playwright|poet)\b", re.I)
 
 
 def _entity(query):
@@ -37,8 +47,14 @@ def sources(query, selected, mwmbl):
     if re.search(r"(?i)\b(site|filetype):", query):
         return general
     if _SCHOLARLY.search(query):
-        return ("openalex", "crossref") + general
-    return general + (("wikipedia", "wikidata") if _entity(query) else ("wikipedia",))
+        extra = ("archive",) if _ARCHIVE.search(query) else ()
+        return ("openalex", "crossref") + extra + general
+    refs = ("wikipedia", "wikidata") if _entity(query) else ("wikipedia",)
+    if _ARCHIVE.search(query):
+        refs = refs + ("archive",)
+    if _BOOKS.search(query):
+        refs = refs + ("openlibrary",)
+    return general + refs
 
 
 def request(provider, query, limit):
@@ -55,21 +71,55 @@ def request(provider, query, limit):
         "openalex": ("https://api.openalex.org/works",
                      {"search": query, "per_page": limit,
                       "select": "id,title,doi,publication_year,primary_location"}),
+        "archive": ("https://archive.org/advancedsearch.php",
+                    {"q": query, "fl[]": ["identifier", "title", "description", "creator", "year"],
+                     "rows": limit, "output": "json"}),
+        "openlibrary": ("https://openlibrary.org/search.json",
+                        {"q": query, "limit": limit,
+                         "fields": "key,title,author_name,first_publish_year,subject"}),
     }[provider]
+
+
+def _canonical_url(url):
+    return unquote(url.split("#", 1)[0]).rstrip("/")
 
 
 def _row(provider, item):
     if provider == "mwmbl":
         return item["title"], item["url"], item.get("content")
     if provider == "wikipedia":
-        return (item["title"], "https://en.wikipedia.org/wiki/" + quote(item["key"]),
-                item.get("excerpt") or item.get("description"))
+        desc = (item.get("description") or "").strip()
+        excerpt = (item.get("excerpt") or "").strip()
+        snippet = f"{desc} — {excerpt}" if desc and excerpt else (desc or excerpt)
+        return (item["title"], "https://en.wikipedia.org/wiki/" + quote(item["key"], safe="/:_()-,'"),
+                snippet)
     if provider == "wikidata":
         return item["label"], "https://www.wikidata.org/wiki/" + quote(item["id"]), item.get("description")
     if provider == "crossref":
         journal = (item.get("container-title") or [""])[0]
         year = item.get("published", {}).get("date-parts", [[""]])[0][0]
         return item["title"][0], "https://doi.org/" + quote(item["DOI"]), f"{journal} {year}"
+    if provider == "archive":
+        ident = item.get("identifier")
+        title = item.get("title")
+        if isinstance(title, list):
+            title = title[0] if title else ""
+        desc = item.get("description")
+        if isinstance(desc, list):
+            desc = " ".join(str(x) for x in desc[:2])
+        creator = item.get("creator")
+        if isinstance(creator, list):
+            creator = ", ".join(str(x) for x in creator[:2])
+        year = item.get("year") or ""
+        parts = [str(p).strip() for p in (creator, year, desc) if p]
+        return title, (f"https://archive.org/details/{quote(str(ident), safe='/:_-.,')}" if ident else ""), " — ".join(parts)
+    if provider == "openlibrary":
+        key = item.get("key")
+        authors = ", ".join(str(a) for a in (item.get("author_name") or [])[:3])
+        year = item.get("first_publish_year") or ""
+        subjects = ", ".join(str(s) for s in (item.get("subject") or [])[:4])
+        parts = [str(p).strip() for p in (authors, year, subjects) if p]
+        return item.get("title"), (f"https://openlibrary.org{key}" if key else ""), " — ".join(parts)
     source = (item.get("primary_location") or {}).get("source") or {}
     return (item["title"], item.get("doi") or item["id"],
             f"{source.get('display_name', '')} {item.get('publication_year') or ''}")
@@ -78,6 +128,10 @@ def _row(provider, item):
 def parse(provider, data):
     if provider == "crossref":
         items = data.get("message", {}).get("items")
+    elif provider == "archive":
+        items = data.get("response", {}).get("docs")
+    elif provider == "openlibrary":
+        items = data.get("docs")
     else:
         items = data.get({"wikipedia": "pages", "wikidata": "search"}.get(provider, "results"))
     from .search_fetch import _usable_search_url
@@ -135,7 +189,10 @@ async def search(providers, query, limit, user_agent):
     for result in results:
         if isinstance(result, list):
             for row in result:
-                hits.setdefault(row["url"], row)
+                key = _canonical_url(row["url"])
+                existing = hits.get(key)
+                if existing is None or (existing.get("engine") == "mwmbl" and row.get("engine") == "wikipedia"):
+                    hits[key] = row
     return list(hits.values())
 
 
@@ -181,11 +238,13 @@ class Relevance:
         return self.terms.intersection(_WORD.findall(text.casefold()))
 
     def score(self, row, probabilities):
-        # Coverage separates saturated reranker scores. Names and years get
-        # extra weight but never serve as a veto on their own.
+        # Coverage separates saturated reranker scores without overriding
+        # a meaningful semantic reranker margin.
         matched = self.overlap(row)
         coverage = (len(matched) + len(matched & self.anchors)) / max(1, len(self.terms) + len(self.anchors))
-        return coverage + (row["rerank_score"] if probabilities else 0)
+        if probabilities:
+            return row["rerank_score"] + 0.25 * coverage
+        return coverage
 
     def narrower(self, rows):
         """Refocus a broad query on missing details without inventing keywords."""

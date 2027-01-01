@@ -404,3 +404,50 @@ async def test_mwmbl_cancelled_wait_does_not_consume_a_slot(monkeypatch):
         assert direct_search._next_mwmbl == pending
     finally:
         search_services.ACTIVE_SEARCH.reset(token)
+
+
+def test_wikipedia_row_keeps_description_and_canonical_url():
+    rows = list(direct_search.parse("wikipedia", {"pages": [{
+        "title": "Jørn Utzon",
+        "key": "Jørn_Utzon_(architect)",
+        "description": "Danish architect (1918–2008)",
+        "excerpt": "designed the <span>Sydney</span> Opera House",
+    }]}))
+    assert len(rows) == 1
+    assert rows[0]["url"] == "https://en.wikipedia.org/wiki/J%C3%B8rn_Utzon_(architect)"
+    assert rows[0]["snippet"].startswith("Danish architect (1918–2008) — ")
+    assert "Sydney Opera House" in rows[0]["snippet"]
+
+
+def test_direct_sources_include_archive_openlibrary_and_thesis():
+    assert "openalex" in direct_search.sources("alloy thesis 2018", "auto", True)
+    assert "archive" in direct_search.sources("alloy thesis 2018", "auto", True)
+    assert "archive" in direct_search.sources("stone monument 1924", "auto", True)
+    assert "openlibrary" in direct_search.sources("Kenyan novelist autobiography", "auto", True)
+    assert direct_search.sources("anything", "archive", False) == ("archive",)
+    assert direct_search.sources("anything", "openlibrary", False) == ("openlibrary",)
+
+
+def test_archive_and_openlibrary_parsers():
+    arch = list(direct_search.parse("archive", {"response": {"docs": [{
+        "identifier": "thesis-1988", "title": "Alloy Studies",
+        "creator": ["Ada Smith"], "year": "1988", "description": "Master thesis",
+    }]}}))
+    assert arch[0]["url"] == "https://archive.org/details/thesis-1988"
+    assert "Ada Smith" in arch[0]["snippet"] and "1988" in arch[0]["snippet"]
+
+    ol = list(direct_search.parse("openlibrary", {"docs": [{
+        "key": "/works/OL1W", "title": "Siku Njema",
+        "author_name": ["Ken Walibora"], "first_publish_year": 1996,
+    }]}))
+    assert ol[0]["url"] == "https://openlibrary.org/works/OL1W"
+    assert "Ken Walibora" in ol[0]["snippet"] and "1996" in ol[0]["snippet"]
+
+
+def test_relevance_score_keeps_reranker_lead_over_lexical_noise():
+    rel = direct_search.Relevance("Four Seasons Italian composer")
+    vivaldi = {"title": "Antonio Vivaldi", "snippet": "Italian composer and violinist",
+               "rerank_score": 0.82}
+    noise = {"title": "List of Italian-American entertainers",
+             "snippet": "Four Seasons Italian composer entertainers", "rerank_score": 0.63}
+    assert rel.score(vivaldi, True) > rel.score(noise, True)

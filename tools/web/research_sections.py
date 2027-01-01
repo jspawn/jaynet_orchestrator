@@ -30,8 +30,75 @@ def _sections(text, offset):
     return rows
 
 
+def _terms(query: str) -> list[str]:
+    parts = query.split("|") if "|" in query else query.split()
+    out: list[str] = []
+    for raw in parts:
+        term = raw.strip().casefold()
+        if len(term) >= 2 and term not in out:
+            out.append(term)
+        if len(out) == 8:
+            break
+    return out
+
+
+def search_text(text: str, query: str, cap: int) -> tuple[str, int]:
+    """Return matching paragraphs/lines from text with [offset=N] anchors."""
+    terms = _terms(query)
+    if not terms:
+        return "", 0
+    splitter = r"(?m)(?:^[^\n]+(?:\n[^\n]+)*)" if "\n\n" in text else r"(?m)^[^\n]+$"
+    hits: list[tuple[int, int, str]] = []
+    for m in re.finditer(splitter, text):
+        block = m.group().strip()
+        if not block:
+            continue
+        folded = block.casefold()
+        matched = sum(1 for t in terms if t in folded)
+        if matched:
+            hits.append((matched, m.start(), block))
+    if not hits:
+        return "", 0
+    # Prefer blocks matching more terms when trimming to cap, then restore document order.
+    hits.sort(key=lambda item: (-item[0], item[1]))
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for _, start, block in hits:
+        piece = f"[offset={start}]\n{block[:1600]}"
+        if chosen and used + len(piece) + 2 > cap:
+            continue
+        chosen.append((start, piece[:cap]))
+        used += len(piece) + 2
+        if used >= cap:
+            break
+    chosen.sort(key=lambda item: item[0])
+    return "\n\n".join(piece for _, piece in chosen)[:cap], len(hits)
+
+
+def find_result(url: str, text: str, via: str, query: str, cap: int,
+                *, clipped: bool = False, cached: bool = False) -> ToolResult:
+    content, matches = search_text(text, query, cap)
+    routing = {"cached_section": True} if cached else {}
+    if not matches:
+        result: dict = {
+            "url": url, "via": via, "find": query, "matches": 0,
+            "content": f"No matches for {query!r} in page ({len(text)} chars).",
+            "truncated": clipped, "original_length": len(text),
+            "sections": _sections(text, 0),
+        }
+        return ToolResult("ok", result, routing=routing)
+    result = {
+        "url": url, "via": via, "find": query, "matches": matches,
+        "content": content, "truncated": len(content) >= cap or clipped,
+        "original_length": len(text),
+    }
+    if clipped:
+        result["hint"] = "PDF extraction limit reached. Later pages may be missing."
+    return ToolResult("ok", result, routing=routing)
+
+
 def remember(ctx, text, result, clipped=False):
-    if not result.get("truncated") or result.get("thin") or len(text) > _LIMIT:
+    if (not result.get("truncated") and not result.get("find")) or result.get("thin") or len(text) > _LIMIT:
         return
     url = result["url"]
     key = _key(ctx, url)
@@ -44,7 +111,8 @@ def remember(ctx, text, result, clipped=False):
     if len(cache) >= 8 and key not in cache:
         cache.pop(next(iter(cache)))
     cache[key] = (text, result["via"], clipped)
-    _hint(result, text)
+    if result.get("truncated"):
+        _hint(result, text)
 
 
 def _hint(result, text):
@@ -52,16 +120,18 @@ def _hint(result, text):
     if end >= len(text):
         return
     result["sections"] = _sections(text, end)
-    result["hint"] += ". Reuse web.fetch with this URL and a section offset to read cached text."
+    result["hint"] += ". Reuse web.fetch with this URL and a section offset or find= to read cached text."
 
 
-def recall(ctx, url, offset, cap):
-    if not offset or not (key := _key(ctx, url)):
+def recall(ctx, url, offset, cap, *, find: str = ""):
+    if (not offset and not find) or not (key := _key(ctx, url)):
         return None
     saved = ctx.run_tree.sections.get(key)
     if not saved:
         return None
     text, via, clipped = saved
+    if find:
+        return find_result(url, text, via, find, cap, clipped=clipped, cached=True)
     chunk = text[offset:offset + cap]
     if not chunk.strip():
         return ToolResult("error", None, error="No cached text at this offset.")

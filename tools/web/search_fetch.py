@@ -588,7 +588,7 @@ def _merge_hits(first, second, limit, query, ctx):
 
     unique = {}
     for row in sorted(candidates, key=score, reverse=True):
-        unique.setdefault(row["url"].split("#", 1)[0], row)
+        unique.setdefault(direct_search._canonical_url(row["url"]), row)
     from runtime.research_board import current_board
     rows = _question_order(list(unique.values()), query, ctx)
     if board := current_board():
@@ -636,7 +636,7 @@ class WebSearch(Tool):
             "query": {"type": "string", "description": "Search query, 1-6 words ideal."},
             "source": {"type": "string", "enum": ["auto", *direct_search.SOURCES],
                        "description": "Optional single reference or publication index. Default auto."},
-            "max_results": {"type": "integer", "default": 5, "minimum": 1, "maximum": 10},
+            "max_results": {"type": "integer", "default": 8, "minimum": 1, "maximum": 10},
         },
         "required": ["query"],
     }
@@ -748,7 +748,7 @@ class WebSearch(Tool):
 
     async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         query = args["query"]
-        n = min(int(args.get("max_results", 5)), 10)
+        n = min(int(args.get("max_results", 8)), 10)
         cfg = ctx.config.get("tools", {}).get("web", {})
         source = args.get("source", "auto")
         if source != "auto" and (source not in direct_search.SOURCES or
@@ -877,7 +877,7 @@ class WebSearch(Tool):
         return _parse_ddg_html(html, n)
 
 
-async def _pdf_result(url, body, cap, offset, ctx=None):
+async def _pdf_result(url, body, cap, offset, ctx=None, find=""):
     from . import pdf_text
     try:
         text, clipped = await asyncio.to_thread(pdf_text.extract, body)
@@ -887,6 +887,10 @@ async def _pdf_result(url, body, cap, offset, ctx=None):
     if state and state.source(text):
         state.blocked["pdf"] += 1
         return eval_integrity.refusal("web.fetch")
+    if find:
+        found = research_sections.find_result(url, text, "pdf", find, cap, clipped=clipped)
+        research_sections.remember(ctx, text, found.result, clipped)
+        return found
     chunk, more, hint = _page(text, cap, offset)
     if not chunk.strip():
         return ToolResult("error", None, error="No PDF text at this offset.")
@@ -941,6 +945,10 @@ class WebFetch(Tool):
                        "description": "Start reading at this char position (from a "
                                       "previous call's truncation hint) to page "
                                       "through long content."},
+            "find": {"type": "string",
+                     "description": "Optional keywords or pipe-separated terms "
+                                    "(e.g. '1998|employment|director') to return "
+                                    "matching passages with offsets from the page."},
             "js": {"type": "boolean",
                    "description": "Render the page in a headless browser first "
                                   "(JS-heavy sites). Slower — use after a plain "
@@ -972,6 +980,7 @@ class WebFetch(Tool):
         url = args["url"]
         max_chars = int(args.get("max_chars", 20000))
         offset = max(0, int(args.get("offset", 0) or 0))
+        find = str(args.get("find") or "").strip()[:200]
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
             return ToolResult(status="error", result=None,
@@ -984,7 +993,7 @@ class WebFetch(Tool):
         cfg = ctx.config.get("tools", {}).get("web", {})
         timeout = cfg.get("fetch_timeout_s", 15)
         cap = max(1, min(max_chars, cfg.get("max_content_chars", 50000)))
-        if cached := research_sections.recall(ctx, url, offset, cap):
+        if cached := research_sections.recall(ctx, url, offset, cap, find=find):
             return cached
 
         try:
@@ -1014,26 +1023,19 @@ class WebFetch(Tool):
                               error=f"fetch failed: {type(e).__name__}: {e}")
 
         if isinstance(html, bytes):
-            return await _pdf_result(url, html, cap, offset, ctx)
+            return await _pdf_result(url, html, cap, offset, ctx, find=find)
         # Check raw markup too: extraction can erase the only challenge marker.
         from runtime.eval_privacy import active_research, current
         if active_research() and (reason := retrieval_error(url, {"body": html})):
             return ToolResult(status="error", result=None,
                               error=f"Unusable research response ({reason}). Try an independent source.")
 
-        # trafilatura main-content extraction first (drops the nav/footer/
-        # sidebar boilerplate a tag-strip sends to the model); fall back to
-        # the plain strip when it finds nothing or isn't installed.
-        text = None
-        if trafilatura is not None and cfg.get("trafilatura_enabled", True):
-            text = await asyncio.to_thread(extract_main_text, html)
-        via = "trafilatura" if text else "direct"
-        if not text:
-            text = html_to_text(html, structure=bool(active_research()))
-        elif active_research():
-            title = re.search(r"(?is)<title\b[^>]*>([^<]{1,160})</title>", html[:32768])
-            if title and (label := html_lib.unescape(title[1]).strip()) and not text.startswith(label):
-                text = label + "\n" + text
+        text, via = await _extract_html_text(html, cfg, bool(active_research()))
+        if find:
+            found = research_sections.find_result(url, text, via, find, cap)
+            research_sections.remember(ctx, text, found.result)
+            await _article_links(ctx, found.result, html)
+            return found
         chunk, truncated, page_hint = _page(text, cap, offset)
         result = {"url": url, "content": chunk,
                   "truncated": truncated, "original_length": len(text),
@@ -1128,6 +1130,21 @@ def _restore_paragraph_breaks(text: str) -> str:
     disturbing leading indentation (spaces/NBSPs) on real content lines."""
     restored = _PARA_TOKEN_LINE_RE.sub("\n\n", text)
     return _EXCESS_BLANK_RE.sub("\n\n", restored).strip()
+
+
+async def _extract_html_text(html: str, cfg: dict, research: bool) -> tuple[str, str]:
+    """Run trafilatura first (drops boilerplate), falling back to plain tag-strip."""
+    text = None
+    if trafilatura is not None and cfg.get("trafilatura_enabled", True):
+        text = await asyncio.to_thread(extract_main_text, html)
+    via = "trafilatura" if text else "direct"
+    if not text:
+        text = html_to_text(html, structure=research)
+    elif research:
+        title = re.search(r"(?is)<title\b[^>]*>([^<]{1,160})</title>", html[:32768])
+        if title and (label := html_lib.unescape(title[1]).strip()) and not text.startswith(label):
+            text = label + "\n" + text
+    return text, via
 
 
 def extract_main_text(html: str) -> str | None:

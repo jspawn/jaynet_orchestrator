@@ -1126,3 +1126,39 @@ async def test_relaxed_results_report_the_final_query_only_in_public_routing(mon
     assert result.routing["search_origins"] == [
         dict(rank=1, backend="searxng", provider="bing", variant="relaxed", query="worked Blue River")]
     assert "Blue River" not in result.to_model_message()
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_find_searches_fresh_and_cached_page(public, monkeypatch):
+    from runtime.run_tree import RunTree
+
+    tree = RunTree({})
+    ctx = ToolContext("find-run", {}, None, owner="_eval", work_root=str(public.root), run_tree=tree)
+    page = search_fetch.WebFetch()
+    html = (
+        "<html><body><h1>Ken Walibora</h1>"
+        "<p>" + ("Early life background. " * 60) + "</p>"
+        "<h2>Career</h2>"
+        "<p>He worked at Nation Media Group from 2004 to 2006 as a Kiswahili editor.</p>"
+        "<p>" + ("Later bibliography notes. " * 60) + "</p>"
+        "</body></html>"
+    )
+    fetch = AsyncMock(return_value=html)
+    monkeypatch.setattr(search_fetch, "ssrf_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(page, "_fetch_direct", fetch)
+
+    first = await tree.execute("web.fetch", page, {"url": URL, "max_chars": 800}, ctx)
+    assert first.status == "ok" and first.result["truncated"]
+    assert "Nation Media Group" not in first.result["content"]
+
+    found = await tree.execute("web.fetch", page, {"url": URL, "find": "Nation Media|2004"}, ctx)
+    assert found.status == "ok" and found.routing.get("cached_section")
+    assert found.result["matches"] >= 1
+    assert "Nation Media Group" in found.result["content"]
+    assert "[offset=" in found.result["content"]
+    assert fetch.await_count == 1
+
+    miss = await tree.execute("web.fetch", page, {"url": URL, "find": "quantum_nonexistent"}, ctx)
+    assert miss.status == "ok" and miss.result["matches"] == 0
+    assert "sections" in miss.result
+    assert fetch.await_count == 1

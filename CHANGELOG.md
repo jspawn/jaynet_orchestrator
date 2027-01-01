@@ -5,6 +5,21 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.5 — 2027-01-01
+
+- **Free direct retrieval.** Wikipedia rows now combine the page description
+  and excerpt, canonical URL normalization deduplicates encoded Wikipedia
+  duplicates, and lexical coverage acts as a bounded tie-breaker (`0.25x`)
+  alongside local reranker probabilities. Added free, keyless Internet Archive
+  (`archive`) and Open Library (`openlibrary`) adapters and broadened scholarly
+  auto-routing to cover theses, dissertations, and monographs.
+- **Targeted page inspection.** `web.fetch` now supports `find="term1|term2"`
+  to return matched passages with `[offset=N]` anchors (including zero-network
+  hits against cached sections) instead of rereading from the top of long
+  articles.
+- **Search depth.** Widened default `web.search` `max_results` from `5` to `8`
+  so relevant hits ranked 6–8 are no longer hidden behind the display cutoff.
+
 ## 1.87.4 — 2027-01-01
 
 - **Public research.** Search retries keep an explicit subject or specific
