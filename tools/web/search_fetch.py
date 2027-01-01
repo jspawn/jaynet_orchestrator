@@ -906,9 +906,7 @@ async def _pdf_result(url, body, cap, offset, ctx=None, find=""):
         text, clipped = await asyncio.to_thread(pdf_text.extract, body)
     except ValueError as exc:
         return ToolResult("error", None, error=f"{exc} {_ALTERNATE_HINT}")
-    state = eval_integrity.ACTIVE.get()
-    if state and state.source(text):
-        state.blocked["pdf"] += 1
+    if eval_integrity.excluded_content(text, kind="pdf"):
         return eval_integrity.refusal("web.fetch")
     if find:
         found = research_sections.find_result(url, text, "pdf", find, cap, clipped=clipped)
@@ -1055,7 +1053,11 @@ class WebFetch(Tool):
             return ToolResult(status="error", result=None,
                               error=f"Unusable research response ({reason}). Try an independent source.")
 
+        if eval_integrity.excluded_content(html):
+            return eval_integrity.refusal(self.name)
         text, via = await _extract_html_text(html, cfg, bool(active_research()))
+        if eval_integrity.excluded_content(text):
+            return eval_integrity.refusal(self.name)
         if find:
             found = research_sections.find_result(url, text, via, find, cap)
             research_sections.remember(ctx, text, found.result)

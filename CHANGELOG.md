@@ -5,6 +5,17 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.87.7 — 2027-01-01
+
+- **Evaluation integrity.** Broadened benchmark source exclusion to cover
+  BrowseComp paths (`browsecomp`, `/evaluation/`, `/eval_data/`,
+  `browser_agent_answers.json`, and URL-proxy wrapped mirrors). Added
+  content-level screening (`content_leak()` / `excluded_content()`) for
+  multi-row JSON Q&A dumps and verbatim 12-word prompt-echo fingerprints across
+  `web.search` snippets, `arxiv.*` results, `web.*`/`browser.*` bodies, and
+  full raw HTML/PDF text prior to `web.fetch(find=...)` slicing or section
+  caching, while keeping model search queries and primary sources unaffected.
+
 ## 1.87.6 — 2027-01-01
 
 - **Targeted page reads (`web.fetch(find=...)`).** Surfaced `find='term1|term2'`

@@ -2228,11 +2228,12 @@ class _CaseRun:
     base_system: str | None = None
 
     def __post_init__(self):
-        self.integrity = eval_integrity.Integrity(self.case.id)
+        first_turn = str(self.case.turns[0])[:4000] if self.case.turns else ""
+        self.integrity = eval_integrity.Integrity(self.case.id, prompt=first_turn)
         self.integrity.privacy.research = eval_privacy.research_case(self.case)
         if self.case.public_digest:
             self.integrity.privacy.public = True
-            self.integrity.privacy.question = str(self.case.turns[0])[:4000] if self.case.turns else ""
+            self.integrity.privacy.question = first_turn
             self.integrity.privacy.allowed = frozenset(self.tools or [])
 
 

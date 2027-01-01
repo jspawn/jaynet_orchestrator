@@ -105,7 +105,7 @@ def remember(ctx, text, result, clipped=False):
     if not key or retrieval_error(url, result):
         return
     state = eval_integrity.ACTIVE.get()
-    if not state or state.source(text) or state.source(url):
+    if not state or state.content_leak(text) or state.source(url):
         return
     cache = ctx.run_tree.sections
     if len(cache) >= 8 and key not in cache:
