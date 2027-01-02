@@ -5,6 +5,18 @@ contract lives in `docs/api.md`, upgrade procedure in `docs/upgrading.md`.
 Every tagged version gets a release file in `docs/releases/vX.Y.Z.md`
 (cut from this changelog — don't let it drift again).
 
+## 1.88.3 — 2027-01-02
+
+- The local solo BrowseComp variant now uses the slot alias in its label.
+  Record the active preset with each run so a NemoChonk result cannot be
+  mistaken for Qwen4. Local evidence review sends explicit low reasoning
+  effort when thinking is enabled. Source readers keep thinking disabled.
+- Added reference brain and specialist presets for NemoChonk FITQ 2.0
+  with DFlash2. Existing catalogs require explicit import. With Saber
+  v0.20.0, check `usage.prompt_tokens_details.cached_tokens` for prefix reuse.
+
+See [solo evaluation guidance](docs/testing.md) for the phase budgets.
+
 ## 1.88.2 — 2027-01-01
 
 - **NemoChonk FITQ 2.0 and DFlash2 launcher support.** Updated

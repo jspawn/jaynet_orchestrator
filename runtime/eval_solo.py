@@ -43,7 +43,7 @@ def turn_budget(rs, tools, think, sampling):
 def variant_for(model):
     if model not in (REMOTE, LOCAL):
         raise ValueError("Unknown solo brain")
-    label = "ds41-1214" if model == REMOTE else "qwen4-fitq-tp2"
+    label = "ds41-1214" if model == REMOTE else LOCAL
     return {"label": label + "-solo-web-auto", "model": model, "harness": "brain",
             "strategy_level": "auto", "tools_only": list(TOOLS), "reps": 1}
 
@@ -105,6 +105,16 @@ class SoloTransport(httpx.AsyncHTTPTransport):
         elif (self.brain != LOCAL or not body.get("disable_fallbacks")
               or str(request.url) != "http://127.0.0.1:4000/v1/chat/completions"):
             raise ValueError("Unexpected local model route")
+        elif _EFFORT.get() == "low":
+            # A bare enable_thinking=true selects high on both Saber brains.
+            # Leave disabled turns and tool-free readers on the boolean switch.
+            template = body.get("chat_template_kwargs") or {}
+            if template.get("enable_thinking") is True:
+                template["reasoning_effort"] = "low"
+                headers = request.headers.copy()
+                headers.pop("content-length", None)
+                request = httpx.Request(request.method, request.url, json=body,
+                                        headers=headers, extensions=request.extensions)
         response = await super().handle_async_request(request)
         if response.is_success:
             await response.aread()

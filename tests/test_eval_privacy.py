@@ -355,7 +355,7 @@ def test_solo_requires_verified_run_and_pinned_tools(official, tmp_path):
 async def test_solo_transport_keeps_credentials_separate_and_rejects_substitution(monkeypatch, tmp_path):
     import httpx
 
-    from runtime.eval_solo import ENDPOINT, LOCAL, REMOTE, SoloTransport
+    from runtime.eval_solo import _EFFORT, ENDPOINT, LOCAL, REMOTE, SoloTransport, variant_for
 
     calls = []
     served = REMOTE
@@ -387,6 +387,22 @@ async def test_solo_transport_keeps_credentials_separate_and_rejects_substitutio
             await client.post(url, json={"model": LOCAL, "disable_fallbacks": True})
             assert str(calls[-1].url) == url
             assert "authorization" not in calls[-1].headers
+            assert "qwen" not in variant_for(LOCAL)["label"]
+            local = {"model": LOCAL, "disable_fallbacks": True, "max_tokens": 1536,
+                     "chat_template_kwargs": {"enable_thinking": True}}
+            review = _EFFORT.set("low")
+            try:
+                await client.post(url, json=local, headers={"authorization": "Bearer local-fixture"})
+                sent = calls[-1]
+                assert sent.headers["authorization"] == "Bearer local-fixture"
+                assert int(sent.headers["content-length"]) == len(sent.content)
+                assert json.loads(sent.content) == {
+                    **local, "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "low"}}
+            finally:
+                _EFFORT.reset(review)
+            local["chat_template_kwargs"] = {"enable_thinking": False}
+            await client.post(url, json=local)
+            assert json.loads(calls[-1].content) == local
     finally:
         eval_integrity.ACTIVE.reset(token)
 

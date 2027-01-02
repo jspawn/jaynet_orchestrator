@@ -918,10 +918,11 @@ earlier solo trials that offered extraction.
 
 The isolated BrowseComp runner pins the model and logs the solo phase,
 requested effort and completion ceiling in the research context of each
-model call. OpenRouter receives an explicit reasoning effort. Local models
-use the existing thinking switch. The local switch is boolean, so low effort
-means thinking enabled within the review ceiling. Only a bounded evidence
-review may request thinking. Smaller configured limits always win.
+model call. OpenRouter receives an explicit reasoning effort. Local Saber
+reviews send both `enable_thinking=true` and `reasoning_effort=low` in
+`chat_template_kwargs`. Other phases and source readers use the disabled
+thinking switch. Record the active local preset with the results since
+`local-orchestrator` is a slot alias. Smaller configured limits always win.
 
 | Solo phase | Requested effort | Maximum completion tokens |
 |---|---|---:|

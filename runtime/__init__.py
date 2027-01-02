@@ -1,3 +1,3 @@
 """JayNet runtime package."""
 
-__version__ = "1.88.2"
+__version__ = "1.88.3"
